@@ -9,7 +9,8 @@ PHP code did not produce itself.
 
     pre(binding, secret)  SHA-256("myself-pepper/v1/input\\0" || len(binding) on 4 bytes || binding || secret)
     mac(usage, data)      HMAC-SHA256(pepper, "myself-pepper/v1\\0" || len(usage) on 1 byte || usage || data)
-    check                 first 16 bytes of mac("check", "")
+    probe(usage)          mac(usage, ""), for each usage the pepper serves
+    check                 first 16 bytes of SHA-256("myself-pepper/v1/check\\0" || probe(u) for each u of USAGES, in order)
     lock input            hex(mac(usage, pre(user_salt, secret))), 64 lower-case hex, given to Argon2id
     layer key             mac(usage of the layer, pre(user_salt, ""))
     pepper file           "myself-pepper/v1:" || 64 lower-case hex || an optional "\\n",
@@ -31,6 +32,8 @@ from argon2.low_level import Type, hash_secret_raw
 
 FICHIER = Path(__file__).with_name("vecteurs-poivre.json")
 TAG = b"myself-pepper/v1"
+USAGES = [b"check", b"selfdataguard/wrap-pwd", b"selfdataguard/wrap-recov", b"selfdataguard/wrap-pwd-layer",
+          b"selfdataguard/wrap-recov-layer"]
 
 # libsodium's crypto_pwhash: opslimit = passes, memlimit in bytes, one lane.
 PROFIL = {"opslimit": 3, "memlimit": 64 * 1024 * 1024}
@@ -95,7 +98,8 @@ def attendus(cas: dict) -> dict:
     entree_recov = mac(poivre, b"selfdataguard/wrap-recov", pre(sel, cas["mot_memorise"].encode())).hex()
     return {
         "fichier": fichier.decode(),
-        "attendu_check": mac(poivre, b"check", b"")[:16].hex(),
+        "attendu_sonde": {u.decode(): mac(poivre, u, b"").hex() for u in USAGES},
+        "attendu_check": hashlib.sha256(TAG + b"/check\x00" + b"".join(mac(poivre, u, b"") for u in USAGES)).digest()[:16].hex(),
         "attendu_pre_mot_memorise": pre(sel, cas["mot_memorise"].encode()).hex(),
         "attendu_entree_wrap_pwd": entree_pwd,
         "attendu_entree_wrap_recov": entree_recov,

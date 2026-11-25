@@ -35,9 +35,10 @@ use RuntimeException;
  * a bare envelope holds the master key alone, a layer holds a whole envelope,
  * so the length tells them apart without the pepper that laid it.
  *
- * Opening derives one Argon2id whatever the form, and computes the lock input
- * before it, the lock absent included: the time tells neither the form nor
- * the presence of the lock.
+ * Opening derives one Argon2id whatever the form, and asks the source the
+ * same two computations before it — the lock input, then the layer key —,
+ * the lock absent included: neither the time nor a source on another machine
+ * tells the form or the presence of the lock.
  */
 final class LockPepper
 {
@@ -100,6 +101,11 @@ final class LockPepper
      * the form. A null $wrap derives all the same, then answers as a wrong
      * secret does.
      *
+     * @param (callable(EncryptedBlob, WrongSecretException): void)|null $onWrong
+     *        given the envelope without the pepper that $secret did not open,
+     *        before the wrong secret is thrown: a diagnosis of its own, which
+     *        may throw instead. Never called for a native envelope, nor for a
+     *        layer of another pepper.
      * @throws WrongSecretException          the secret does not open it, or the lock is absent
      *                                       (MissingEnvelopeException)
      * @throws UnlayeredLockException        a bare envelope under LayeredOnly
@@ -113,10 +119,16 @@ final class LockPepper
         string $userSalt,
         int $opslimit,
         int $memlimit,
-        string $wrongSecret
+        string $wrongSecret,
+        #[\SensitiveParameter] ?callable $onWrong = null
     ): string {
-        $input = Pepper::lockInput($this->source, self::usage($lock), $userSalt, $secret);
-        $inner = $wrap === null ? null : $this->peel($lock, $wrap, $userId, $userSalt);
+        $input    = Pepper::lockInput($this->source, self::usage($lock), $userSalt, $secret);
+        $layerKey = Pepper::layerKey($this->source, self::layerUsage($lock), $userSalt);
+        try {
+            $inner = $wrap === null ? null : self::peelUnder($layerKey, $lock, $wrap, $userId);
+        } finally {
+            sodium_memzero($layerKey);
+        }
         $native = $inner !== null && str_starts_with($inner, self::NATIVE);
         $check  = $native ? $this->check() : '';
         $key = $native
@@ -136,12 +148,14 @@ final class LockPepper
                 }
                 return Primitives::decrypt($blob, $key, $this->nativeAad($userId));
             }
-            return Primitives::decryptAcrossFormats(
-                $inner === null ? $wrap : EncryptedBlob::fromBase64($inner),
-                $key,
-                UserVault::wrapAadFor($userId),
-                $userId
-            );
+            $bare = $inner === null ? $wrap : EncryptedBlob::fromBase64($inner);
+            try {
+                return Primitives::decryptAcrossFormats($bare, $key, UserVault::wrapAadFor($userId), $userId);
+            } catch (LegacyCipherUnavailableException $e) {
+                throw $e;
+            } catch (RuntimeException | \InvalidArgumentException $e) {
+                $failure = $e;
+            }
         } catch (WrongSecretException | LegacyCipherUnavailableException $e) {
             throw $e;
         } catch (RuntimeException | \InvalidArgumentException $e) {
@@ -150,6 +164,13 @@ final class LockPepper
             Primitives::zeroize($key);
             sodium_memzero($input);
         }
+        // The envelope without the pepper did not open: the diagnosis runs out
+        // of the try above, so that what it throws reaches the caller as it is.
+        $wrong = new WrongSecretException($wrongSecret, previous: $failure);
+        if ($onWrong !== null && ($inner !== null || !self::holdsAnEnvelope($wrap))) {
+            $onWrong($bare, $wrong);
+        }
+        throw $wrong;
     }
 
     /**
@@ -216,11 +237,22 @@ final class LockPepper
         }
         $key = Pepper::layerKey($this->source, self::layerUsage($lock), $userSalt);
         try {
-            return Primitives::decrypt($wrap, $key, self::layerAad($lock, $userId));
-        } catch (RuntimeException) {
-            return null;
+            return self::peelUnder($key, $lock, $wrap, $userId);
         } finally {
             sodium_memzero($key);
+        }
+    }
+
+    /** The plaintext under the layer $layerKey opens, or null when $wrap carries none. */
+    private static function peelUnder(#[\SensitiveParameter] string $layerKey, Lock $lock, EncryptedBlob $wrap, string $userId): ?string
+    {
+        if (!$wrap->bindsItsContext()) {
+            return null;
+        }
+        try {
+            return Primitives::decrypt($wrap, $layerKey, self::layerAad($lock, $userId));
+        } catch (RuntimeException) {
+            return null;
         }
     }
 

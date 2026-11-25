@@ -7,15 +7,16 @@ namespace Pierroons\SelfDataGuard\Pepper;
 use InvalidArgumentException;
 
 /**
- * The form of the pepper — one construction, written out once, which
- * SelfRecover keeps a copy of, held equal by the shared vectors
- * (`tests/vecteurs-poivre.json`, from a second implementation):
+ * The form of the pepper — one construction, written out once, held equal by
+ * the vectors a second implementation writes (`tests/vecteurs-poivre.json`):
  *
  *   pre(binding, secret)  SHA-256(TAG || "/input\0" || len(binding) on 4 bytes || binding || secret)
  *   mac(usage, data)      HMAC-SHA256(pepper, TAG || "\0" || len(usage) on 1 byte || usage || data)
  *   lock input            hex(mac(usage, pre(user_salt, secret))), what Argon2id takes
  *   layer key             mac(usage of the layer, pre(user_salt, "")), with no secret of the user
- *   check                 the first 16 bytes of mac("check", ""), as 32 hex
+ *   probe(usage)          mac(usage, ""), for each usage of USAGES
+ *   check                 the first 16 bytes of SHA-256(TAG || "/check\0" || probe(u)
+ *                         for each u of USAGES, in order), as 32 hex
  *
  * The binding is the account's salt: a lock input computed for one account
  * opens nothing of another.
@@ -29,6 +30,11 @@ final class Pepper
     public const USAGE_WRAP_RECOV       = 'selfdataguard/wrap-recov';
     public const USAGE_WRAP_PWD_LAYER   = 'selfdataguard/wrap-pwd-layer';
     public const USAGE_WRAP_RECOV_LAYER = 'selfdataguard/wrap-recov-layer';
+
+    /** Every usage the pepper serves: the check covers each of them. */
+    public const USAGES = [
+        self::USAGE_CHECK, self::USAGE_WRAP_PWD, self::USAGE_WRAP_RECOV, self::USAGE_WRAP_PWD_LAYER, self::USAGE_WRAP_RECOV_LAYER,
+    ];
 
     private function __construct()
     {
@@ -49,10 +55,20 @@ final class Pepper
         return self::TAG . "\0" . chr(strlen($usage)) . $usage . $data;
     }
 
-    /** The witness of a pepper, as 32 hex: what the database records to know it again. */
+    /**
+     * The witness of a pepper, as 32 hex: what the database records to know it
+     * again. It covers every usage, on the same bytes: a source right under
+     * one usage and wrong under another — a cache keyed on the data without
+     * the usage — gives another witness, refused at its first use. One
+     * computation per usage, once per façade.
+     */
     public static function check(PepperSource $source): string
     {
-        return bin2hex(substr(self::macOf($source, self::USAGE_CHECK, ''), 0, 16));
+        $probes = '';
+        foreach (self::USAGES as $usage) {
+            $probes .= self::macOf($source, $usage, '');
+        }
+        return bin2hex(substr(hash('sha256', self::TAG . "/check\0" . $probes, true), 0, 16));
     }
 
     /** What Argon2id takes for a lock under the pepper: 64 lower-case hex. */

@@ -1248,7 +1248,7 @@ jobs:
           declare -A total=(
             [sanity_archive]=121 [sanity_audit]=64 [sanity_ceremony]=69 [sanity_conformance]=123 [sanity_escrow]=119
             [sanity_facade]=199 [sanity_fields]=26 [sanity_keeper]=274 [sanity_keys]=30 [sanity_migration]=46 [sanity_primitives]=56
-            [sanity_storage]=77 [sanity_vault]=64 [sanity_vecteurs]=9 [sanity_witness]=19 [sanity_pepper]=43 [sanity_upgrade]=62 [sanity_throttle]=44
+            [sanity_storage]=77 [sanity_vault]=64 [sanity_vecteurs]=9 [sanity_witness]=19 [sanity_pepper]=67 [sanity_upgrade]=62 [sanity_throttle]=44
           )
           rc=0
           for t in self-security/selfdataguard/tests/sanity_*.php; do
@@ -2874,11 +2874,45 @@ jobs:
             $U '❌ the replacement went on under a check it was not given'
           canari $D/src/SelfDataGuard.php "if (in_array(\$check, array_column(\$lost, 'check'), true)) {" "if (false) {" \
             $U '❌ a pepper declared lost was recorded again'
-          canari $D/src/Vault/UserVault.php "                'layer' => \$this->pepper->unlay(\$lock, \$wrap, \$record->userId, \$record->userSalt),
-          " "" \
+          canari $D/src/Vault/LockPepper.php "if (\$onWrong !== null && (\$inner !== null || !self::holdsAnEnvelope(\$wrap))) {" "if (\$onWrong !== null && \$inner === null && !self::holdsAnEnvelope(\$wrap)) {" \
             $U '❌ the right word on a layered lock from before 0.3.0 answered as a wrong one'
           canari $D/bin/pepper.php "    } catch (Throwable \$e) {" "    } catch (\\ArithmeticError \$e) {" \
             $U '❌ a file that is not a database did not exit 3 with a message'
+
+      # SelfDataGuard 0.10.0 : le poivre distant. Chaque porte demande à la source les mêmes
+      # calculs — l'entrée de la serrure, puis la clé de couche —, compte inconnu et serrure
+      # absente compris, et le diagnostic d'avant 0.3.0 ne lui demande rien de plus ; le
+      # témoin du poivre couvre chaque usage sur les mêmes octets ; pepper-conformance nomme
+      # l'usage qu'une source manque, et la source qui répond quand elle ne le peut pas.
+      - name: Canaris — le poivre distant rougit quand une garde en sort
+        run: |
+          # @plante
+          canari() {  # canari <fichier> <avant> <après> <banc> <ligne rouge attendue>
+            F="$1"; cp "$F" /tmp/canari.intact; avant=$(md5sum "$F" | cut -d" " -f1)
+            python3 -c 'import sys; f,a,b=sys.argv[1:4]; s=open(f).read(); n=s.count(a); sys.exit("motif trouvé %d fois" % n) if n != 1 else open(f,"w").write(s.replace(a,b))' "$F" "$2" "$3" \
+              || { echo "::error::canari non planté dans $F"; exit 1; }
+            if sortie=$(php -d memory_limit=256M "$4" 2>&1); then
+              cp /tmp/canari.intact "$F"; echo "$sortie"
+              echo "::error::$4 reste VERT sans la garde"; exit 1
+            fi
+            cp /tmp/canari.intact "$F"
+            echo "$sortie" | grep -qF "$5" || { echo "$sortie"; echo "::error::rouge, mais pas sur « $5 »"; exit 1; }
+            [ "$(md5sum "$F" | cut -d" " -f1)" = "$avant" ] || { echo "::error::$F non restauré"; exit 1; }
+            echo "✓ $(basename "$4") rougit sur « $5 »"
+          }
+          D=self-security/selfdataguard
+          U=$D/tests/sanity_pepper.php
+          canari $D/src/Vault/LockPepper.php "        \$layerKey = Pepper::layerKey(\$this->source, self::layerUsage(\$lock), \$userSalt);" "        \$layerKey = \$wrap === null ? '' : Pepper::layerKey(\$this->source, self::layerUsage(\$lock), \$userSalt);" \
+            $U '❌ by the password: the source is asked differently'
+          canari $D/src/Vault/UserVault.php "            if (\$this->wrapIsLegacyV1(\$record, \$bare, \$secret)) {" "            if (\\Pierroons\\SelfDataGuard\\Pepper\\Pepper::check(\$this->pepper->source) !== '' && \$this->wrapIsLegacyV1(\$record, \$bare, \$secret)) {" \
+            $U '❌ by the memorized word: the source is asked differently'
+          canari $D/src/Pepper/Pepper.php "        foreach (self::USAGES as \$usage) {" "        foreach ([self::USAGE_CHECK] as \$usage) {" \
+            $U '❌ a source right on check and wrong under selfdataguard/wrap-pwd was taken for the pepper recorded'
+          canari $D/src/Pepper/PepperConformance.php "            return self::result(\$case, false, 'it answered');" "            return self::result(\$case, true, '');" \
+            $U '❌ a source that falls back on something was not named as such'
+          canari $D/src/Pepper/PepperConformance.php "                \$expected[\"probe under {\$usage}\"] = [\$probe, static fn (): string => bin2hex(\$source->mac(\$usage, ''))];
+          " "" \
+            $U '❌ a source wrong under one usage was not named by its usage'
 
       # SelfDataGuard 0.10.0 : le journal d'audit tourne quand on le lui demande. Le fichier
       # courant garde son chemin, les archives se numérotent une fois (journal.1.log), un

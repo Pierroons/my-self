@@ -268,7 +268,11 @@ final class UserVault
         Primitives::zeroize($key);
     }
 
-    /** The master key, through the pepper — the legacy diagnosis kept for wrap_recov, bare or under the layer. */
+    /**
+     * The master key, through the pepper — the legacy diagnosis kept for
+     * wrap_recov, bare or under the layer, on the envelope the opening already
+     * peeled: it asks the source nothing more.
+     */
     private function openPeppered(
         VaultRecord $record,
         Lock $lock,
@@ -277,24 +281,12 @@ final class UserVault
         int $ops,
         int $mem
     ): string {
-        try {
-            return $this->pepper->open($lock, $wrap, $secret, $record->userId, $record->userSalt, $ops, $mem, self::wrongSecret($lock));
-        } catch (UnlayeredLockException | MissingEnvelopeException $e) {
-            throw $e;
-        } catch (WrongSecretException $e) {
-            if ($lock !== Lock::Memorized || $wrap === null) {
-                throw $e;
+        $legacy = $lock !== Lock::Memorized ? null : function (EncryptedBlob $bare, WrongSecretException $wrong) use ($record, $secret): void {
+            if ($this->wrapIsLegacyV1($record, $bare, $secret)) {
+                throw self::legacyV1($wrong);
             }
-            $bare = match ($this->pepper->formOf($lock, $wrap, $record->userId, $record->userSalt)) {
-                'bare'  => $wrap,
-                'layer' => $this->pepper->unlay($lock, $wrap, $record->userId, $record->userSalt),
-                default => null,
-            };
-            if ($bare !== null && $this->wrapIsLegacyV1($record, $bare, $secret)) {
-                throw self::legacyV1($e);
-            }
-            throw $e;
-        }
+        };
+        return $this->pepper->open($lock, $wrap, $secret, $record->userId, $record->userSalt, $ops, $mem, self::wrongSecret($lock), $legacy);
     }
 
     /** The right memorized secret on an envelope sealed by the derivation of before 0.3.0: named, never opened. */
