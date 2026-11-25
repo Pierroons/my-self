@@ -242,11 +242,13 @@ foreach ([UnlockedVault::class, UnlockedEscrow::class, UnlockedArchive::class, U
 }
 // The public methods that take a key: the server's blind-index key, as the
 // façade's constructor takes it — adoptBlindKey(), which records a check of it,
-// and the operator's passes of the pepper, which check every seal under it
-// before they write. None hands anything back.
+// and the operator's passes of the pepper and its replacement, which check
+// every seal, or the key recorded, under it before they write. None hands
+// anything back.
 $found = array_values(array_diff($found, [
     'SelfDataGuard::adoptBlindKey($blindKey)', 'SelfDataGuard::adoptPepper($blindKey)',
     'SelfDataGuard::pepperStatus($blindKey)', 'SelfDataGuard::unlayPepper($blindKey)',
+    'SelfDataGuard::replaceLostPepper($blindKey)',
 ]));
 sort($found);
 $found === []

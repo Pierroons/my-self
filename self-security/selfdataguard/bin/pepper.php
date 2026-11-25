@@ -11,6 +11,7 @@ declare(strict_types=1);
  *   php bin/pepper.php adopt <fichier>
  *   php bin/pepper.php status <fichier>
  *   php bin/pepper.php unlayer <fichier>
+ *   php bin/pepper.php replace <fichier> --perdu <témoin>
  *
  * new  tire 32 octets (random_bytes) et les écrit en « myself-pepper/v1: » suivi de 64 hex,
  *      en mode 0600, dans un fichier qui n'existe pas : il n'en écrase jamais un. Le fichier
@@ -22,19 +23,30 @@ declare(strict_types=1);
  *          aucun secret d'utilisateur, puis le témoin du poivre inscrit. À lancer avant qu'une
  *          façade 0.10.0 serve la base, et pendant que rien d'autre n'y écrit. Relancée, elle
  *          ne pose que ce qui reste nu. Un coffre gelé est sauté et nommé : la relancer après
- *          la clôture.
- * status   le compte des formes, sans rien écrire : la fin de montée (PepperForms::LayeredOnly)
- *          se déclare quand plus rien n'est nu.
+ *          la clôture. Une ligne illisible est nommée, et la passe continue. Une fois qu'une
+ *          façade a servi sous PepperForms::LayeredOnly, la fin de montée est inscrite : une
+ *          serrure nue est alors une ligne remise d'une copie, nommée et jamais couchée.
+ * status   le compte des formes, sans rien écrire dans les coffres : la fin de montée
+ *          (PepperForms::LayeredOnly) se déclare quand plus rien n'est nu. Une serrure perdue
+ *          — une couche d'un poivre déclaré perdu — se compte à part : elle attend son titulaire.
  * unlayer  la passe inverse, pour un retour à 0.9.x avant la fin de montée : chaque couche
  *          retirée. Une serrure native n'en a pas sous elle : son coffre est nommé, et reste.
- *          Tant qu'elle n'a pas tourné, la 0.9.x n'ouvre aucune serrure couverte : l'hôte ferme
- *          sa route de récupération tant qu'il sert la 0.9.x.
+ *          Un coffre gelé est sauté et nommé : la relancer après la clôture ; jusque-là, la
+ *          0.9.x ne l'ouvre pas. Tant qu'elle n'a pas tourné, la 0.9.x n'ouvre aucune serrure
+ *          couverte : l'hôte ferme sa route de récupération tant qu'il sert la 0.9.x.
+ * replace  le poivre perdu remplacé par <fichier>, tiré par new. La base inscrit le nouveau,
+ *          et garde, daté, le témoin de l'ancien, nommé par --perdu : celui que la base a
+ *          inscrit, qu'une façade donnée d'un autre poivre affiche. Aucune ligne n'est
+ *          réécrite : chaque serrure de l'ancien poivre reste fermée, et son titulaire rouvre
+ *          par sa passphrase, qui re-scelle le mot de passe sous le nouveau. Un coffre sans
+ *          passphrase reste fermé. Un poivre déclaré perdu ne s'inscrit plus jamais. Coupée,
+ *          elle se relance avec les mêmes arguments.
  *
- * adopt, status et unlayer lisent DATAGUARD_DB (le fichier SQLite) et DATAGUARD_BLINDKEY_PATH
- * (la clé d'index que la base a inscrite) ; <fichier> est le poivre.
+ * adopt, status, unlayer et replace lisent DATAGUARD_DB (le fichier SQLite) et
+ * DATAGUARD_BLINDKEY_PATH (la clé d'index que la base a inscrite) ; <fichier> est le poivre.
  *
- * Sorties : 0 fait (status : plus rien de nu) · 2 refusé, ou ce qui reste à reprendre (status :
- * des serrures nues) · 3 usage, configuration, ou fichier impossible à écrire.
+ * Sorties : 0 fait (status : plus rien de nu) · 2 refusé, ou ce qui reste à reprendre (status : des
+ * serrures nues ; une ligne nommée) · 3 usage, configuration, base illisible, ou fichier impossible à écrire.
  */
 
 require __DIR__ . '/../src/autoload.php';
@@ -47,8 +59,10 @@ use Pierroons\SelfDataGuard\Storage\SqliteAdapter;
 
 $cmd  = $argv[1] ?? '';
 $file = $argv[2] ?? '';
-if (!in_array($cmd, ['new', 'adopt', 'status', 'unlayer'], true) || $file === '') {
-    fwrite(STDERR, "Usage : php bin/pepper.php new|adopt|status|unlayer <fichier>\n");
+$lost = $cmd === 'replace' && ($argv[3] ?? '') === '--perdu' ? (string) ($argv[4] ?? '') : '';
+if (!in_array($cmd, ['new', 'adopt', 'status', 'unlayer', 'replace'], true) || $file === '' || ($cmd === 'replace' && $lost === '')) {
+    fwrite(STDERR, "Usage : php bin/pepper.php new|adopt|status|unlayer <fichier>\n"
+        . "        php bin/pepper.php replace <fichier> --perdu <témoin>\n");
     exit(3);
 }
 if ($cmd !== 'new') {
@@ -60,21 +74,46 @@ if ($cmd !== 'new') {
     }
     try {
         $pepper = new LocalPepperFile($file, '');
+        $store  = new SqliteAdapter('sqlite:' . $db);
+        $blind  = (string) file_get_contents($key);
+        if ($cmd === 'replace') {
+            $r = SelfDataGuard::replaceLostPepper($store, $blind, $pepper, $lost);
+            echo "🧂 poivre remplacé : témoin {$r['check']}. Le poivre {$r['lost']} est inscrit comme perdu.\n";
+            echo "   Chaque serrure du mot de passe et du mot mémorisé qu'il couvrait reste fermée : son titulaire\n";
+            echo "   rouvre par sa passphrase, qui re-scelle le mot de passe sous le nouveau poivre. Copiez le\n";
+            echo "   nouveau fichier hors du serveur.\n";
+            exit(0);
+        }
         $passe  = ['adopt' => 'adoptPepper', 'status' => 'pepperStatus', 'unlayer' => 'unlayPepper'][$cmd];
-        $r = SelfDataGuard::{$passe}(new SqliteAdapter('sqlite:' . $db), (string) file_get_contents($key), $pepper);
+        $r      = SelfDataGuard::{$passe}($store, $blind, $pepper);
+        $perdus = SelfDataGuard::lostPeppers($store);
     } catch (PepperFileException $e) {
         fwrite(STDERR, "⛔ poivre refusé ({$e->reason}) : {$e->getMessage()}\n");
         exit(3);
     } catch (InvalidArgumentException $e) {
         fwrite(STDERR, "⛔ {$e->getMessage()}\n");
         exit(2);
+    } catch (Throwable $e) {
+        fwrite(STDERR, '⛔ ' . get_class($e) . " : {$e->getMessage()}\n");
+        exit(3);
     }
     if ($cmd === 'status') {
-        echo "native {$r['native']} · couche {$r['layer']} · nue {$r['bare']} · illisible {$r['unreadable']}\n";
+        echo "native {$r['native']} · couche {$r['layer']} · nue {$r['bare']} · perdue {$r['lost']} · illisible {$r['unreadable']}\n";
         foreach ($r['unsealed'] as $u) {
             echo "⚠️ sceau absent ou faux, non compté : {$u}\n";
         }
-        exit($r['bare'] === 0 && $r['unreadable'] === 0 && $r['unsealed'] === [] ? 0 : 2);
+        foreach ($r['unread'] as $u) {
+            echo "⚠️ ligne illisible, non comptée : {$u}\n";
+        }
+        if ($r['over'] !== null) {
+            echo $r['bare'] > 0
+                ? "⚠️ fin de montée inscrite le {$r['over']} : une serrure nue est une ligne remise d'une copie, qu'adopt ne couche plus\n"
+                : "ℹ️ fin de montée inscrite le {$r['over']}\n";
+        }
+        foreach ($perdus as $p) {
+            echo "ℹ️ poivre déclaré perdu le {$p['at']} : témoin {$p['check']}\n";
+        }
+        exit($r['bare'] === 0 && $r['unreadable'] === 0 && $r['unsealed'] === [] && $r['unread'] === [] ? 0 : 2);
     }
     echo ($cmd === 'adopt' ? '🧂 couches posées' : '↩️ couches retirées') . " : {$r['vaults']} coffre(s) vivant(s), {$r['archives']} archive(s)\n";
     foreach ($r['frozen'] as $u) {
@@ -83,7 +122,13 @@ if ($cmd !== 'new') {
     foreach ($r['refused'] as $u) {
         echo "⚠️ non touché : {$u}\n";
     }
-    exit($r['frozen'] === [] && $r['refused'] === [] ? 0 : 2);
+    foreach ($r['unread'] as $u) {
+        echo "⚠️ ligne illisible, non touchée : {$u}\n";
+    }
+    foreach ($r['lost'] as $u) {
+        echo "ℹ️ serrure d'un poivre perdu, laissée — son titulaire rouvre par sa passphrase : {$u}\n";
+    }
+    exit($r['frozen'] === [] && $r['refused'] === [] && $r['unread'] === [] ? 0 : 2);
 }
 if (file_exists($file) || is_link($file)) {
     fwrite(STDERR, "⛔ {$file} existe : un poivre ne s'écrase jamais. Le remplacer fermerait chaque serrure qu'il couvre.\n");

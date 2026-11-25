@@ -229,15 +229,8 @@ final class UserVault
             // it, the secret is RIGHT and the vault is old — a different problem
             // and a different sentence. Silence here would send someone hunting
             // for a typo in a secret that is perfectly correct.
-            if ($lock === Lock::Memorized && $this->wrapIsLegacyV1($record, $secret)) {
-                throw new RuntimeException(
-                    'This vault predates the Argon2id recovery derivation '
-                    . '(SelfDataGuard < 0.3.0). The memorized secret is correct; '
-                    . 'unlock with another lock and call setLock(Lock::Memorized, …) to re-seal. '
-                    . 'Access is refused here on purpose: the legacy derivation is '
-                    . 'about 78 000 times cheaper to attack.',
-                    previous: $e
-                );
+            if ($lock === Lock::Memorized && $this->wrapIsLegacyV1($record, $wrap, $secret)) {
+                throw self::legacyV1($e);
             }
             throw new WrongSecretException(self::wrongSecret($lock), previous: $e);
         } finally {
@@ -275,7 +268,7 @@ final class UserVault
         Primitives::zeroize($key);
     }
 
-    /** The master key, through the pepper — the legacy diagnosis kept for a bare wrap_recov. */
+    /** The master key, through the pepper — the legacy diagnosis kept for wrap_recov, bare or under the layer. */
     private function openPeppered(
         VaultRecord $record,
         Lock $lock,
@@ -289,22 +282,32 @@ final class UserVault
         } catch (UnlayeredLockException | MissingEnvelopeException $e) {
             throw $e;
         } catch (WrongSecretException $e) {
-            if (
-                $lock === Lock::Memorized && $wrap !== null
-                && $this->pepper->formOf($lock, $wrap, $record->userId, $record->userSalt) === 'bare'
-                && $this->wrapIsLegacyV1($record, $secret)
-            ) {
-                throw new RuntimeException(
-                    'This vault predates the Argon2id recovery derivation '
-                    . '(SelfDataGuard < 0.3.0). The memorized secret is correct; '
-                    . 'unlock with another lock and call setLock(Lock::Memorized, …) to re-seal. '
-                    . 'Access is refused here on purpose: the legacy derivation is '
-                    . 'about 78 000 times cheaper to attack.',
-                    previous: $e
-                );
+            if ($lock !== Lock::Memorized || $wrap === null) {
+                throw $e;
+            }
+            $bare = match ($this->pepper->formOf($lock, $wrap, $record->userId, $record->userSalt)) {
+                'bare'  => $wrap,
+                'layer' => $this->pepper->unlay($lock, $wrap, $record->userId, $record->userSalt),
+                default => null,
+            };
+            if ($bare !== null && $this->wrapIsLegacyV1($record, $bare, $secret)) {
+                throw self::legacyV1($e);
             }
             throw $e;
         }
+    }
+
+    /** The right memorized secret on an envelope sealed by the derivation of before 0.3.0: named, never opened. */
+    private static function legacyV1(RuntimeException $previous): RuntimeException
+    {
+        return new RuntimeException(
+            'This vault predates the Argon2id recovery derivation '
+            . '(SelfDataGuard < 0.3.0). The memorized secret is correct; '
+            . 'unlock with another lock and call setLock(Lock::Memorized, …) to re-seal. '
+            . 'Access is refused here on purpose: the legacy derivation is '
+            . 'about 78 000 times cheaper to attack.',
+            previous: $previous
+        );
     }
 
     /**
@@ -396,7 +399,7 @@ final class UserVault
      * never handed to a caller. Its single purpose is to tell "your secret is
      * wrong" apart from "your vault is old", which look identical from outside.
      */
-    private function wrapIsLegacyV1(VaultRecord $record, #[\SensitiveParameter] string $memorized): bool
+    private function wrapIsLegacyV1(VaultRecord $record, EncryptedBlob $wrapRecov, #[\SensitiveParameter] string $memorized): bool
     {
         $legacy = Primitives::deriveFromMemorizedLegacyV1(
             $memorized,
@@ -404,7 +407,7 @@ final class UserVault
         );
         try {
             $probe = Primitives::decryptAcrossFormats(
-                $record->wrapRecov,
+                $wrapRecov,
                 $legacy,
                 self::wrapAadFor($record->userId),
                 $record->userId

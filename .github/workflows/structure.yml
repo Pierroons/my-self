@@ -1248,7 +1248,7 @@ jobs:
           declare -A total=(
             [sanity_archive]=121 [sanity_audit]=64 [sanity_ceremony]=69 [sanity_conformance]=123 [sanity_escrow]=119
             [sanity_facade]=199 [sanity_fields]=26 [sanity_keeper]=274 [sanity_keys]=30 [sanity_migration]=46 [sanity_primitives]=56
-            [sanity_storage]=77 [sanity_vault]=64 [sanity_vecteurs]=9 [sanity_witness]=19 [sanity_pepper]=43 [sanity_upgrade]=29 [sanity_throttle]=44
+            [sanity_storage]=77 [sanity_vault]=64 [sanity_vecteurs]=9 [sanity_witness]=19 [sanity_pepper]=43 [sanity_upgrade]=62 [sanity_throttle]=44
           )
           rc=0
           for t in self-security/selfdataguard/tests/sanity_*.php; do
@@ -2328,17 +2328,17 @@ jobs:
           LP=$D/src/Vault/LockPepper.php
           FA=$D/src/SelfDataGuard.php
           U=$D/tests/sanity_upgrade.php
-          canari $LP '            if ($inner === null && $this->forms === PepperForms::LayeredOnly) {' '            if (false) {' \
+          canari $LP '            if ($inner === null && $this->forms === PepperForms::LayeredOnly && !self::holdsAnEnvelope($wrap)) {' '            if (false) {' \
             $U '❌ a bare lock opened once the upgrade was declared over'
           canari $LP '        if ($this->forms === PepperForms::LayeredOnly) {' '        if (false) {' \
             $U '❌ the locks of a new vault are not in the forms expected'
           canari $FA '            if ($this->storage->hasVaults()) {' '            if (false) {' \
             $U '❌ a database without the pepper recorded was opened, or refused without naming the pass'
           canari $FA '        if (!hash_equals($pass, $check)) {' '        if (false) {' \
-            $U '❌ a pass under another pepper went on over a pass cut short'
+            $U '❌ a pass went on under another pepper than the one claimed meanwhile'
           canari $FA "            && \$this->pepper->formOf(Lock::Memorized, \$record->wrapRecov, \$userId, \$record->userSalt) !== 'native'" '            && false' \
             $U '❌ recover() did not seal the locks native'
-          canari $FA '                    $old = $live->profileSeal === null && !ProfileSeal::expected($live);' '                    $old = false;' \
+          canari $FA '        $old   = static fn (VaultRecord $r): bool => $r->profileSeal === null && !ProfileSeal::expected($r);' '        $old   = static fn (VaultRecord $r): bool => false;' \
             $D/tests/sanity_migration.php '❌ the pepper pass left a vault written before 0.7.0 aside'
           canari $D/src/Vault/UserVault.php "        if (preg_match('/^[0-9a-f]{64}\$/D', \$memorized) !== 1) {" '        if (false) {' \
             $U '❌ the word itself was sealed'
@@ -2817,6 +2817,68 @@ jobs:
             $K '❌ the ceremony did not refuse a case reference that is not UTF-8 as such'
           canari $D/src/Escrow/KeeperConformance.php "            'case-ref-is-text'                    => ['caseRefIsText', 0]," '' \
             $K 'AnyBytesCaseKeeper passed a case it breaks'
+
+      # SelfDataGuard 0.10.0 : la montée et le poivre perdu. La passe scelle et couche une
+      # archive d'avant 0.7.0, nomme une ligne illisible et continue, refuse un autre poivre que
+      # celui d'une passe coupée, ne couche plus une serrure nue après la fin de montée, laisse
+      # et nomme une couche d'un poivre déclaré perdu ; le remplacement d'un poivre perdu exige
+      # le témoin inscrit et ne reprend jamais un poivre perdu ; le diagnostic d'avant 0.3.0 voit
+      # sous la couche ; l'outil sort 3 avec un message, jamais 255.
+      - name: Canaris — la montée et le poivre perdu rougissent quand une garde en sort
+        run: |
+          # @plante
+          canari() {  # canari <fichier> <avant> <après> <banc> <ligne rouge attendue>
+            F="$1"; cp "$F" /tmp/canari.intact; avant=$(md5sum "$F" | cut -d" " -f1)
+            python3 -c 'import sys; f,a,b=sys.argv[1:4]; s=open(f).read(); n=s.count(a); sys.exit("motif trouvé %d fois" % n) if n != 1 else open(f,"w").write(s.replace(a,b))' "$F" "$2" "$3" \
+              || { echo "::error::canari non planté dans $F"; exit 1; }
+            if sortie=$(php -d memory_limit=256M "$4" 2>&1); then
+              cp /tmp/canari.intact "$F"; echo "$sortie"
+              echo "::error::$4 reste VERT sans la garde"; exit 1
+            fi
+            cp /tmp/canari.intact "$F"
+            echo "$sortie" | grep -qF "$5" || { echo "$sortie"; echo "::error::rouge, mais pas sur « $5 »"; exit 1; }
+            [ "$(md5sum "$F" | cut -d" " -f1)" = "$avant" ] || { echo "::error::$F non restauré"; exit 1; }
+            echo "✓ $(basename "$4") rougit sur « $5 »"
+          }
+          D=self-security/selfdataguard
+          U=$D/tests/sanity_upgrade.php
+          canari $D/src/SelfDataGuard.php "if (!\$old(\$archive->record) && !\$holds(\$archive->record)) {" "if (!\$holds(\$archive->record)) {" \
+            $U '❌ the pass left the archive written before 0.7.0 bare'
+          canari $D/src/SelfDataGuard.php "                    \$live = \$storage->findVault(\$userId);
+                          } catch (RuntimeException | InvalidArgumentException \$e) {" "                    \$live = \$storage->findVault(\$userId);
+                          } catch (\\ArithmeticError \$e) {" \
+            $U '❌ one unreadable row stopped the pass'
+          canari $D/src/SelfDataGuard.php "                    \$live = \$storage->findVault(\$userId);
+                          } catch (RuntimeException | InvalidArgumentException \$e) {" "                    \$live = \$storage->findVault(\$userId);
+                          } catch (RuntimeException \$e) {" \
+            $U '❌ one unreadable row stopped the pass'
+          canari $D/src/SelfDataGuard.php "                    \$listed = \$storage->listArchives(\$userId);
+                          } catch (RuntimeException | InvalidArgumentException \$e) {" "                    \$listed = \$storage->listArchives(\$userId);
+                          } catch (\\ArithmeticError \$e) {" \
+            $U '❌ one unreadable row stopped the pass'
+          canari $D/src/SelfDataGuard.php "                        \$archive = \$storage->loadArchive(\$userId, \$entry['id']);
+                              } catch (RuntimeException | InvalidArgumentException \$e) {" "                        \$archive = \$storage->loadArchive(\$userId, \$entry['id']);
+                              } catch (\\ArithmeticError \$e) {" \
+            $U '❌ one unreadable row stopped the pass'
+          canari $D/src/SelfDataGuard.php "if (\$pass !== null && !hash_equals(\$pass, \$layers->check())) {" "if (false) {" \
+            $U '❌ status under another pepper counted the layers as something else'
+          canari $D/src/SelfDataGuard.php "if (\$forms === PepperForms::LayeredOnly && \$storage->loadSetting(self::SETTING_LAYERED_ONLY) === null) {" "if (false) {" \
+            $U '❌ a façade under LayeredOnly recorded nothing'
+          canari $D/src/SelfDataGuard.php "if (\$over !== null) {" "if (false) {" \
+            $U '❌ the pass laid a row put back after the end of the upgrade'
+          canari $D/src/Vault/LockPepper.php "return self::holdsAnEnvelope(\$wrap) ? 'lost' : 'bare';" "return 'bare';" \
+            $U '❌ lockState does not name the locks lost'
+          canari $D/src/Vault/LockPepper.php " && !self::holdsAnEnvelope(\$wrap)) {" ") {" \
+            $U '❌ the password of the lost pepper did not answer as a wrong one'
+          canari $D/src/SelfDataGuard.php "if (!hash_equals(\$recorded, \$lostCheck)) {" "if (false) {" \
+            $U '❌ the replacement went on under a check it was not given'
+          canari $D/src/SelfDataGuard.php "if (in_array(\$check, array_column(\$lost, 'check'), true)) {" "if (false) {" \
+            $U '❌ a pepper declared lost was recorded again'
+          canari $D/src/Vault/UserVault.php "                'layer' => \$this->pepper->unlay(\$lock, \$wrap, \$record->userId, \$record->userSalt),
+          " "" \
+            $U '❌ the right word on a layered lock from before 0.3.0 answered as a wrong one'
+          canari $D/bin/pepper.php "    } catch (Throwable \$e) {" "    } catch (\\ArithmeticError \$e) {" \
+            $U '❌ a file that is not a database did not exit 3 with a message'
 
       # SelfDataGuard 0.10.0 : le journal d'audit tourne quand on le lui demande. Le fichier
       # courant garde son chemin, les archives se numérotent une fois (journal.1.log), un

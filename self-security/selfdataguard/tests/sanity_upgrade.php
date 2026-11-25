@@ -18,16 +18,22 @@ declare(strict_types=1);
 
 require __DIR__ . '/../src/autoload.php';
 require_once __DIR__ . '/pepper_fixture.php';
+require_once __DIR__ . '/blob_v2_fixture.php';
+require_once __DIR__ . '/storage_doubles.php';
 
+use Pierroons\SelfDataGuard\Crypto\Primitives;
 use Pierroons\SelfDataGuard\Fields\BlindIndex;
 use Pierroons\SelfDataGuard\Pepper\LocalPepperFile;
 use Pierroons\SelfDataGuard\Pepper\Pepper;
 use Pierroons\SelfDataGuard\SelfDataGuard;
 use Pierroons\SelfDataGuard\Storage\SqliteAdapter;
+use Pierroons\SelfDataGuard\Throttle\NoThrottle;
 use Pierroons\SelfDataGuard\Vault\Lock;
+use Pierroons\SelfDataGuard\Vault\LockPepper;
 use Pierroons\SelfDataGuard\Vault\PepperForms;
 use Pierroons\SelfDataGuard\Vault\ProfileSeal;
 use Pierroons\SelfDataGuard\Vault\UnlayeredLockException;
+use Pierroons\SelfDataGuard\Vault\UnlockedArchive;
 use Pierroons\SelfDataGuard\Vault\UserVault;
 use Pierroons\SelfDataGuard\Vault\VaultRecord;
 use Pierroons\SelfDataGuard\Vault\WrongSecretException;
@@ -67,6 +73,43 @@ function thrown(callable $call): ?string
     } catch (Throwable $e) {
         return get_class($e);
     }
+}
+
+/**
+ * One case standing alone: $case returns true, or the detail of the failure;
+ * whatever it throws is a failure named by its class and message.
+ */
+function verdict(string $label, string $failure, callable $case): void
+{
+    try {
+        $result = $case();
+    } catch (Throwable $e) {
+        ko($failure, get_class($e) . ': ' . $e->getMessage());
+        return;
+    }
+    $result === true ? ok($label) : ko($failure, is_string($result) ? $result : (string) json_encode($result));
+}
+
+/**
+ * A vault as SelfDataGuard wrote it before 0.7.0: v2 envelopes, the legacy
+ * profile, no seal. $before03 seals wrap_recov under the HMAC derivation
+ * written before 0.3.0.
+ */
+function vaultBefore07(string $userId, string $password, string $memorized, bool $before03 = false): VaultRecord
+{
+    $base = (new UserVault())->register($userId, $password)['record'];
+    $mk   = random_bytes(Primitives::KEY_LEN);
+    [$ops, $mem] = [Primitives::LEGACY_OPSLIMIT, Primitives::LEGACY_MEMLIMIT];
+    $recovKey = $before03
+        ? Primitives::deriveFromMemorizedLegacyV1($memorized, $base->userSalt . UserVault::HMAC_CONTEXT_SUFFIX)
+        : UserVault::keyFor(Lock::Memorized, $memorized, $base->userSalt, $ops, $mem);
+    return new VaultRecord(
+        userId: $userId, userSalt: $base->userSalt,
+        wrapPwd: blobV2($mk, UserVault::keyFor(Lock::Password, $password, $base->userSalt, $ops, $mem), $userId),
+        wrapRecov: blobV2($mk, $recovKey, $userId),
+        wrapAdmin: null, createdAt: $base->createdAt, updatedAt: $base->updatedAt, wrapPhrase: null,
+        kdfOpslimit: $ops, kdfMemlimit: $mem
+    );
 }
 
 $work = sys_get_temp_dir() . '/sdg-upgrade-' . bin2hex(random_bytes(4));
@@ -109,9 +152,9 @@ function sealedBare(string $key, string $user): VaultRecord
 }
 
 /** A second pepper, another file. */
-function otherPepper(string $work): LocalPepperFile
+function otherPepper(string $work, string $name = 'other-pepper'): LocalPepperFile
 {
-    $path = "{$work}/other-pepper";
+    $path = "{$work}/{$name}";
     file_put_contents($path, Pepper::TAG . ':' . bin2hex(random_bytes(32)) . "\n");
     chmod($path, 0o600);
     return new LocalPepperFile($path, '');
@@ -278,9 +321,175 @@ try {
 str_contains($cutMessage, 'A pass under another pepper') && $cut->loadSetting(SelfDataGuard::SETTING_PEPPER) === null
     ? ok('a pass cut short before it recorded its pepper: a second one under another pepper is refused, and records nothing')
     : ko('a pass under another pepper went on over a pass cut short', $cutMessage);
+verdict('two passes begun at once under two peppers: the second finds the first one\'s at its claim, and is refused',
+    'a pass went on under another pepper than the one claimed meanwhile',
+    fn () => thrown(fn () => SelfDataGuard::adoptPepper(new PassRecordedMeanwhileStorage($cut), $key, otherPepper($work))) === InvalidArgumentException::class
+        && $cut->loadSetting(SelfDataGuard::SETTING_PEPPER) === null);
 thrown(fn () => SelfDataGuard::adoptPepper($back, random_bytes(32), benchPepper())) === InvalidArgumentException::class
     ? ok('a pass with another blind-index key is refused: every seal would read as tampered')
     : ko('a pass ran under another blind-index key');
+
+section('A pass cut short before it recorded its pepper: status and unlayer under another one are refused');
+
+$cutAll = oldStore("{$work}/cut-all.sqlite", $key, ['c1']);
+SelfDataGuard::adoptPepper($cutAll, $key, benchPepper());
+(new PDO('sqlite:' . "{$work}/cut-all.sqlite"))->exec(
+    "DELETE FROM selfdataguard_settings WHERE name = '" . SelfDataGuard::SETTING_PEPPER . "'"
+);
+verdict('status under another pepper is refused', 'status under another pepper counted the layers as something else',
+    fn () => thrown(fn () => SelfDataGuard::pepperStatus($cutAll, $key, otherPepper($work))) === InvalidArgumentException::class);
+verdict('unlayer under another pepper is refused, and the layers stay', 'unlayer under another pepper went through',
+    fn () => thrown(fn () => SelfDataGuard::unlayPepper($cutAll, $key, otherPepper($work))) === InvalidArgumentException::class
+        && SelfDataGuard::pepperStatus($cutAll, $key, benchPepper())['layer'] === 2);
+
+// -----------------------------------------------------------------------------
+
+section('An archive written before 0.7.0: the pass seals it, and lays the pepper over it');
+
+$a07 = oldStore("{$work}/a07.sqlite", $key, []);
+$a07->saveVault(vaultBefore07('olga', 'olga-old-password-1', $memo('olga')));
+$a07Id = $a07->replaceWithArchive($a07->loadVault('olga')->generation(), sealedBare($key, 'olga'));
+verdict('the pass lays the archive, and names nothing', 'the pass left the archive written before 0.7.0 bare',
+    fn () => ($r = SelfDataGuard::adoptPepper($a07, $key, benchPepper()))['archives'] === 1 && $r['refused'] === [] ? true : $r);
+verdict('status counts its two locks under the layer, nothing bare, nothing unsealed', 'status left the archive out',
+    fn () => ($s = SelfDataGuard::pepperStatus($a07, $key, benchPepper()))['layer'] === 4 && $s['bare'] === 0 && $s['unsealed'] === [] ? true : $s);
+verdict('in the database, the archive is sealed and its password lock is a layer: the database alone tries nothing',
+    'the archive in the database is still the one 0.6.x wrote',
+    function () use ($a07, $a07Id): bool|string {
+        $rec = $a07->loadArchive('olga', $a07Id)->record;
+        return $rec->profileSeal !== null
+            && (new LockPepper(benchPepper(), PepperForms::AcceptBare))->formOf(Lock::Password, $rec->wrapPwd, 'olga', $rec->userSalt) === 'layer'
+            ?: 'seal ' . ($rec->profileSeal === null ? 'absent' : 'present');
+    });
+verdict('under LayeredOnly, the archive opens by its old password and by its old word', 'the archive closed once the upgrade was declared over',
+    function () use ($a07, $a07Id, $key, $memo): bool {
+        $dg  = new SelfDataGuard($a07, $key, benchPepper(), PepperForms::LayeredOnly, throttle: new NoThrottle());
+        $cur = $dg->loginWithPassword('olga', PWD);
+        return $dg->openArchive($cur, $a07Id, Lock::Password, 'olga-old-password-1') instanceof UnlockedArchive
+            && $dg->openArchive($cur, $a07Id, Lock::Memorized, $memo('olga')) instanceof UnlockedArchive;
+    });
+
+section('A vault from before 0.3.0, laid over: the right word is named as such, not as a wrong one');
+
+$a03 = oldStore("{$work}/a03.sqlite", $key, []);
+$a03->saveVault(vaultBefore07('oscar', 'oscar-old-password-1', $memo('oscar'), before03: true));
+SelfDataGuard::adoptPepper($a03, $key, benchPepper());
+verdict('under LayeredOnly, the right word on the layered lock names the derivation of before 0.3.0',
+    'the right word on a layered lock from before 0.3.0 answered as a wrong one',
+    function () use ($a03, $key, $memo): string|bool {
+        $dg = new SelfDataGuard($a03, $key, benchPepper(), PepperForms::LayeredOnly, throttle: new NoThrottle());
+        try {
+            $dg->loginWithMemorized('oscar', $memo('oscar'));
+            return 'it opened';
+        } catch (Throwable $e) {
+            return str_contains($e->getMessage(), 'predates the Argon2id recovery derivation') ?: get_class($e) . ': ' . $e->getMessage();
+        }
+    });
+
+// -----------------------------------------------------------------------------
+
+section('A row the pass cannot read is named, and the pass goes on');
+
+$rows = oldStore("{$work}/rows.sqlite", $key, ['r1', 'r2', 'r3', 'r4', 'r5']);
+$rows->replaceWithArchive($rows->loadVault('r3')->generation(), sealedBare($key, 'r3'));
+$rows->replaceWithArchive($rows->loadVault('r4')->generation(), sealedBare($key, 'r4'));
+$rowsPdo = new PDO('sqlite:' . "{$work}/rows.sqlite");
+// A revision rewritten, an envelope rewritten, in a live vault, in an archive the list reads and in one it cannot.
+$rowsPdo->exec("UPDATE selfdataguard_vaults SET revision = 'two' WHERE user_id = 'r2'");
+$rowsPdo->exec("UPDATE selfdataguard_archives SET package = json_set(package, '$.vault.wrap_pwd', 'not base64 !') WHERE user_id = 'r3'");
+$rowsPdo->exec("UPDATE selfdataguard_archives SET package = '{' WHERE user_id = 'r4'");
+$rowsPdo->exec("UPDATE selfdataguard_vaults SET wrap_pwd = 'not base64 !' WHERE user_id = 'r5'");
+verdict('adopt lays every row it reads, and names each vault, archive and list of archives it cannot read', 'one unreadable row stopped the pass',
+    fn () => ($r = SelfDataGuard::adoptPepper($rows, $key, benchPepper()))['vaults'] === 3 && count($r['unread']) === 4
+        && str_starts_with($r['unread'][0], 'r2 (') && str_starts_with($r['unread'][1], 'r3/') && !str_starts_with($r['unread'][1], 'r3/*')
+        && str_starts_with($r['unread'][2], 'r4/* (') && str_starts_with($r['unread'][3], 'r5 (') ? true : $r);
+verdict('status counts what it reads, and names what it cannot', 'one unreadable row stopped status',
+    fn () => ($s = SelfDataGuard::pepperStatus($rows, $key, benchPepper()))['layer'] === 6 && count($s['unread']) === 4 ? true : $s);
+
+// -----------------------------------------------------------------------------
+
+section('The end of the upgrade is recorded: the pass no longer lays a bare lock');
+
+$end = oldStore("{$work}/end.sqlite", $key, ['e1', 'e2']);
+$e1Before = $end->loadVault('e1');
+SelfDataGuard::adoptPepper($end, $key, benchPepper());
+new SelfDataGuard($end, $key, benchPepper(), PepperForms::AcceptBare, throttle: new NoThrottle());
+verdict('a façade under AcceptBare records nothing', 'a façade under AcceptBare recorded the end of the upgrade',
+    fn () => $end->loadSetting(SelfDataGuard::SETTING_LAYERED_ONLY) === null);
+$endLayered = new SelfDataGuard($end, $key, benchPepper(), PepperForms::LayeredOnly, throttle: new NoThrottle());
+verdict('the first façade under LayeredOnly records the end of the upgrade', 'a façade under LayeredOnly recorded nothing',
+    fn () => $end->loadSetting(SelfDataGuard::SETTING_LAYERED_ONLY) !== null);
+$end->updateVault(atRevision($e1Before, $end->loadVault('e1')->revision));
+verdict('a row put back from a copy, then the pass run again: nothing laid, the row named', 'the pass laid a row put back after the end of the upgrade',
+    fn () => ($r = SelfDataGuard::adoptPepper($end, $key, benchPepper()))['vaults'] === 0 && count($r['refused']) === 1
+        && str_starts_with($r['refused'][0], 'e1 (') ? true : $r);
+verdict('the row stays refused under LayeredOnly', 'the row put back opened once the pass ran again',
+    fn () => thrown(fn () => $endLayered->loginWithPassword('e1', PWD)) === UnlayeredLockException::class);
+verdict('status names the end of the upgrade beside the bare locks', 'status does not say the upgrade was declared over',
+    fn () => ($s = SelfDataGuard::pepperStatus($end, $key, benchPepper()))['over'] !== null && $s['bare'] === 2 ? true : $s);
+
+// -----------------------------------------------------------------------------
+
+section('A pepper lost: replaced, its locks named lost, the passphrase opens and seals them again');
+
+$lostStore = new SqliteAdapter('sqlite:' . "{$work}/lost.sqlite");
+$before    = new SelfDataGuard($lostStore, $key, benchPepper(), PepperForms::LayeredOnly, throttle: new NoThrottle());
+$before->register('lena', PWD, $memo('lena'), PHRASE);
+$before->register('max', PWD, $memo('max'));
+$lostCheck = Pepper::check(benchPepper());
+$newPepper = otherPepper($work, 'new-pepper');
+$newCheck  = Pepper::check($newPepper);
+verdict('before the replacement, a façade under the new pepper is refused', 'a façade under another pepper was built',
+    fn () => thrown(fn () => new SelfDataGuard($lostStore, $key, $newPepper, PepperForms::LayeredOnly, throttle: new NoThrottle())) === InvalidArgumentException::class);
+verdict('the replacement refuses a check that is not the one recorded, and writes nothing', 'the replacement went on under a check it was not given',
+    fn () => thrown(fn () => SelfDataGuard::replaceLostPepper($lostStore, $key, $newPepper, str_repeat('0', 32))) === InvalidArgumentException::class
+        && $lostStore->loadSetting(SelfDataGuard::SETTING_PEPPER) === $lostCheck);
+verdict('the replacement records the new pepper, and the check of the lost one with its date', 'the pepper was not replaced',
+    fn () => ($r = SelfDataGuard::replaceLostPepper($lostStore, $key, $newPepper, $lostCheck)) === ['lost' => $lostCheck, 'check' => $newCheck]
+        && $lostStore->loadSetting(SelfDataGuard::SETTING_PEPPER) === $newCheck
+        && array_column(SelfDataGuard::lostPeppers($lostStore), 'check') === [$lostCheck] ? true : $r);
+$after = null;
+verdict('a façade under the new pepper is built', 'no façade is built under the new pepper',
+    function () use (&$after, $lostStore, $key, $newPepper): bool {
+        $after = new SelfDataGuard($lostStore, $key, $newPepper, PepperForms::LayeredOnly, throttle: new NoThrottle());
+        return true;
+    });
+verdict('lockState names the locks of the lost pepper lost, and the passphrase bare', 'lockState does not name the locks lost',
+    fn () => ($f = [$after->lockState('lena', Lock::Password), $after->lockState('lena', Lock::Memorized), $after->lockState('lena', Lock::Passphrase)])
+        === ['lost', 'lost', 'bare'] ? true : $f);
+verdict('the password of the lost pepper answers as a wrong one, not as a bare lock put back', 'the password of the lost pepper did not answer as a wrong one',
+    fn () => ($c = thrown(fn () => $after->loginWithPassword('lena', PWD))) === WrongSecretException::class ?: (string) $c);
+verdict('recover() by the passphrase seals the password again under the new pepper', 'the passphrase did not give the password back',
+    fn () => $after->recover('lena', Lock::Passphrase, PHRASE, 'lena-new-password-1') !== null
+        && $after->lockState('lena', Lock::Password) === 'native'
+        && $after->loginWithPassword('lena', 'lena-new-password-1')->userId === 'lena');
+verdict('the memorized word, set again, opens', 'the memorized word set again does not open',
+    function () use ($after, $memo): bool {
+        $after->setLock($after->loginWithPassword('lena', 'lena-new-password-1'), Lock::Memorized, $memo('lena'));
+        return $after->lockState('lena', Lock::Memorized) === 'native' && $after->loginWithMemorized('lena', $memo('lena'))->userId === 'lena';
+    });
+verdict('the pass lays nothing over the locks lost, names them, and status counts them', 'the pass laid a second layer over a lost one',
+    fn () => ($r = SelfDataGuard::adoptPepper($lostStore, $key, $newPepper))['vaults'] === 0 && count($r['lost']) === 2
+        && ($s = SelfDataGuard::pepperStatus($lostStore, $key, $newPepper))['lost'] === 2 && $s['native'] === 2 && $s['bare'] === 0
+        && $after->lockState('max', Lock::Password) === 'lost' ? true : [$r, $s ?? null]);
+verdict('run again, the replacement finishes without recording the loss twice', 'a second run did not finish, or recorded the loss twice',
+    fn () => SelfDataGuard::replaceLostPepper($lostStore, $key, $newPepper, $lostCheck) === ['lost' => $lostCheck, 'check' => $newCheck]
+        && count(SelfDataGuard::lostPeppers($lostStore)) === 1);
+verdict('a pepper declared lost is not taken back', 'a pepper declared lost was recorded again',
+    fn () => thrown(fn () => SelfDataGuard::replaceLostPepper($lostStore, $key, benchPepper(), $newCheck)) === InvalidArgumentException::class
+        && $lostStore->loadSetting(SelfDataGuard::SETTING_PEPPER) === $newCheck);
+verdict('a replacement cut before its last write: the new pepper still refused, and a second run finishes', 'a replacement cut short was left half done',
+    function () use ($work, $key, $memo): bool|string {
+        $store = new SqliteAdapter('sqlite:' . "{$work}/lost-cut.sqlite");
+        (new SelfDataGuard($store, $key, benchPepper(), PepperForms::LayeredOnly, throttle: new NoThrottle()))->register('nina', PWD, $memo('nina'), PHRASE);
+        $found = otherPepper($work, 'cut-pepper');
+        $cut   = thrown(fn () => SelfDataGuard::replaceLostPepper(new PepperCheckCutStorage($store), $key, $found, Pepper::check(benchPepper())));
+        $still = thrown(fn () => new SelfDataGuard($store, $key, $found, PepperForms::LayeredOnly, throttle: new NoThrottle()));
+        SelfDataGuard::replaceLostPepper($store, $key, $found, Pepper::check(benchPepper()));
+        (new SelfDataGuard($store, $key, $found, PepperForms::LayeredOnly, throttle: new NoThrottle()))->recover('nina', Lock::Passphrase, PHRASE, 'nina-new-password-1');
+        return $cut === RuntimeException::class && $still === InvalidArgumentException::class && count(SelfDataGuard::lostPeppers($store)) === 1
+            ?: "cut={$cut} still={$still}";
+    });
 
 // -----------------------------------------------------------------------------
 
@@ -319,6 +528,40 @@ $rc === 0 && $rc2 === 2 && str_contains($out, 'nue 2')
     : ko('unlayer did not take the layers off', "unlayer={$rc} status={$rc2} {$out}");
 [$rc] = $run(['adopt', $pepperFile], ['DATAGUARD_DB' => "{$work}/nowhere.sqlite", 'DATAGUARD_BLINDKEY_PATH' => $keyFile]);
 $rc === 3 ? ok('3 when the database it is given does not exist') : ko('a missing database did not exit 3', "rc={$rc}");
+file_put_contents("{$work}/not-a-database.sqlite", str_repeat("not a database\n", 64));
+[$rc, $out] = $run(['status', $pepperFile], ['DATAGUARD_DB' => "{$work}/not-a-database.sqlite", 'DATAGUARD_BLINDKEY_PATH' => $keyFile]);
+$rc === 3 && str_contains($out, '⛔')
+    ? ok('3, with its message, when the file it is given is not a database')
+    : ko('a file that is not a database did not exit 3 with a message', "rc={$rc} {$out}");
+$binRows = oldStore("{$work}/bin-rows.sqlite", $key, ['y1', 'y2']);
+(new PDO('sqlite:' . "{$work}/bin-rows.sqlite"))->exec("UPDATE selfdataguard_vaults SET revision = 'two' WHERE user_id = 'y1'");
+[$rc, $out] = $run(['adopt', $pepperFile], ['DATAGUARD_DB' => "{$work}/bin-rows.sqlite"] + $env);
+[$rc2, $out2] = $run(['status', $pepperFile], ['DATAGUARD_DB' => "{$work}/bin-rows.sqlite"] + $env);
+$rc === 2 && str_contains($out, 'y1') && str_contains($out, 'coffre(s) vivant(s)') && $rc2 === 2 && str_contains($out2, 'y1')
+    ? ok('adopt and status: 2, naming the row they cannot read, after laying and counting the others')
+    : ko('a row adopt cannot read was not named', "adopt={$rc} {$out} status={$rc2} {$out2}");
+
+section('bin/pepper.php replace, once the pepper is lost');
+
+$lostFile = "{$work}/bin-pepper-found";
+$run(['new', $lostFile], []);
+$run(['adopt', $pepperFile], $env);
+$recorded = $binStore->loadSetting(SelfDataGuard::SETTING_PEPPER);
+[$rc] = $run(['replace', $lostFile], $env);
+$rc === 3 ? ok('replace without the check it declares lost: 3') : ko('replace ran without the check it declares lost', "rc={$rc}");
+[$rc, $out] = $run(['replace', $lostFile, '--perdu', str_repeat('0', 32)], $env);
+$rc === 2 && str_contains($out, (string) $recorded) && $binStore->loadSetting(SelfDataGuard::SETTING_PEPPER) === $recorded
+    ? ok('replace naming another check: 2, the check recorded named, nothing written')
+    : ko('replace went on under a check that is not the one recorded', "rc={$rc} {$out}");
+[$rc, $out] = $run(['replace', $lostFile, '--perdu', (string) $recorded], $env);
+$found = Pepper::check(new LocalPepperFile($lostFile, ''));
+$rc === 0 && str_contains($out, $found) && $binStore->loadSetting(SelfDataGuard::SETTING_PEPPER) === $found
+    ? ok('replace: 0, the new pepper recorded and its check given')
+    : ko('replace did not record the new pepper', "rc={$rc} {$out}");
+[$rc, $out] = $run(['status', $lostFile], $env);
+$rc === 0 && str_contains($out, (string) $recorded)
+    ? ok('status under the new pepper: 0, and the pepper lost named')
+    : ko('status under the new pepper does not name the pepper lost', "rc={$rc} {$out}");
 
 echo "\n";
 echo "═══════════════════════════════════════════════════════════════\n";

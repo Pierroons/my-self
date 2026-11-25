@@ -29,7 +29,11 @@ use RuntimeException;
  *   is declared over (PepperForms::LayeredOnly), by the gestures that hold
  *   the secret.
  *
- * An envelope with neither is bare: what 0.9.x sealed.
+ * An envelope with neither is bare: what 0.9.x sealed. A v3 blob that does not
+ * peel under this pepper and holds more than a master key is a layer of
+ * another pepper — one lost and replaced (SelfDataGuard::replaceLostPepper()):
+ * a bare envelope holds the master key alone, a layer holds a whole envelope,
+ * so the length tells them apart without the pepper that laid it.
  *
  * Opening derives one Argon2id whatever the form, and computes the lock input
  * before it, the lock absent included: the time tells neither the form nor
@@ -122,7 +126,7 @@ final class LockPepper
             if ($wrap === null) {
                 throw new MissingEnvelopeException($wrongSecret);
             }
-            if ($inner === null && $this->forms === PepperForms::LayeredOnly) {
+            if ($inner === null && $this->forms === PepperForms::LayeredOnly && !self::holdsAnEnvelope($wrap)) {
                 throw new UnlayeredLockException($wrongSecret);
             }
             if ($native) {
@@ -149,15 +153,16 @@ final class LockPepper
     }
 
     /**
-     * The form of $wrap, without any Argon2id: native, layer, bare, or
-     * unreadable — a layer whose plaintext is no envelope, or a native one
-     * sealed under another pepper.
+     * The form of $wrap, without any Argon2id: native, layer, bare, lost — a
+     * layer of another pepper —, or unreadable — a layer whose plaintext is
+     * no envelope, or a native one that names another pepper's check inside a
+     * layer of this one.
      */
     public function formOf(Lock $lock, EncryptedBlob $wrap, string $userId, string $userSalt): string
     {
         $inner = $this->peel($lock, $wrap, $userId, $userSalt);
         if ($inner === null) {
-            return 'bare';
+            return self::holdsAnEnvelope($wrap) ? 'lost' : 'bare';
         }
         try {
             if (str_starts_with($inner, self::NATIVE)) {
@@ -235,6 +240,15 @@ final class LockPepper
         return $lock === Lock::Password
             ? Primitives::deriveFromPassword($input, $userSalt, $ops, $mem)
             : Primitives::deriveFromMemorized($input, $userSalt . UserVault::HMAC_CONTEXT_SUFFIX, $ops, $mem);
+    }
+
+    /**
+     * Whether $wrap is a layer, of whatever pepper: a v3 blob longer than a
+     * master key under its tag. A bare envelope holds the master key alone.
+     */
+    private static function holdsAnEnvelope(EncryptedBlob $wrap): bool
+    {
+        return $wrap->bindsItsContext() && strlen($wrap->ciphertext) !== Primitives::KEY_LEN + EncryptedBlob::TAG_LEN;
     }
 
     /** @return array{0: string, 1: EncryptedBlob} */

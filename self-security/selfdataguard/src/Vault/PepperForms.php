@@ -6,9 +6,11 @@ namespace Pierroons\SelfDataGuard\Vault;
 
 /**
  * Which forms of the locks the pepper covers — wrap_pwd and wrap_recov — this
- * façade opens and seals. A configuration value, never a setting in the
+ * façade opens and seals. A configuration value, never read from the
  * database: whoever writes the database is whom the end of the upgrade
- * guards against, and would rewrite it.
+ * guards against, and would rewrite it. The first façade under LayeredOnly
+ * records the end there all the same, for the operator's pass, which lays
+ * nothing more after it.
  *
  * - AcceptBare: during the upgrade. A lock without the pepper still opens; a
  *   new envelope is a layer over one without the pepper, which

@@ -285,6 +285,15 @@ final class SettingRecordedMeanwhileStorage extends DelegatingStorage
     public function loadSetting(string $n): ?string { return null; }
 }
 
+/** Finds no pass recorded, though one is: another pass recorded its pepper between the read and the claim. */
+final class PassRecordedMeanwhileStorage extends DelegatingStorage
+{
+    public function loadSetting(string $n): ?string
+    {
+        return $n === Pierroons\SelfDataGuard\SelfDataGuard::SETTING_PEPPER_PASS ? null : $this->inner->loadSetting($n);
+    }
+}
+
 /** hasVaults() that counts live vaults only. */
 final class LiveOnlyHasVaultsStorage extends DelegatingStorage
 {
@@ -1167,5 +1176,20 @@ final class FrozenLocksOnLiveStorage extends DelegatingStorage
     public function updateFrozenLocks(VaultRecord $r): int
     {
         return $this->inner->frozenState($r->userId) === null ? $this->inner->updateVault($r) : $this->inner->updateFrozenLocks($r);
+    }
+}
+
+/**
+ * A write that fails at the last step of replaceLostPepper(): the check of the
+ * pepper is never replaced, as when the process stops right before it.
+ */
+final class PepperCheckCutStorage extends DelegatingStorage
+{
+    public function replaceSetting(string $n, string $e, string $v): bool
+    {
+        if ($n === Pierroons\SelfDataGuard\SelfDataGuard::SETTING_PEPPER) {
+            throw new RuntimeException('cut before the check of the pepper was replaced');
+        }
+        return $this->inner->replaceSetting($n, $e, $v);
     }
 }
