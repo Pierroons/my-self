@@ -11,6 +11,7 @@ use LogicException;
 use Pierroons\SelfDataGuard\Crypto\LegacyCipherUnavailableException;
 use Pierroons\SelfDataGuard\Crypto\Primitives;
 use Pierroons\SelfDataGuard\Escrow\AdminKey;
+use Pierroons\SelfDataGuard\Escrow\CaseRef;
 use Pierroons\SelfDataGuard\Escrow\EscrowAdminException;
 use Pierroons\SelfDataGuard\Escrow\EscrowCeremony;
 use Pierroons\SelfDataGuard\Escrow\EscrowEnvelopeMismatchException;
@@ -1708,6 +1709,7 @@ final class SelfDataGuard
      */
     public function objectToEscrowRead(UnlockedVault|ObjectionKey $session, string $caseRef): void
     {
+        CaseRef::assert($caseRef);
         if ($session instanceof ObjectionKey) {
             [$pinned] = self::rowAtOpening($session);
             $this->objectAt($pinned, $session->escrowId(), $caseRef, $session->signEscrowObjection($caseRef));
@@ -1728,6 +1730,7 @@ final class SelfDataGuard
      */
     public function objectToArchiveEscrowRead(UnlockedArchive $opened, string $caseRef): void
     {
+        CaseRef::assert($caseRef);
         $escrowId = $opened->escrowId();
         [$pinned] = $this->rowOf($this->archiveEscrow($opened->archive), fn (EscrowRecord $r): UnlockedEscrow => $opened->openEscrow($r), $escrowId);
         $this->objectAt($pinned, $escrowId, $caseRef, $opened->signEscrowObjection($caseRef));
@@ -1753,6 +1756,7 @@ final class SelfDataGuard
      */
     public function consentToEscrowRead(UnlockedVault $session, string $caseRef): void
     {
+        CaseRef::assert($caseRef);
         if (!$this->hasKeeper()) {
             throw new RuntimeException('This façade was given no keeper: nothing off this machine would verify the consent');
         }

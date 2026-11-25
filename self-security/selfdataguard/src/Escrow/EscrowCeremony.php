@@ -507,6 +507,7 @@ final class EscrowCeremony
      */
     private function perform(string $act, string $userId, string $caseRef, ?string $archiveId, array $fieldNames, array $detail, callable $work): mixed
     {
+        CaseRef::assert($caseRef);
         $context = ['target' => $userId, 'case' => $caseRef, 'archive' => $archiveId, 'operator' => $this->operator] + $detail;
         $failure = [];
         try {

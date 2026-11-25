@@ -34,7 +34,11 @@ namespace Pierroons\SelfDataGuard\Escrow;
  *
  * $caseRef is shown to the holder, and the keeper attests it to whoever names
  * the escrowId, which stands in clear in the database: a case reference is
- * never a secret, never the capability that opens a case.
+ * never a secret, never the capability that opens a case. Every method that
+ * takes one refuses it outside CaseRef::assert() — UTF-8 text, 1 to 128 bytes,
+ * no control character —: one that is not UTF-8 among the keeper's records
+ * would make every attestation of the escrow fail, and with it the holder's
+ * view and objection (bin/keeper-conformance.php, case-ref-is-text).
  *
  * Each call is atomic against the others: a release is recorded before the
  * box is handed back, an objection or a retirement before the call returns,

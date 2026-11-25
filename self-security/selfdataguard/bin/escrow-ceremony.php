@@ -120,6 +120,7 @@ use Pierroons\SelfDataGuard\Crypto\LegacyCipherUnavailableException;
 use Pierroons\SelfDataGuard\Escrow\AdminKey;
 use Pierroons\SelfDataGuard\Escrow\EscrowAdminException;
 use Pierroons\SelfDataGuard\Escrow\AuditLog;
+use Pierroons\SelfDataGuard\Escrow\CaseRef;
 use Pierroons\SelfDataGuard\Escrow\Comparison;
 use Pierroons\SelfDataGuard\Escrow\EscrowArbiter;
 use Pierroons\SelfDataGuard\Escrow\EscrowAnnouncedException;
@@ -519,6 +520,12 @@ $user       = $args[0];
 $archive    = $surArchive ? $args[1] : null;
 $dossier    = $args[$surArchive ? 2 : 1];
 $fields     = array_slice($args, $surArchive ? 3 : 2);
+try {
+    CaseRef::assert($dossier);
+} catch (InvalidArgumentException $e) {
+    fwrite(STDERR, "❌ dossier refusé : {$e->getMessage()}\n");
+    exit(3);
+}
 if (count(array_unique($fields)) !== count($fields)) {
     fwrite(STDERR, "❌ un champ est nommé deux fois : " . implode(' ', $fields) . "\n");
     exit(3);

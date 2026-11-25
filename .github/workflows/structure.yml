@@ -1247,7 +1247,7 @@ jobs:
         run: |
           declare -A total=(
             [sanity_archive]=121 [sanity_audit]=64 [sanity_ceremony]=69 [sanity_conformance]=123 [sanity_escrow]=119
-            [sanity_facade]=199 [sanity_fields]=26 [sanity_keeper]=263 [sanity_keys]=30 [sanity_migration]=46 [sanity_primitives]=56
+            [sanity_facade]=199 [sanity_fields]=26 [sanity_keeper]=274 [sanity_keys]=30 [sanity_migration]=46 [sanity_primitives]=56
             [sanity_storage]=77 [sanity_vault]=64 [sanity_vecteurs]=9 [sanity_witness]=19 [sanity_pepper]=43 [sanity_upgrade]=29 [sanity_throttle]=44
           )
           rc=0
@@ -2781,6 +2781,42 @@ jobs:
                       throw new RuntimeException('This façade was given no keeper: nothing off this machine would verify the consent');" "        if (false) {
                       throw new RuntimeException('This façade was given no keeper: nothing off this machine would verify the consent');" \
             $K '❌ a façade without keeper'
+
+      # SelfDataGuard 0.10.0 : une référence de dossier est du texte (CaseRef). Une seule
+      # référence qui n'est pas de l'UTF-8 dans les registres du gardien faisait échouer chaque
+      # attestation du séquestre, et avec elle la vue et l'objection du titulaire.
+      - name: Canaris — une référence de dossier hors de la règle est refusée à chaque porte
+        run: |
+          # @plante
+          canari() {  # canari <fichier> <avant> <après> <banc> <ligne rouge attendue>
+            F="$1"; cp "$F" /tmp/canari.intact; avant=$(md5sum "$F" | cut -d" " -f1)
+            python3 -c 'import sys; f,a,b=sys.argv[1:4]; s=open(f).read(); n=s.count(a); sys.exit("motif trouvé %d fois" % n) if n != 1 else open(f,"w").write(s.replace(a,b))' "$F" "$2" "$3" \
+              || { echo "::error::canari non planté dans $F"; exit 1; }
+            if sortie=$(php -d memory_limit=256M "$4" 2>&1); then
+              cp /tmp/canari.intact "$F"; echo "$sortie"
+              echo "::error::$4 reste VERT sans la garde"; exit 1
+            fi
+            cp /tmp/canari.intact "$F"
+            echo "$sortie" | grep -qF "$5" || { echo "$sortie"; echo "::error::rouge, mais pas sur « $5 »"; exit 1; }
+            [ "$(md5sum "$F" | cut -d" " -f1)" = "$avant" ] || { echo "::error::$F non restauré"; exit 1; }
+            echo "✓ $(basename "$4") rougit sur « $5 »"
+          }
+          D=self-security/selfdataguard
+          K=$D/tests/sanity_keeper.php
+          canari $D/src/Escrow/CaseRef.php "        if (!mb_check_encoding(\$caseRef, 'UTF-8') || preg_match" "        if (preg_match" \
+            $K '❌ consentToEscrowRead() took bytes that are not UTF-8'
+          canari $D/src/SelfDataGuard.php "    public function consentToEscrowRead(UnlockedVault \$session, string \$caseRef): void
+              {
+                  CaseRef::assert(\$caseRef);" "    public function consentToEscrowRead(UnlockedVault \$session, string \$caseRef): void
+              {" \
+            $K '❌ consentToEscrowRead() did not refuse bytes that are not UTF-8 as such'
+          canari $D/src/Escrow/EscrowCeremony.php "    private function perform(string \$act, string \$userId, string \$caseRef, ?string \$archiveId, array \$fieldNames, array \$detail, callable \$work): mixed
+              {
+                  CaseRef::assert(\$caseRef);" "    private function perform(string \$act, string \$userId, string \$caseRef, ?string \$archiveId, array \$fieldNames, array \$detail, callable \$work): mixed
+              {" \
+            $K '❌ the ceremony did not refuse a case reference that is not UTF-8 as such'
+          canari $D/src/Escrow/KeeperConformance.php "            'case-ref-is-text'                    => ['caseRefIsText', 0]," '' \
+            $K 'AnyBytesCaseKeeper passed a case it breaks'
 
       # SelfDataGuard 0.10.0 : le journal d'audit tourne quand on le lui demande. Le fichier
       # courant garde son chemin, les archives se numérotent une fois (journal.1.log), un

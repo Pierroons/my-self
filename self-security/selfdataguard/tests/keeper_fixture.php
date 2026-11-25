@@ -64,6 +64,7 @@ class BenchKeeper implements EscrowKeeper
 
     public function announce(string $escrowId, string $outerBox, string $userId, string $caseRef, int $seq, string $hmac): int
     {
+        \Pierroons\SelfDataGuard\Escrow\CaseRef::assert($caseRef);
         $this->answer();
         $box = $this->boxOf($escrowId, $outerBox);
         if ($box['userId'] !== $userId) {
@@ -80,6 +81,7 @@ class BenchKeeper implements EscrowKeeper
 
     public function release(string $escrowId, string $outerBox, string $caseRef, int $seq, string $hmac): string
     {
+        \Pierroons\SelfDataGuard\Escrow\CaseRef::assert($caseRef);
         $this->answer();
         $held = $this->pending[$this->keyOf($escrowId, $caseRef, $outerBox)] ?? throw new RuntimeException('This box was never announced for this read');
         if ($this->objected($escrowId, $caseRef)) {
@@ -112,6 +114,7 @@ class BenchKeeper implements EscrowKeeper
 
     public function object(string $escrowId, string $caseRef, string $token): void
     {
+        \Pierroons\SelfDataGuard\Escrow\CaseRef::assert($caseRef);
         $this->answer();
         if (!$this->caseHeld($escrowId, $caseRef)) {
             throw new RuntimeException('No read of this escrow is announced for this case');
@@ -133,6 +136,7 @@ class BenchKeeper implements EscrowKeeper
 
     public function consent(string $escrowId, string $caseRef, string $token): void
     {
+        \Pierroons\SelfDataGuard\Escrow\CaseRef::assert($caseRef);
         $this->answer();
         $hex = bin2hex($escrowId);
         if (!$this->consentVerifies($token, $escrowId, $caseRef)) {
@@ -306,11 +310,13 @@ final class FileBenchKeeper extends BenchKeeper
 
     public function announce(string $escrowId, string $outerBox, string $userId, string $caseRef, int $seq, string $hmac): int
     {
+        \Pierroons\SelfDataGuard\Escrow\CaseRef::assert($caseRef);
         return $this->locked(fn (): int => parent::announce($escrowId, $outerBox, $userId, $caseRef, $seq, $hmac));
     }
 
     public function release(string $escrowId, string $outerBox, string $caseRef, int $seq, string $hmac): string
     {
+        \Pierroons\SelfDataGuard\Escrow\CaseRef::assert($caseRef);
         return $this->locked(fn (): string => parent::release($escrowId, $outerBox, $caseRef, $seq, $hmac));
     }
 
@@ -321,6 +327,7 @@ final class FileBenchKeeper extends BenchKeeper
 
     public function object(string $escrowId, string $caseRef, string $token): void
     {
+        \Pierroons\SelfDataGuard\Escrow\CaseRef::assert($caseRef);
         $this->locked(fn () => parent::object($escrowId, $caseRef, $token));
     }
 
@@ -331,6 +338,7 @@ final class FileBenchKeeper extends BenchKeeper
 
     public function consent(string $escrowId, string $caseRef, string $token): void
     {
+        \Pierroons\SelfDataGuard\Escrow\CaseRef::assert($caseRef);
         $this->locked(fn () => parent::consent($escrowId, $caseRef, $token));
     }
 

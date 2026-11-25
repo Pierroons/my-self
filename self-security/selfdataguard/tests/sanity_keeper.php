@@ -2660,6 +2660,79 @@ try {
 
 // -----------------------------------------------------------------------------
 
+section('A case reference is text: bytes that are not UTF-8 are refused at every door, and the keeper keeps attesting');
+
+// An attestation is JSON: one case reference that is not UTF-8 among the keeper's records made every attest() of the
+// escrow fail, for good — no view, no objection, and the next read went through. The holder's own consent, relayed by
+// the host as the form gave it, was enough.
+$rKeeper = new BenchKeeper(delay: 3600);
+$rDb     = new SqliteAdapter('sqlite::memory:');
+benchAdminRecorded($rDb, $admin['publicKey']);
+$rDg     = new SelfDataGuard($rDb, $blindKey, keeper: $rKeeper, pepper: benchPepper(), forms: \Pierroons\SelfDataGuard\Vault\PepperForms::LayeredOnly, throttle: new \Pierroons\SelfDataGuard\Throttle\NoThrottle());
+$rLog    = sys_get_temp_dir() . '/sdg-keeper-caseref-' . bin2hex(random_bytes(4)) . '.log';
+$rCer    = benchCeremony($rDb, logPath: $rLog, keeper: $rKeeper);
+$rina    = $rDg->register('rina', 'motdepasse-rina-01');
+$rDg->setEscrowFields($rina, $admin['publicKey'], ['contact' => 'rina-secours@example.org']);
+$rId     = $rina->escrowId();
+$rRow    = $rDb->loadEscrow('rina');
+$rOuter  = KeeperSeal::outerOf($rRow->wrapAdmin);
+foreach (['bytes that are not UTF-8' => "\xC3", 'an empty reference' => '', 'a control character' => "D-1\n", 'more than 128 bytes' => str_repeat('d', 129)] as $what => $bad) {
+    try {
+        $rDg->consentToEscrowRead($rina, $bad);
+        ko("consentToEscrowRead() took {$what}");
+    } catch (InvalidArgumentException) {
+        ok("consentToEscrowRead() refuses {$what}, before the keeper is asked");
+    } catch (Throwable $e) {
+        ko("consentToEscrowRead() did not refuse {$what} as such", get_class($e));
+    }
+}
+($rKeeper->consents[bin2hex($rId)] ?? []) === []
+    ? ok('the keeper holds no consent: nothing reached it')
+    : ko('a consent reached the keeper', json_encode(array_map('bin2hex', array_column($rKeeper->consents[bin2hex($rId)], 'case'))));
+try {
+    $rDg->objectToEscrowRead($rina, "\xFF");
+    ko('objectToEscrowRead() took bytes that are not UTF-8');
+} catch (InvalidArgumentException) {
+    ok('objectToEscrowRead() refuses bytes that are not UTF-8');
+} catch (Throwable $e) {
+    ko('objectToEscrowRead() did not refuse bytes that are not UTF-8 as such', get_class($e) . ': ' . $e->getMessage());
+}
+$rLines = count(logEntries($rLog));
+try {
+    $rCer->readEscrow('rina', "D-\xFF", $admin['sealedSecret'], ADMIN_PASS, $admin['publicKey'], BENCH_ESCROW_FIELDS);
+    ko('the ceremony took a case reference that is not UTF-8');
+} catch (InvalidArgumentException) {
+    count(logEntries($rLog)) === $rLines
+        ? ok('the ceremony refuses a case reference that is not UTF-8 before its arbiter and its log')
+        : ko('refused, but after writing to the log');
+} catch (Throwable $e) {
+    ko('the ceremony did not refuse a case reference that is not UTF-8 as such', get_class($e) . ': ' . $e->getMessage());
+}
+try {
+    $rKeeper->announce($rId, $rOuter, 'rina', "\xFF", 1, 'h');
+    ko('the bench keeper took an announcement under bytes that are not UTF-8');
+} catch (InvalidArgumentException) {
+    ok('the bench keeper refuses an announcement under bytes that are not UTF-8: the administrator who reaches it directly cannot poison the attestation');
+} catch (Throwable $e) {
+    ko('the bench keeper did not refuse bytes that are not UTF-8 as such', get_class($e) . ': ' . $e->getMessage());
+}
+$rView = $rDg->escrowReads($rina);
+$rView['established'] === true && $rView['reason'] === null
+    ? ok('the holder\'s view still reads: the keeper attests')
+    : ko('the holder\'s view no longer reads', json_encode($rView));
+try {
+    $rCer->readEscrow('rina', 'LIT-REF', $admin['sealedSecret'], ADMIN_PASS, $admin['publicKey'], BENCH_ESCROW_FIELDS);
+} catch (Throwable) {
+}
+try {
+    $rDg->objectToEscrowRead($rina, 'LIT-REF');
+    $rKeeper->objectedTo(bin2hex($rId), 'LIT-REF')
+        ? ok('the holder still objects to a read announced after the refusals')
+        : ko('the objection was not recorded');
+} catch (Throwable $e) {
+    ko('the holder could not object after the refusals', get_class($e) . ': ' . $e->getMessage());
+}
+
 section('The keeper conformance suite — the bench keeper passes, each broken one fails on its clause');
 
 $failedCases = static fn (array $results): array => array_column(
@@ -2704,6 +2777,7 @@ foreach ([
     ConsentAfterAnnouncementKeeper::class     => 'consent-needs-no-announcement',
     ObjectionAsConsentKeeper::class           => 'consent-is-its-own-message',
     ConsentLiftsObjectionKeeper::class        => 'consent-lifts-no-objection',
+    AnyBytesCaseKeeper::class                 => 'case-ref-is-text',
 ] as $class => $case) {
     $failed = $failedCases(KeeperConformance::run($factoryOf($class)));
     isset($failed[$case])

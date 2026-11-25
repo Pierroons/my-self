@@ -338,6 +338,24 @@ final class UnboundConsentKeeper extends BenchKeeper
 }
 
 /** Takes no consent before the case is announced: a holder who agrees first is turned away. */
+/** Takes any bytes as a case reference: one that is not UTF-8 makes every attestation of the escrow fail. */
+final class AnyBytesCaseKeeper extends BenchKeeper
+{
+    public function announce(string $escrowId, string $outerBox, string $userId, string $caseRef, int $seq, string $hmac): int
+    {
+        try {
+            \Pierroons\SelfDataGuard\Escrow\CaseRef::assert($caseRef);
+        } catch (InvalidArgumentException) {
+            $due  = parent::announce($escrowId, $outerBox, $userId, 'K-stand-in', $seq, $hmac);
+            $held = $this->pending[$this->keyOf($escrowId, 'K-stand-in', $outerBox)];
+            unset($this->pending[$this->keyOf($escrowId, 'K-stand-in', $outerBox)]);
+            $this->pending[$this->keyOf($escrowId, $caseRef, $outerBox)] = ['case' => $caseRef] + $held;
+            return $due;
+        }
+        return parent::announce($escrowId, $outerBox, $userId, $caseRef, $seq, $hmac);
+    }
+}
+
 final class ConsentAfterAnnouncementKeeper extends BenchKeeper
 {
     public function consent(string $escrowId, string $caseRef, string $token): void

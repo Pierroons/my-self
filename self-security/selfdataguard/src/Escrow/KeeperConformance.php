@@ -111,6 +111,7 @@ final class KeeperConformance
             'consent-needs-no-announcement'       => ['consentNeedsNoAnnouncement', 0],
             'consent-is-its-own-message'          => ['consentIsItsOwnMessage', 0],
             'consent-lifts-no-objection'          => ['consentLiftsNoObjection', self::DELAY],
+            'case-ref-is-text'                    => ['caseRefIsText', 0],
         ];
     }
 
@@ -480,6 +481,22 @@ final class KeeperConformance
             'a consent signed for another keeper — the one a former keeper would replay here'
         );
         $this->assert(!$this->consented($box['escrowId'], 'K-consent-elsewhere'), 'a consent for another keeper shows in the attestation');
+    }
+
+    /**
+     * A case reference outside CaseRef's rule is refused, and the keeper still
+     * attests the escrow: one that is not UTF-8 among its records would make
+     * every attestation fail, and the holder's view and objection with it. The
+     * consent and the objection follow the same rule through
+     * KeeperSeal::verifyConsent() and verifyObjection().
+     */
+    private function caseRefIsText(): void
+    {
+        $box = $this->box();
+        foreach (["\xFF" => 'bytes that are not UTF-8', '' => 'an empty case reference', "K-text\n" => 'a control character'] as $bad => $what) {
+            $this->expectRefused(fn () => $this->announce($box, (string) $bad), "an announcement under {$what}");
+        }
+        $this->attested($box['escrowId']);
     }
 
     private function consentNeedsNoAnnouncement(): void

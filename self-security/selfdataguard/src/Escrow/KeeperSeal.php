@@ -315,6 +315,7 @@ final class KeeperSeal
     /** What an objection signs. */
     public static function objectionMessage(string $escrowId, string $caseRef): string
     {
+        CaseRef::assert($caseRef);
         return self::OBJECT_TAG . $escrowId . pack('N', strlen($caseRef)) . $caseRef;
     }
 
@@ -331,6 +332,7 @@ final class KeeperSeal
      */
     public static function consentMessage(string $escrowId, string $caseRef, string $keeperPrint): string
     {
+        CaseRef::assert($caseRef);
         if (preg_match('/\A[0-9a-f]{32}\z/', $keeperPrint) !== 1) {
             throw new InvalidArgumentException('A keeper fingerprint is 32 hex characters (fingerprint())');
         }
