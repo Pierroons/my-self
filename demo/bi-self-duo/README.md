@@ -21,8 +21,8 @@ A visitor who opens `/recover` or `/moderate` in the browser gets:
    (HMAC derivation, Argon2id, SQL queries, vote scoring, etc.) in real time,
    on the right half of a split-screen UI.
 3. Rate-limit protection: max 10 concurrent sessions site-wide, 3 sessions
-   per IP per hour before warnings, 7th request = 30-day IP ban logged for
-   CrowdSec. API request throttling is enforced by nginx, per IP — see
+   per IP per hour before warnings, 7th request = 30-day IP ban, written to
+   the abuse log. API request throttling is enforced by nginx, per IP — see
    `deploy/bi-self/nginx-bi-self.conf`, not this README.
 
 Nothing is persisted beyond 30 minutes. The cleanup cron runs every 5 minutes.
@@ -155,7 +155,7 @@ vivent à part, chacun nommé par sa variable, et la purge a son journal :
 |---|---|---|
 | `SELFRECOVER_SESSIONS_DIR` | le dossier des sessions | `/var/lib/selfjustice/demo-sessions` |
 | `SELFRECOVER_BYPASS_TOKEN` | le jeton de contournement (§4.3) | `/var/lib/selfjustice/admin/bypass_token.txt` |
-| `SELFRECOVER_ABUSE_LOG` | le journal d'abus que lit CrowdSec | `/var/log/selfjustice-demo-abuse.log` |
+| `SELFRECOVER_ABUSE_LOG` | le journal d'abus, une ligne par bannissement ; aucun outil ne le lit d'office | `/var/log/selfjustice-demo-abuse.log` |
 | `SELFRECOVER_CLEANUP_LOG` | le journal de `tools/cleanup_demo_sessions.sh` | `/var/log/selfjustice-demo-cleanup.log` |
 
 Les défauts sont ceux de l'installation d'origine, qui range la démo dans l'état de
@@ -296,7 +296,7 @@ echo json_encode(['ok' => true]);
 | Sessions par IP / heure | 3 | OK |
 | Sessions par IP / heure | 4 | Warning jaune dans la réponse |
 | Sessions par IP / heure | 5 | Warning rouge "dernier avertissement" |
-| Sessions par IP / heure | 6+ | IP ajoutée à `.banned_ips` pour 30 jours + log CrowdSec |
+| Sessions par IP / heure | 6+ | IP ajoutée à `.banned_ips` pour 30 jours + une ligne au journal d'abus |
 | Actions par session | 50 | 429 Too Many Requests |
 
 ### 6.2 Bypass

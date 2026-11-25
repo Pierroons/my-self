@@ -7,7 +7,7 @@
  *  - Cookie sj_bypass avec token valide bypass systématique
  *  - Max 10 sessions concurrentes totales
  *  - Max 3 sessions par IP / heure = OK
- *  - 4ᵉ = warning jaune, 5ᵉ = rouge, 7ᵉ = blacklist 30 jours (log CrowdSec)
+ *  - 4ᵉ = warning jaune, 5ᵉ = rouge, 7ᵉ = blacklist 30 jours (une ligne au journal d'abus)
  *  - Max 50 actions par session
  *
  * ⚠️ Les paliers se comptent en sessions DÉJÀ ouvertes dans l'heure, pas en
@@ -26,7 +26,7 @@
  * `SELFRECOVER_SESSIONS_DIR` : les écritures préfixées de `@` y échoueraient sans
  * bruit, et le plafond de sessions compterait un dossier vide.
  *
- * Le jeton de contournement et le journal que lit CrowdSec vivent hors de ce
+ * Le jeton de contournement et le journal d'abus vivent hors de ce
  * dossier : `SELFRECOVER_BYPASS_TOKEN` et `SELFRECOVER_ABUSE_LOG` les nomment, et
  * leur défaut est le chemin de l'installation existante.
  */

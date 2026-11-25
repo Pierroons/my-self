@@ -21,7 +21,7 @@ compte un dossier vide.
 
 - Les compteurs, la liste des bannis et le compte des sessions actives dérivent de
   `DemoSession::baseDir()`, seule source de ce chemin. Le jeton de contournement et le journal d'abus
-  que lit CrowdSec ont leur variable, `SELFRECOVER_BYPASS_TOKEN` et `SELFRECOVER_ABUSE_LOG`.
+  ont leur variable, `SELFRECOVER_BYPASS_TOKEN` et `SELFRECOVER_ABUSE_LOG`.
 - Le masquage des journaux reconnaît le dossier des sessions là où il est, et masque une valeur longue
   avant de la couper : coupée d'abord, elle gardait ses 200 premiers caractères en clair.
 - La purge prend le même dossier par la même variable, et refuse un chemin qui n'est pas absolu ou qui
