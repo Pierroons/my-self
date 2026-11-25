@@ -1981,6 +1981,95 @@ foreach ([
 
 // -----------------------------------------------------------------------------
 
+section('No secret rides a closure into a trace — at the doors, and in the ceremony');
+
+/**
+ * Every frame of $e and of the exceptions it chains, printed with their
+ * arguments: what an error logger that keeps them writes.
+ */
+function fullTrace(Throwable $e): string
+{
+    $out = '';
+    for ($x = $e; $x !== null; $x = $x->getPrevious()) {
+        $out .= print_r($x->getTrace(), true);
+    }
+    return $out;
+}
+
+// A closure passed down carries what it closes over into every frame it goes
+// through. Every callable a method of the façade or of the ceremony takes is
+// marked, but those named here, which close over no secret.
+$unmarked = [];
+foreach ([SelfDataGuard::class, \Pierroons\SelfDataGuard\Escrow\EscrowCeremony::class] as $class) {
+    foreach ((new ReflectionClass($class))->getMethods() as $method) {
+        foreach ($method->getParameters() as $param) {
+            $type = (string) $param->getType();
+            if (preg_match('/\b(callable|Closure)\b/', $type) === 1 && $param->getAttributes('SensitiveParameter') === []) {
+                $unmarked[] = substr($class, strrpos($class, '\\') + 1) . "::{$method->getName()}(\${$param->getName()})";
+            }
+        }
+    }
+}
+$unmarked = array_values(array_diff($unmarked, ['SelfDataGuard::eachLockSet($change)', 'SelfDataGuard::orInVain($load)']));
+$unmarked === []
+    ? ok('every callable the façade and the ceremony take is #[\\SensitiveParameter], but the two that close over no secret')
+    : ko('a callable that may close over a secret is not marked', implode(', ', $unmarked));
+
+if (PHP_VERSION_ID < 80200) {
+    // #[\SensitiveParameter] only takes effect from PHP 8.2; the library runs on 8.1.
+    echo '  ↷ PHP ' . PHP_VERSION . ': #[\SensitiveParameter] only takes effect from 8.2 — on this runtime the '
+        . "closures carry their secrets into a trace that keeps arguments (declared limit, not counted)\n";
+} else {
+    // A production php.ini strips every argument already; forced off, so that only
+    // the attribute stands between a secret and the trace.
+    ini_set('zend.exception_ignore_args', '0');
+    $traceStore = new SqliteAdapter('sqlite::memory:');
+    $traced     = new SelfDataGuard($traceStore, random_bytes(32), pepper: benchPepper(), forms: \Pierroons\SelfDataGuard\Vault\PepperForms::LayeredOnly, throttle: new \Pierroons\SelfDataGuard\Throttle\NoThrottle());
+    $traceAdmin = SelfDataGuard::generateAdminRecoveryKey('trace admin passphrase, long enough');
+    benchAdminRecorded($traceStore, $traceAdmin['publicKey']);
+    $holder = $traced->register('trace-holder', 'trace-right-password-1', hash('sha256', 'trace-word'), 'trace right passphrase one two three');
+    $traced->setEscrowFields($holder, $traceAdmin['publicKey'], ['contact_secours' => 'trace-contact@example.org']);
+    $traceArchive = $traced->reEnroll($traced->generationOf('trace-holder'), 'trace-new-password-01')['archiveId'];
+    $current      = $traced->loginWithPassword('trace-holder', 'trace-new-password-01');
+    $wrongWord    = hash('sha256', 'SECRET-WORD-IN-A-TRACE');
+    $doors = [
+        'loginWithPassword()'  => [fn () => $traced->loginWithPassword('trace-holder', 'SECRET-PASSWORD-IN-A-TRACE'), ['SECRET-PASSWORD-IN-A-TRACE']],
+        'loginWithMemorized()' => [fn () => $traced->loginWithMemorized('trace-holder', $wrongWord), [$wrongWord]],
+        'recover()'            => [fn () => $traced->recover('trace-holder', Lock::Passphrase, 'SECRET-PHRASE-IN-A-TRACE', 'SECRET-NEW-PASSWORD-IN-A-TRACE'),
+                                   ['SECRET-PHRASE-IN-A-TRACE', 'SECRET-NEW-PASSWORD-IN-A-TRACE']],
+        'openArchive()'        => [fn () => $traced->openArchive($current, $traceArchive, Lock::Password, 'SECRET-OLD-PASSWORD-IN-A-TRACE'), ['SECRET-OLD-PASSWORD-IN-A-TRACE']],
+        'openForObjection()'   => [fn () => $traced->openForObjection('trace-holder', Lock::Password, 'SECRET-OBJECTION-PASSWORD-IN-A-TRACE'), ['SECRET-OBJECTION-PASSWORD-IN-A-TRACE']],
+        'an account that does not exist' => [fn () => $traced->loginWithPassword('trace-nobody', 'SECRET-PASSWORD-OF-NOBODY'), ['SECRET-PASSWORD-OF-NOBODY']],
+    ];
+    $ceremony    = benchCeremony($traceStore);
+    $otherAdmin  = SelfDataGuard::generateAdminRecoveryKey('another admin passphrase, long enough');
+    $doors += [
+        'the ceremony, a wrong passphrase' => [fn () => $ceremony->readEscrow('trace-holder', 'T-1', $traceAdmin['sealedSecret'], 'SECRET-ADMIN-PASSPHRASE-IN-A-TRACE',
+            $traceAdmin['publicKey'], ['contact_secours']), ['SECRET-ADMIN-PASSPHRASE-IN-A-TRACE']],
+        'the ceremony, a comparison that fails' => [fn () => $ceremony->compareEscrow('trace-holder', 'T-2', $otherAdmin['sealedSecret'], 'another admin passphrase, long enough',
+            $traceAdmin['publicKey'], ['contact_secours' => 'SECRET-CANDIDATE-IN-A-TRACE'], \Pierroons\SelfDataGuard\Escrow\Normalization::Exact),
+            ['SECRET-CANDIDATE-IN-A-TRACE', 'another admin passphrase, long enough']],
+    ];
+    foreach ($doors as $door => [$call, $secrets]) {
+        try {
+            $call();
+            ko("{$door}: it went through, and nothing was measured");
+            continue;
+        } catch (Throwable $e) {
+            $trace = fullTrace($e);
+        }
+        if (!str_contains($trace, 'trace-holder') && !str_contains($trace, 'trace-nobody')) {
+            ko("{$door}: precondition — the trace keeps no argument, nothing below is measured");
+            continue;
+        }
+        $found = array_values(array_filter($secrets, static fn (string $secret): bool => str_contains($trace, $secret)));
+        $found === []
+            ? ok("{$door}: what was given is in no frame of the trace")
+            : ko("{$door}: the trace carries what was given", implode(', ', $found));
+    }
+    ini_restore('zend.exception_ignore_args');
+}
+
 echo "\n";
 echo "═══════════════════════════════════════════════════════════════\n";
 echo "  Phase 5 Sanity — {$passes} passed, {$failures} failed\n";

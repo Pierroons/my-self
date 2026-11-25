@@ -505,7 +505,7 @@ final class EscrowCeremony
      * @param callable(array<string, mixed>): array{0: mixed, 1: array<string, mixed>} $work
      *        given the intention as the log wrote it; returns the result, and what the log says of it
      */
-    private function perform(string $act, string $userId, string $caseRef, ?string $archiveId, array $fieldNames, array $detail, callable $work): mixed
+    private function perform(string $act, string $userId, string $caseRef, ?string $archiveId, array $fieldNames, array $detail, #[\SensitiveParameter] callable $work): mixed
     {
         CaseRef::assert($caseRef);
         $context = ['target' => $userId, 'case' => $caseRef, 'archive' => $archiveId, 'operator' => $this->operator] + $detail;
@@ -781,7 +781,7 @@ final class EscrowCeremony
      * @param callable(string): T $use
      * @return T
      */
-    private function withAdminKey(string $sealedSecret, #[\SensitiveParameter] string $passphrase, callable $use): mixed
+    private function withAdminKey(string $sealedSecret, #[\SensitiveParameter] string $passphrase, #[\SensitiveParameter] callable $use): mixed
     {
         $sk = self::unsealAdminKey($sealedSecret, $passphrase);
         try {
@@ -810,7 +810,7 @@ final class EscrowCeremony
         string $adminPublicKeyB64,
         array $fieldNames,
         array $intent,
-        callable $use
+        #[\SensitiveParameter] callable $use
     ): mixed {
         [$snapshot, $ciphertexts] = EscrowSnapshot::read($this->storage, $userId, $fieldNames)
             ?? throw new RuntimeException("No escrow compartment for '{$userId}'");
@@ -842,7 +842,7 @@ final class EscrowCeremony
         string $adminPublicKeyB64,
         array $fieldNames,
         array $intent,
-        callable $use
+        #[\SensitiveParameter] callable $use
     ): mixed {
         $archive = $this->storage->loadArchive($userId, $archiveId)
             ?? throw new VaultNotFoundException("No archive '{$archiveId}' for '{$userId}'");
@@ -866,7 +866,7 @@ final class EscrowCeremony
      * @param callable(UnlockedEscrow, array<string, string>): T $use
      * @return T
      */
-    private static function using(UnlockedEscrow $escrow, array $ciphertexts, callable $use): mixed
+    private static function using(UnlockedEscrow $escrow, array $ciphertexts, #[\SensitiveParameter] callable $use): mixed
     {
         try {
             return $use($escrow, $ciphertexts);

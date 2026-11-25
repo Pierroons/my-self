@@ -1247,7 +1247,7 @@ jobs:
         run: |
           declare -A total=(
             [sanity_archive]=121 [sanity_audit]=64 [sanity_ceremony]=69 [sanity_conformance]=123 [sanity_escrow]=119
-            [sanity_facade]=199 [sanity_fields]=26 [sanity_keeper]=274 [sanity_keys]=30 [sanity_migration]=46 [sanity_primitives]=56
+            [sanity_facade]=208 [sanity_fields]=26 [sanity_keeper]=274 [sanity_keys]=30 [sanity_migration]=46 [sanity_primitives]=56
             [sanity_storage]=77 [sanity_vault]=64 [sanity_vecteurs]=9 [sanity_witness]=19 [sanity_pepper]=67 [sanity_upgrade]=62 [sanity_throttle]=44
           )
           rc=0
@@ -2810,9 +2810,9 @@ jobs:
                   CaseRef::assert(\$caseRef);" "    public function consentToEscrowRead(UnlockedVault \$session, string \$caseRef): void
               {" \
             $K '❌ consentToEscrowRead() did not refuse bytes that are not UTF-8 as such'
-          canari $D/src/Escrow/EscrowCeremony.php "    private function perform(string \$act, string \$userId, string \$caseRef, ?string \$archiveId, array \$fieldNames, array \$detail, callable \$work): mixed
+          canari $D/src/Escrow/EscrowCeremony.php "    private function perform(string \$act, string \$userId, string \$caseRef, ?string \$archiveId, array \$fieldNames, array \$detail, #[\\SensitiveParameter] callable \$work): mixed
               {
-                  CaseRef::assert(\$caseRef);" "    private function perform(string \$act, string \$userId, string \$caseRef, ?string \$archiveId, array \$fieldNames, array \$detail, callable \$work): mixed
+                  CaseRef::assert(\$caseRef);" "    private function perform(string \$act, string \$userId, string \$caseRef, ?string \$archiveId, array \$fieldNames, array \$detail, #[\\SensitiveParameter] callable \$work): mixed
               {" \
             $K '❌ the ceremony did not refuse a case reference that is not UTF-8 as such'
           canari $D/src/Escrow/KeeperConformance.php "            'case-ref-is-text'                    => ['caseRefIsText', 0]," '' \
@@ -2913,6 +2913,75 @@ jobs:
           canari $D/src/Pepper/PepperConformance.php "                \$expected[\"probe under {\$usage}\"] = [\$probe, static fn (): string => bin2hex(\$source->mac(\$usage, ''))];
           " "" \
             $U '❌ a source wrong under one usage was not named by its usage'
+
+      # SelfDataGuard 0.10.0 : les traces. Une fermeture passée en argument porte ce qu'elle
+      # capture dans chaque cadre qu'elle traverse : le frein des portes et la cérémonie marquent
+      # leurs appelables #[\SensitiveParameter], et une règle de structure exige la marque de
+      # tout appelable de la façade et de la cérémonie, sauf deux nommés.
+      - name: Canaris — les traces rougissent quand une fermeture n'est plus marquée
+        run: |
+          # @plante
+          canari() {  # canari <fichier> <avant> <après> <banc> <ligne rouge attendue>
+            F="$1"; cp "$F" /tmp/canari.intact; avant=$(md5sum "$F" | cut -d" " -f1)
+            python3 -c 'import sys; f,a,b=sys.argv[1:4]; s=open(f).read(); n=s.count(a); sys.exit("motif trouvé %d fois" % n) if n != 1 else open(f,"w").write(s.replace(a,b))' "$F" "$2" "$3" \
+              || { echo "::error::canari non planté dans $F"; exit 1; }
+            if sortie=$(php -d memory_limit=256M "$4" 2>&1); then
+              cp /tmp/canari.intact "$F"; echo "$sortie"
+              echo "::error::$4 reste VERT sans la garde"; exit 1
+            fi
+            cp /tmp/canari.intact "$F"
+            echo "$sortie" | grep -qF "$5" || { echo "$sortie"; echo "::error::rouge, mais pas sur « $5 »"; exit 1; }
+            [ "$(md5sum "$F" | cut -d" " -f1)" = "$avant" ] || { echo "::error::$F non restauré"; exit 1; }
+            echo "✓ $(basename "$4") rougit sur « $5 »"
+          }
+          D=self-security/selfdataguard
+          U=$D/tests/sanity_facade.php
+          canari $D/src/SelfDataGuard.php "string \$userId, #[\\SensitiveParameter] callable \$attempt): mixed" "string \$userId, callable \$attempt): mixed" \
+            $U '❌ loginWithPassword(): the trace carries what was given'
+          canari $D/src/Escrow/EscrowCeremony.php "array \$detail, #[\\SensitiveParameter] callable \$work): mixed" "array \$detail, callable \$work): mixed" \
+            $U '❌ the ceremony, a wrong passphrase: the trace carries what was given'
+          canari $D/src/Escrow/EscrowCeremony.php "    private function withLiveEscrow(
+                  string \$userId,
+                  string \$caseRef,
+                  string \$sealedSecret,
+                  #[\\SensitiveParameter] string \$passphrase,
+                  string \$adminPublicKeyB64,
+                  array \$fieldNames,
+                  array \$intent,
+                  #[\\SensitiveParameter] callable \$use
+              ): mixed {" "    private function withLiveEscrow(
+                  string \$userId,
+                  string \$caseRef,
+                  string \$sealedSecret,
+                  #[\\SensitiveParameter] string \$passphrase,
+                  string \$adminPublicKeyB64,
+                  array \$fieldNames,
+                  array \$intent,
+                  callable \$use
+              ): mixed {" \
+            $U '❌ the ceremony, a comparison that fails: the trace carries what was given'
+          canari $D/src/Escrow/EscrowCeremony.php "    private function withArchiveEscrow(
+                  string \$userId,
+                  string \$archiveId,
+                  string \$caseRef,
+                  string \$sealedSecret,
+                  #[\\SensitiveParameter] string \$passphrase,
+                  string \$adminPublicKeyB64,
+                  array \$fieldNames,
+                  array \$intent,
+                  #[\\SensitiveParameter] callable \$use
+              ): mixed {" "    private function withArchiveEscrow(
+                  string \$userId,
+                  string \$archiveId,
+                  string \$caseRef,
+                  string \$sealedSecret,
+                  #[\\SensitiveParameter] string \$passphrase,
+                  string \$adminPublicKeyB64,
+                  array \$fieldNames,
+                  array \$intent,
+                  callable \$use
+              ): mixed {" \
+            $U '❌ a callable that may close over a secret is not marked'
 
       # SelfDataGuard 0.10.0 : le journal d'audit tourne quand on le lui demande. Le fichier
       # courant garde son chemin, les archives se numérotent une fois (journal.1.log), un

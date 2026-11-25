@@ -2345,7 +2345,7 @@ final class SelfDataGuard
      * @param callable(EscrowRecord): UnlockedEscrow $open
      * @return array{0: ?array{sign: string, box: string}, 1: ?string, 2: ?string}
      */
-    private function rowOf(EscrowRecord|false|null $record, callable $open, string $escrowId): array
+    private function rowOf(EscrowRecord|false|null $record, #[\SensitiveParameter] callable $open, string $escrowId): array
     {
         $box = $record instanceof EscrowRecord && EscrowVault::isKeeperSealed($record)
             ? KeeperSeal::boxPrint(KeeperSeal::outerOf($record->wrapAdmin))
@@ -2945,7 +2945,7 @@ final class SelfDataGuard
      * @param callable(): T $attempt
      * @return T
      */
-    private function throttled(Door $door, string $userId, callable $attempt): mixed
+    private function throttled(Door $door, string $userId, #[\SensitiveParameter] callable $attempt): mixed
     {
         $this->throttle->admit($door, $userId);
         try {
@@ -3092,7 +3092,7 @@ final class SelfDataGuard
      * @param Closure(): T $fn
      * @return T
      */
-    private static function inScope(string $class, Closure $fn): mixed
+    private static function inScope(string $class, #[\SensitiveParameter] Closure $fn): mixed
     {
         return Closure::bind($fn, null, $class)();
     }
