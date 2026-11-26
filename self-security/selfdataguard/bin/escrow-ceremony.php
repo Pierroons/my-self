@@ -79,7 +79,9 @@ declare(strict_types=1);
  * et `case-and-spaces` (espaces aux bords retirés, suites d'espaces réduites à une,
  * minuscules) — accents, tirets et formats de date restent tels quels, si bien qu'un
  * « ne concorde pas » ne dit jamais qui a déclaré la valeur. Une comparaison est une
- * lecture : même arbitre, même journal, même gardien, même délai, même objection.
+ * lecture : même arbitre, même journal, même gardien, même objection ; sous un gardien,
+ * chacune s'annonce sous « <dossier>#cmp-<n> » et attend son propre délai. Aucun dossier
+ * ne porte « #cmp- » : la cérémonie le refuse.
  *
  * Sorties : 0 fait (pour `compare`, chaque champ concorde) · 1 journal rompu · 2 refusé
  * · 3 usage, configuration, ou une base, un journal ou un fichier qui ne se lit pas · 4 lecture annoncée, à relancer après l'échéance · 5 comparaison

@@ -1247,7 +1247,7 @@ jobs:
         run: |
           declare -A total=(
             [sanity_archive]=121 [sanity_audit]=64 [sanity_ceremony]=82 [sanity_conformance]=123 [sanity_escrow]=119
-            [sanity_facade]=212 [sanity_fields]=26 [sanity_keeper]=276 [sanity_keys]=30 [sanity_migration]=46 [sanity_primitives]=56
+            [sanity_facade]=212 [sanity_fields]=26 [sanity_keeper]=283 [sanity_keys]=30 [sanity_migration]=46 [sanity_primitives]=56
             [sanity_storage]=77 [sanity_vault]=64 [sanity_vecteurs]=9 [sanity_witness]=19 [sanity_pepper]=67 [sanity_upgrade]=62 [sanity_throttle]=44
           )
           rc=0
@@ -2987,7 +2987,8 @@ jobs:
       # nommés à son arbitre, comparés à l'octet, et lit le registre des anciens gardiens même
       # quand on ne lui en donne aucun ; un dépôt revérifie la clé d'administration à chaque
       # tentative, et la passe reseal-admin relit l'étiquette qu'elle laisse ; un accord n'est
-      # envoyé que pour une ligne qui sert une lecture ; l'outil ne crée jamais de base, nomme un compte illisible
+      # envoyé que pour une ligne qui sert une lecture ; chaque comparaison s'annonce au gardien
+      # sous dossier#cmp-n, avec son propre délai ; l'outil ne crée jamais de base, nomme un compte illisible
       # et continue, journalise l'intention d'adopt-admin avant d'écrire la base, sort en 1 sur un
       # journal rompu, en 3 sur un usage fautif ; aucun outil ne sort plus en 255.
       - name: Canaris — la cérémonie et ses outils rougissent quand une garde en sort
@@ -3060,6 +3061,15 @@ jobs:
                       throw new EscrowKeeperException(\$row," "        if (false) {
                       throw new EscrowKeeperException(\$row," \
             $BG '❌ a consent was sent for an escrow that does not exist'
+          canari $D/src/Escrow/EscrowCeremony.php "                \$announced = \$comparison ? self::comparisonCase(\$keeper, \$escrowId, \$caseRef) : \$caseRef;" "                \$announced = \$caseRef;" \
+            $BG '❌ the comparison was announced, but not logged or shown as one'
+          canari $D/src/Escrow/EscrowCeremony.php "                \$done = max(\$done, (int) \$n);
+          " "" \
+            $BG '❌ a second comparison answered under the delay of the first'
+          canari $D/src/Escrow/EscrowCeremony.php "        if (str_contains(\$caseRef, self::COMPARISON)) {" "        if (false) {" \
+            $BG '❌ a read of CMP#cmp-1 was not refused as such'
+          canari $D/src/Escrow/EscrowCeremony.php "        if (str_ends_with(\$act, 'compare') && strlen(\$caseRef) > CaseRef::MAX_BYTES - self::COMPARISON_ROOM) {" "        if (false) {" \
+            $BG "❌ a case too long for its comparisons' suffix went on"
 
       # SelfDataGuard 0.10.0 : le journal d'audit tourne quand on le lui demande. Le fichier
       # courant garde son chemin, les archives se numérotent une fois (journal.1.log), un

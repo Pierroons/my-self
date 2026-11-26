@@ -66,6 +66,16 @@ use Throwable;
 final class EscrowCeremony
 {
     /**
+     * A comparison of case X is announced at the keeper as "X#cmp-n": each
+     * one waits a delay of its own, and its holder sees and objects to each.
+     * The suffix is reserved: no case given to the ceremony carries it.
+     */
+    public const COMPARISON = '#cmp-';
+
+    /** The bytes a comparison's case keeps for its suffix: "#cmp-" and up to ten digits. */
+    private const COMPARISON_ROOM = 16;
+
+    /**
      * @param list<EscrowKeeper> $formerKeepers keepers the deployment replaced
      *        (SelfDataGuard::changeKeeper()): a compartment still sealed to one
      *        — an archive, or an escrow its holder has not re-sealed — is read
@@ -114,6 +124,12 @@ final class EscrowCeremony
      * says which fields were compared, under which normalization, and what
      * each came out as.
      *
+     * Under a keeper, each comparison is announced as "‹case›#cmp-‹n›" and
+     * waits a delay of its own, which the holder sees and objects to; the
+     * arbiter, the log and a consent name the case itself. Without that, a
+     * comparison is an oracle, and the week of one announcement would answer
+     * as many as asked.
+     *
      * It narrows what an honest operator sees, and nothing more: the
      * administrator key opens the box outside the library, and the escrow key
      * is in this process once the box opens.
@@ -121,8 +137,8 @@ final class EscrowCeremony
      * @param array<string, string> $declared field_name => the value the case declares — at least one
      * @return array<string, Comparison> field_name => Matches, Differs (under $normalization), or Unavailable — a
      *         field the escrow does not hold, or one that does not open
-     * @throws InvalidArgumentException when $declared is empty or holds a value that is not a string — before
-     *         anything is logged
+     * @throws InvalidArgumentException when $declared is empty or holds a value that is not a string, or when the
+     *         case runs over CaseRef::MAX_BYTES less the room of its suffix — before anything is logged
      */
     public function compareEscrow(
         string $userId,
@@ -521,6 +537,16 @@ final class EscrowCeremony
     private function perform(string $act, string $userId, string $caseRef, ?string $archiveId, array $fieldNames, array $detail, #[\SensitiveParameter] callable $work): mixed
     {
         CaseRef::assert($caseRef);
+        if (str_contains($caseRef, self::COMPARISON)) {
+            throw new InvalidArgumentException(
+                "A case reference holds no '" . self::COMPARISON . "': the keeper announces the comparisons of a case under it"
+            );
+        }
+        if (str_ends_with($act, 'compare') && strlen($caseRef) > CaseRef::MAX_BYTES - self::COMPARISON_ROOM) {
+            throw new InvalidArgumentException(
+                'A case compared holds at most ' . (CaseRef::MAX_BYTES - self::COMPARISON_ROOM) . " bytes: its comparisons are announced as case#cmp-n"
+            );
+        }
         $context = ['target' => $userId, 'case' => $caseRef, 'archive' => $archiveId, 'operator' => $this->operator] + $detail;
         $failure = [];
         try {
@@ -650,6 +676,7 @@ final class EscrowCeremony
     private function throughKeeper(EscrowRecord $record, string $caseRef, array $intent): EscrowRecord
     {
         $withConsent = ($intent['event']['verdict'] ?? null) === Verdict::OpenWithConsent->value;
+        $comparison  = in_array($intent['event']['action'] ?? null, ['escrow-compare-intent', 'archive-escrow-compare-intent'], true);
         if (!EscrowVault::isKeeperSealed($record)) {
             if ($withConsent) {
                 throw new EscrowKeeperException(
@@ -685,20 +712,21 @@ final class EscrowCeremony
         $failures = [];
         foreach ([$this->keeper, ...$this->recordedFormerKeepers()] as $i => $keeper) {
             try {
-                $due = $keeper->announce($escrowId, $outer, $record->userId, $caseRef, $seq, $hmac);
+                $announced = $comparison ? self::comparisonCase($keeper, $escrowId, $caseRef) : $caseRef;
+                $due = $keeper->announce($escrowId, $outer, $record->userId, $announced, $seq, $hmac);
             } catch (Throwable $e) {
                 // A box sealed to another keeper does not open here: the next one may hold it.
                 $failures[] = [$i === 0 ? 'the keeper' : "former keeper {$i}", $e];
                 continue;
             }
             if ($due > time()) {
-                throw new EscrowAnnouncedException($due, $record->userId, $caseRef);
+                throw new EscrowAnnouncedException($due, $record->userId, $announced);
             }
             if ($withConsent) {
                 $this->assertConsent($keeper, $escrowId, $caseRef, $record->userId);
             }
             try {
-                $inner = $keeper->release($escrowId, $outer, $caseRef, $seq, $hmac);
+                $inner = $keeper->release($escrowId, $outer, $announced, $seq, $hmac);
             } catch (Throwable $e) {
                 throw new EscrowKeeperException('keeper-failed', 'The keeper did not hand back the box: the escrow stays sealed', $e);
             }
@@ -710,6 +738,34 @@ final class EscrowCeremony
             . implode('; ', array_map(static fn (array $f): string => "{$f[0]}: {$f[1]->getMessage()}", $failures)),
             $failures[0][1]
         );
+    }
+
+    /**
+     * The case a comparison of $caseRef is announced under at $keeper:
+     * "‹case›#cmp-‹n›", n one more than the highest comparison of that case the
+     * keeper attests it handed back. One announced and not yet handed back
+     * keeps its number, and its delay; the next one waits a delay of its own.
+     * The keeper's attestation counts them, not the log of this machine,
+     * which its operator writes.
+     */
+    private static function comparisonCase(EscrowKeeper $keeper, string $escrowId, string $caseRef): string
+    {
+        $nonce  = random_bytes(16);
+        $seen   = KeeperSeal::verifyAttestation(
+            $keeper->attest($escrowId, $nonce),
+            KeeperSeal::checkKeys($keeper->publicKeys())['sign'],
+            $escrowId,
+            $nonce
+        );
+        $prefix = $caseRef . self::COMPARISON;
+        $done   = 0;
+        foreach ($seen['releases'] as $release) {
+            $n = str_starts_with($release['case'], $prefix) ? substr($release['case'], strlen($prefix)) : '';
+            if (preg_match('/\A[1-9][0-9]{0,9}\z/D', $n) === 1) {
+                $done = max($done, (int) $n);
+            }
+        }
+        return $prefix . ($done + 1);
     }
 
     /**

@@ -493,22 +493,22 @@ try {
 } catch (EscrowAnnouncedException) {
     $cLast = logEntries($slowLog);
     (end($cLast)['event']['action'] ?? null) === 'archive-escrow-compare-announced'
-        && in_array('LIT-C1', array_column($slowDg->archiveEscrowReads($archive)['pending'], 'case'), true)
-        ? ok('a comparison under a delay is announced like a read, and the holder sees it pending before it happens')
+        && in_array('LIT-C1#cmp-1', array_column($slowDg->archiveEscrowReads($archive)['pending'], 'case'), true)
+        ? ok('a comparison under a delay is announced like a read, as LIT-C1#cmp-1, and the holder sees it pending before it happens')
         : ko('the comparison was announced, but not logged or shown as one', json_encode([end($cLast), $slowDg->archiveEscrowReads($archive)]));
 }
-$slow->dueNow(bin2hex($carolEscrowId), 'LIT-C1');
+$slow->dueNow(bin2hex($carolEscrowId), 'LIT-C1#cmp-1');
 $slowCeremony->compareArchiveEscrow('carol', $l3['archiveId'], 'LIT-C1', $admin['sealedSecret'], ADMIN_PASS, $admin['publicKey'], $cDeclared, Normalization::Exact)
     === ['contact' => Comparison::Matches]
-    && in_array('LIT-C1', array_column($slowDg->archiveEscrowReads($archive)['reads'], 'case'), true)
+    && in_array('LIT-C1#cmp-1', array_column($slowDg->archiveEscrowReads($archive)['reads'], 'case'), true)
     ? ok('once due, the comparison is made through the keeper, and the holder sees its release among the reads')
     : ko('the due comparison did not go through the keeper, or is not shown as a release');
 try {
     $slowCeremony->compareArchiveEscrow('carol', $l3['archiveId'], 'LIT-C2', $admin['sealedSecret'], ADMIN_PASS, $admin['publicKey'], $cDeclared, Normalization::Exact);
 } catch (EscrowAnnouncedException) {
 }
-$slowDg->objectToArchiveEscrowRead($archive, 'LIT-C2');
-$slow->dueNow(bin2hex($carolEscrowId), 'LIT-C2');
+$slowDg->objectToArchiveEscrowRead($archive, 'LIT-C2#cmp-1');
+$slow->dueNow(bin2hex($carolEscrowId), 'LIT-C2#cmp-1');
 try {
     $slowCeremony->compareArchiveEscrow('carol', $l3['archiveId'], 'LIT-C2', $admin['sealedSecret'], ADMIN_PASS, $admin['publicKey'], $cDeclared, Normalization::Exact);
     ko('a comparison the holder objected to was made once due');
@@ -522,10 +522,10 @@ try {
     ko('a comparison on the live escrow skipped the delay');
 } catch (EscrowAnnouncedException) {
     $coraId = (string) KeeperSeal::escrowIdOf($slowDb->loadEscrow('cora')->wrapAdmin);
-    $slow->dueNow(bin2hex($coraId), 'LIT-C3');
+    $slow->dueNow(bin2hex($coraId), 'LIT-C3#cmp-1');
     $slowCeremony->compareEscrow('cora', 'LIT-C3', $admin['sealedSecret'], ADMIN_PASS, $admin['publicKey'], ['contact' => 'quelqu-un@example.org'], Normalization::Exact)
         === ['contact' => Comparison::Differs]
-        && in_array('LIT-C3', array_column($slowDg->escrowReads($cora)['reads'], 'case'), true)
+        && in_array('LIT-C3#cmp-1', array_column($slowDg->escrowReads($cora)['reads'], 'case'), true)
         ? ok('on the live escrow too: announced, then made once due, and shown to the holder as a release')
         : ko('the live comparison did not go through as a read');
 }
@@ -2683,6 +2683,69 @@ try {
         ? ok('a consent for a row the operator\'s pass sealed is refused, as not-pinned, and the keeper records nothing')
         : ko('a consent for a not-pinned row was refused for another reason, or recorded', $e->reason);
 }
+
+// -----------------------------------------------------------------------------
+
+section('Each comparison is announced on its own: case#cmp-n, its own delay, seen and objected to by the holder');
+
+$mDb     = new SqliteAdapter('sqlite::memory:');
+benchAdminRecorded($mDb, $admin['publicKey']);
+$mKeeper = new BenchKeeper(delay: 3600);
+$mDg     = new SelfDataGuard($mDb, $blindKey, keeper: $mKeeper, pepper: benchPepper(), forms: \Pierroons\SelfDataGuard\Vault\PepperForms::LayeredOnly, throttle: new \Pierroons\SelfDataGuard\Throttle\NoThrottle());
+$hana    = $mDg->register('hana', 'motdepasse-hana-001');
+$mDg->setEscrowFields($hana, $admin['publicKey'], ['contact' => 'hana-secours@example.org']);
+$hanaId  = bin2hex($hana->escrowId());
+$mCer    = benchCeremony($mDb, keeper: $mKeeper);
+$compare = static fn () => $mCer->compareEscrow('hana', 'CMP', $admin['sealedSecret'], ADMIN_PASS, $admin['publicKey'],
+    ['contact' => 'hana-secours@example.org'], \Pierroons\SelfDataGuard\Escrow\Normalization::Exact);
+$outcome = static function (callable $call): string {
+    try {
+        $r = $call();
+        return 'answered ' . json_encode(array_map(static fn ($c) => $c->name, $r));
+    } catch (EscrowAnnouncedException) {
+        return 'announced';
+    } catch (Throwable $e) {
+        return get_class($e) . ($e instanceof EscrowKeeperException ? " {$e->reason}" : '');
+    }
+};
+$first = $outcome($compare);
+$first === 'announced' && $mKeeper->announced($hanaId, 'CMP#cmp-1')
+    ? ok('a first comparison is announced as CMP#cmp-1, and answers nothing before its delay')
+    : ko('a first comparison was not announced as CMP#cmp-1', $first);
+try {
+    $mKeeper->dueNow($hanaId, 'CMP#cmp-1');
+} catch (Throwable) {
+}
+$once = $outcome($compare);
+$once === 'answered {"contact":"Matches"}'
+    ? ok('once due, the comparison answers')
+    : ko('the first comparison did not answer once due', $once);
+$twice = $outcome($compare);
+$twice === 'announced' && $mKeeper->announced($hanaId, 'CMP#cmp-2')
+    ? ok('the next comparison is announced as CMP#cmp-2 and waits a delay of its own — the first due date answers one, not thirty')
+    : ko('a second comparison answered under the delay of the first', $twice);
+$pending = array_column($mDg->escrowReads($hana)['pending'] ?? [], 'case');
+in_array('CMP#cmp-2', $pending, true)
+    ? ok('the holder sees the comparison pending, under its own case')
+    : ko('the holder does not see the pending comparison', json_encode($pending));
+$mDg->objectToEscrowRead($hana, 'CMP#cmp-2');
+try {
+    $mKeeper->dueNow($hanaId, 'CMP#cmp-2');
+} catch (Throwable) {
+}
+$objected = $outcome($compare);
+!str_starts_with($objected, 'answered') && $mKeeper->objectedTo($hanaId, 'CMP#cmp-2')
+    ? ok('the holder objects to that comparison, and it answers nothing once due')
+    : ko('a comparison the holder objected to answered', $objected);
+$reserved = $outcome(static fn () => $mCer->readEscrow('hana', 'CMP#cmp-1', $admin['sealedSecret'], ADMIN_PASS, $admin['publicKey'], ['contact']));
+$reserved === 'InvalidArgumentException'
+    ? ok('a read of a case named like a comparison is refused before anything is logged: it would ride the release of that comparison')
+    : ko('a read of CMP#cmp-1 was not refused as such', $reserved);
+$long = $outcome(static fn () => $mCer->compareEscrow('hana', str_repeat('L', 120), $admin['sealedSecret'], ADMIN_PASS, $admin['publicKey'],
+    ['contact' => 'hana-secours@example.org'], \Pierroons\SelfDataGuard\Escrow\Normalization::Exact));
+$long === 'InvalidArgumentException'
+    ? ok('a case compared keeps room for its suffix: one of 120 bytes is refused before anything is logged')
+    : ko('a case too long for its comparisons\' suffix went on', $long);
 
 // -----------------------------------------------------------------------------
 
