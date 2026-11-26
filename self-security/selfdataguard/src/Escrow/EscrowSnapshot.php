@@ -35,7 +35,9 @@ final class EscrowSnapshot
             if ($record === null) {
                 return null;
             }
-            $fields = $storage->loadEscrowFields($userId, $fieldNames ?? []);
+            $fields = $fieldNames === null
+                ? $storage->loadEscrowFields($userId)
+                : self::only($storage->loadEscrowFields($userId, $fieldNames), $fieldNames);
             $again  = $storage->loadEscrow($userId);
             if ($again !== null && $again->revision === $record->revision && hash_equals($again->wrapUser->toBase64(), $record->wrapUser->toBase64())) {
                 return [$record, $fields];
@@ -45,5 +47,20 @@ final class EscrowSnapshot
             "The escrow of '{$userId}' was replaced between the reads of its envelope and of its fields, "
             . self::ATTEMPTS . ' times: deposits keep landing on it'
         );
+    }
+
+    /**
+     * The fields of $fields whose name is one of $fieldNames, compared byte
+     * for byte. A storage that matches names under a case-insensitive
+     * collation returns `Contact` for `contact`: the field the arbiter was
+     * asked about is the only one that leaves.
+     *
+     * @param array<string, string> $fields
+     * @param list<string>          $fieldNames
+     * @return array<string, string>
+     */
+    public static function only(array $fields, array $fieldNames): array
+    {
+        return array_intersect_key($fields, array_flip($fieldNames));
     }
 }

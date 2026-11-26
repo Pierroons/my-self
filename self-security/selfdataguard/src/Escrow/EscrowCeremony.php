@@ -309,8 +309,10 @@ final class EscrowCeremony
      * one whose label names a third key (other-key), one the old key does not
      * open (not-opened), a frozen live vault (frozen), an escrow that does not
      * parse (unreadable), one a deposit replaced meanwhile (stale: run the pass
-     * again), an account the pass failed on (failed, and logged as such). Keep
-     * the old key while the pass leaves anything under it.
+     * again), a live escrow found under the old key once the pass wrote — a
+     * deposit begun under it landed after the re-seal (old-key: run the pass
+     * again) —, an account the pass failed on (failed, and logged as such).
+     * Keep the old key while the pass leaves anything under it.
      *
      * Re-sealing serves a change of the key's holder. It repairs no leak: a
      * copy of the database taken before still opens with the old key.
@@ -397,6 +399,17 @@ final class EscrowCeremony
             } elseif ($resealed !== null) {
                 $done['left'][$archiveId] = $resealed;
             }
+        }
+        // What the database holds once the pass wrote is what it reports: a deposit
+        // begun under the old key can land after the re-seal.
+        try {
+            $now = $this->storage->loadEscrow($userId);
+        } catch (UnreadableEscrowException) {
+            $now = null;
+        }
+        if (!isset($done['left']['live']) && $now?->adminKey !== null && hash_equals($now->adminKey, $old)) {
+            $done['live'] = false;
+            $done['left']['live'] = 'old-key';
         }
         $this->log->append(['action' => 'reseal-admin', 'target' => $userId, 'admin' => $new, 'former' => $old,
             'live' => $done['live'], 'archives' => $done['archives'], 'left' => $done['left'], 'operator' => $this->operator]);
@@ -580,20 +593,22 @@ final class EscrowCeremony
 
     /**
      * The former keepers this ceremony was given, each checked against the
-     * database's record of former keepers.
+     * database's record of former keepers. The record is read even when none
+     * is given: one the façade cannot read closes every view and objection,
+     * and the ceremony reads nothing under it either.
      *
      * @return list<EscrowKeeper>
      */
     private function recordedFormerKeepers(): array
     {
-        if ($this->formerKeepers === []) {
-            return [];
-        }
         $recorded = $this->storage->loadSetting(SelfDataGuard::SETTING_FORMER_KEEPERS);
         try {
             $prints = KeeperSeal::formerPrints($recorded);
         } catch (InvalidArgumentException $unreadable) {
             throw new EscrowKeeperException('keeper-mismatch', $unreadable->getMessage() . ' — the escrow stays sealed', $unreadable);
+        }
+        if ($this->formerKeepers === []) {
+            return [];
         }
         foreach ($this->formerKeepers as $former) {
             try {
@@ -849,7 +864,7 @@ final class EscrowCeremony
         if ($archive->record->userId !== $userId || self::archiveEscrow($archive) === null) {
             throw new RuntimeException("No escrow compartment in archive '{$archiveId}' of '{$userId}'");
         }
-        $ciphertexts = array_intersect_key($archive->escrowFields, array_flip($fieldNames));
+        $ciphertexts = EscrowSnapshot::only($archive->escrowFields, $fieldNames);
         self::assertLabel($archive->escrow, $adminPublicKeyB64);
         $this->checkPassphrase($sealedSecret, $passphrase, $adminPublicKeyB64);
         $escrow = $this->throughKeeper($archive->escrow, $caseRef, $intent);

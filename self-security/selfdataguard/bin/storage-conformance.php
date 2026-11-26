@@ -82,6 +82,13 @@ declare(strict_types=1);
 
 require __DIR__ . '/../src/autoload.php';
 
+// Un fichier qui lève en se chargeant, ou ce que rien plus bas n'attrape, sort en 3 avec son
+// message — jamais en 255, qu'aucune ligne du tableau des sorties ne nomme.
+set_exception_handler(static function (Throwable $e): never {
+    fwrite(STDERR, '⛔ ' . get_class($e) . " : {$e->getMessage()}\n");
+    exit(3);
+});
+
 use Pierroons\SelfDataGuard\Storage\Conformance;
 use Pierroons\SelfDataGuard\Storage\StorageInterface;
 

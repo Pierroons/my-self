@@ -82,12 +82,12 @@ declare(strict_types=1);
  * lecture : même arbitre, même journal, même gardien, même délai, même objection.
  *
  * Sorties : 0 fait (pour `compare`, chaque champ concorde) · 1 journal rompu · 2 refusé
- * · 3 configuration · 4 lecture annoncée, à relancer après l'échéance · 5 comparaison
+ * · 3 usage, configuration, ou une base, un journal ou un fichier qui ne se lit pas · 4 lecture annoncée, à relancer après l'échéance · 5 comparaison
  * faite, au moins un champ ne concorde pas ou est indisponible ; pour `reseal-admin`,
  * passe faite, au moins un séquestre laissé sous l'ancienne clé.
  *
  * Config (env) :
- *   DATAGUARD_DB                base sqlite (coffres + escrow)
+ *   DATAGUARD_DB                base sqlite (coffres + escrow) ; elle doit exister : l'outil n'en crée aucune
  *   DATAGUARD_ADMIN_PUBKEY_FILE fichier clé publique admin (base64)
  *   DATAGUARD_ADMIN_SEALED_FILE fichier clé privée SCELLÉE (v2:ops:mem:salt:blob ; salt:blob avant 0.6.0)
  *   DATAGUARD_OLD_ADMIN_PUBKEY_FILE, DATAGUARD_OLD_ADMIN_SEALED_FILE
@@ -119,7 +119,9 @@ require __DIR__ . '/../src/autoload.php';
 use Pierroons\SelfDataGuard\Crypto\LegacyCipherUnavailableException;
 use Pierroons\SelfDataGuard\Escrow\AdminKey;
 use Pierroons\SelfDataGuard\Escrow\EscrowAdminException;
+use Pierroons\SelfDataGuard\Escrow\AuditAnchorException;
 use Pierroons\SelfDataGuard\Escrow\AuditLog;
+use Pierroons\SelfDataGuard\Escrow\AuditLogBrokenException;
 use Pierroons\SelfDataGuard\Escrow\CaseRef;
 use Pierroons\SelfDataGuard\Escrow\Comparison;
 use Pierroons\SelfDataGuard\Escrow\EscrowArbiter;
@@ -132,8 +134,15 @@ use Pierroons\SelfDataGuard\Escrow\HeadWitness;
 use Pierroons\SelfDataGuard\Escrow\Normalization;
 use Pierroons\SelfDataGuard\SelfDataGuard;
 use Pierroons\SelfDataGuard\Storage\SqliteAdapter;
-use Pierroons\SelfDataGuard\Storage\UnreadableEscrowException;
 use Pierroons\SelfDataGuard\Vault\WrongSecretException;
+
+// Ce que rien plus bas n'attrape sort ici, avec son message : un journal rompu en 1,
+// tout le reste en 3 — jamais en 255, qu'aucune ligne du tableau des sorties ne nomme.
+set_exception_handler(static function (Throwable $e): never {
+    $rompu = $e instanceof AuditLogBrokenException || $e instanceof AuditAnchorException;
+    fwrite(STDERR, ($rompu ? "⛔ journal d'audit rompu — " : '⛔ ') . $e->getMessage() . "\n");
+    exit($rompu ? 1 : 3);
+});
 
 function envOrDie(string $key): string
 {
@@ -247,13 +256,24 @@ function ancreDes(array $options, string $usage): ?string
     exit(2);
 }
 
+/** La base que nomme DATAGUARD_DB, qui doit exister : SQLite en créerait une vide, et l'outil y travaillerait. */
+function stockage(): SqliteAdapter
+{
+    $db = envOrDie('DATAGUARD_DB');
+    if (!is_file($db)) {
+        fwrite(STDERR, "Base introuvable (DATAGUARD_DB) : {$db} — l'outil n'en crée aucune\n");
+        exit(3);
+    }
+    $pdo = new PDO('sqlite:' . $db);
+    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    return new SqliteAdapter($pdo);
+}
+
 /** La cérémonie sur la base, l'arbitre et le témoin que nomme la config. */
 function ceremonie(AuditLog $auditLog, array $ctx): EscrowCeremony
 {
-    $pdo = new PDO('sqlite:' . envOrDie('DATAGUARD_DB'));
-    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
     return new EscrowCeremony(
-        new SqliteAdapter($pdo),
+        stockage(),
         $auditLog,
         objectFrom('DATAGUARD_ARBITER_FILE', EscrowArbiter::class),
         objectFrom('DATAGUARD_WITNESS_FILE', HeadWitness::class),
@@ -290,6 +310,9 @@ if ($cmd === 'seed-witness') {
     } catch (InvalidArgumentException $e) {
         fwrite(STDERR, "❌ ancre illisible : {$e->getMessage()}\n");
         exit(2);
+    } catch (AuditLogBrokenException $e) {
+        fwrite(STDERR, "⛔ journal d'audit rompu — {$e->getMessage()}\n");
+        exit(1);
     } catch (\Throwable $e) {
         fwrite(STDERR, "⛔ Témoin non amorcé — {$e->getMessage()}\n");
         exit(2);
@@ -343,6 +366,8 @@ if ($cmd === 'verify-log') {
 /**
  * Les comptes nommés, ou, sans nom, ceux de la base qui portent un séquestre —
  * lisible ou non — ou une archive : une passe n'a rien à faire chez les autres.
+ * Un compte dont une ligne ne se lit pas en est : la passe l'essaie, le nomme et
+ * continue.
  *
  * @param list<string> $noms
  * @return list<string>
@@ -352,15 +377,13 @@ function comptesDeLaPasse(array $noms): array
     if ($noms !== []) {
         return $noms;
     }
-    $pdo = new PDO('sqlite:' . envOrDie('DATAGUARD_DB'));
-    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-    $stockage = new SqliteAdapter($pdo);
+    $stockage = stockage();
     $comptes  = [];
     for ($apres = ''; ($page = $stockage->accountIds($apres)) !== []; $apres = (string) end($page)) {
         foreach ($page as $compte) {
             try {
                 $aSceller = $stockage->loadEscrow($compte) !== null || $stockage->listArchives($compte) !== [];
-            } catch (UnreadableEscrowException) {
+            } catch (RuntimeException | InvalidArgumentException) {
                 $aSceller = true;
             }
             if ($aSceller) {
@@ -379,6 +402,8 @@ if ($cmd === 'seal-to-keeper') {
     foreach ($comptes as $compte) {
         try {
             $fait = $ceremony->sealToKeeper((string) $compte);
+        } catch (AuditLogBrokenException | AuditAnchorException $e) {
+            throw $e;
         } catch (\Throwable $e) {
             fwrite(STDERR, "⛔ {$compte} — {$e->getMessage()}\n");
             $echecs[] = (string) $compte;
@@ -399,11 +424,12 @@ if ($cmd === 'adopt-admin') {
     $ctx  = operatorContext();
     $qui  = $ctx['operator'] . ($ctx['ip'] !== null ? " ({$ctx['ip']})" : '');
     $pub  = fileEnv('DATAGUARD_ADMIN_PUBKEY_FILE');
-    $pdo  = new PDO('sqlite:' . envOrDie('DATAGUARD_DB'));
-    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $base = stockage();
     $passphrase = readPassphrase("Passphrase admin de récupération : ");
+    // L'intention d'abord : un journal qui ne la prend pas arrête l'acte avant la base.
+    $auditLog->append(['action' => 'adopt-admin-intent', 'operator' => $qui]);
     try {
-        SelfDataGuard::adoptEscrowAdmin(new SqliteAdapter($pdo), fileEnv('DATAGUARD_ADMIN_SEALED_FILE'), $passphrase, $pub);
+        SelfDataGuard::adoptEscrowAdmin($base, fileEnv('DATAGUARD_ADMIN_SEALED_FILE'), $passphrase, $pub);
         $empreinte = AdminKey::fingerprint($pub);
     } catch (\Throwable $e) {
         $raison = match (true) {
@@ -427,11 +453,12 @@ if ($cmd === 'change-admin') {
     $qui  = $ctx['operator'] . ($ctx['ip'] !== null ? " ({$ctx['ip']})" : '');
     $ancienne = fileEnv('DATAGUARD_OLD_ADMIN_PUBKEY_FILE');
     $nouvelle = fileEnv('DATAGUARD_ADMIN_PUBKEY_FILE');
-    $pdo  = new PDO('sqlite:' . envOrDie('DATAGUARD_DB'));
-    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $base = stockage();
     $passphrase = readPassphrase("Passphrase de la NOUVELLE clé d'administration : ");
+    // L'intention d'abord : un journal qui ne la prend pas arrête l'acte avant la base.
+    $auditLog->append(['action' => 'change-admin-intent', 'operator' => $qui]);
     try {
-        SelfDataGuard::changeEscrowAdmin(new SqliteAdapter($pdo), $ancienne, fileEnv('DATAGUARD_ADMIN_SEALED_FILE'), $passphrase, $nouvelle);
+        SelfDataGuard::changeEscrowAdmin($base, $ancienne, fileEnv('DATAGUARD_ADMIN_SEALED_FILE'), $passphrase, $nouvelle);
     } catch (\Throwable $e) {
         $raison = match (true) {
             $e instanceof EscrowAdminException  => $e->reason,
@@ -463,6 +490,8 @@ if ($cmd === 'reseal-admin') {
     } catch (WrongSecretException) {
         fwrite(STDERR, "⛔ Passe refusée — passphrase de l'ancienne clé invalide.\n");
         exit(2);
+    } catch (AuditLogBrokenException | AuditAnchorException $e) {
+        throw $e;
     } catch (\Throwable $e) {
         fwrite(STDERR, "⛔ Passe refusée — {$e->getMessage()}\n");
         exit(2);
@@ -526,6 +555,12 @@ try {
     fwrite(STDERR, "❌ dossier refusé : {$e->getMessage()}\n");
     exit(3);
 }
+foreach ($fields as $champ) {
+    if ($champ === '' || str_starts_with($champ, '--')) {
+        fwrite(STDERR, '❌ ' . ($champ === '' ? 'un nom de champ vide' : "option inconnue ou répétée : {$champ}") . "\n");
+        exit(3);
+    }
+}
 if (count(array_unique($fields)) !== count($fields)) {
     fwrite(STDERR, "❌ un champ est nommé deux fois : " . implode(' ', $fields) . "\n");
     exit(3);
@@ -578,6 +613,9 @@ try {
 } catch (LegacyCipherUnavailableException $e) {
     fwrite(STDERR, "⛔ Refusé — {$e->getMessage()}\n");
     exit(2);
+} catch (AuditLogBrokenException | AuditAnchorException $e) {
+    fwrite(STDERR, "⛔ journal d'audit rompu — {$e->getMessage()}\n");
+    exit(1);
 } catch (InvalidArgumentException $e) {
     fwrite(STDERR, "⛔ Refusé — fichier de clé scellée illisible : {$e->getMessage()}\n");
     exit(2);

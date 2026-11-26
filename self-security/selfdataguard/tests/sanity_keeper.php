@@ -2658,6 +2658,32 @@ try {
 @unlink($cLog);
 @unlink($ncLog);
 
+// A consent serves the escrow row as it stands: none is sent for a row that serves no read.
+try {
+    $cDg->consentToEscrowRead($cDg->register('fred', 'motdepasse-fred-001'), 'LIT-ABS');
+    ko('a consent was sent for an escrow that does not exist');
+} catch (EscrowKeeperException $e) {
+    $e->reason === 'absent'
+        ? ok('a consent for an escrow that does not exist is refused, as absent, before any keeper is asked')
+        : ko('a consent for no escrow was refused for another reason', $e->reason);
+}
+$npDb     = new SqliteAdapter('sqlite::memory:');
+benchAdminRecorded($npDb, $admin['publicKey']);
+$npKeeper = new BenchKeeper(delay: 3600);
+$npBefore = new SelfDataGuard($npDb, $blindKey, pepper: benchPepper(), forms: \Pierroons\SelfDataGuard\Vault\PepperForms::LayeredOnly, throttle: new \Pierroons\SelfDataGuard\Throttle\NoThrottle());
+$npBefore->setEscrowFields($npBefore->register('gina', 'motdepasse-gina-001'), $admin['publicKey'], ['contact' => 'gina-secours@example.org']);
+benchCeremony($npDb, keeper: $npKeeper)->sealToKeeper('gina');
+$npDg = new SelfDataGuard($npDb, $blindKey, keeper: $npKeeper, pepper: benchPepper(), forms: \Pierroons\SelfDataGuard\Vault\PepperForms::LayeredOnly, throttle: new \Pierroons\SelfDataGuard\Throttle\NoThrottle());
+$gina = $npDg->loginWithPassword('gina', 'motdepasse-gina-001');
+try {
+    $npDg->consentToEscrowRead($gina, 'LIT-NP');
+    ko('a consent was sent for an escrow the operator\'s pass sealed, which no read of the holder\'s pins yet');
+} catch (EscrowKeeperException $e) {
+    $e->reason === 'not-pinned' && !$npKeeper->consentedTo(bin2hex($gina->escrowId()), 'LIT-NP')
+        ? ok('a consent for a row the operator\'s pass sealed is refused, as not-pinned, and the keeper records nothing')
+        : ko('a consent for a not-pinned row was refused for another reason, or recorded', $e->reason);
+}
+
 // -----------------------------------------------------------------------------
 
 section('A case reference is text: bytes that are not UTF-8 are refused at every door, and the keeper keeps attesting');

@@ -1246,8 +1246,8 @@ jobs:
       - name: SelfDataGuard — sanity
         run: |
           declare -A total=(
-            [sanity_archive]=121 [sanity_audit]=64 [sanity_ceremony]=69 [sanity_conformance]=123 [sanity_escrow]=119
-            [sanity_facade]=208 [sanity_fields]=26 [sanity_keeper]=274 [sanity_keys]=30 [sanity_migration]=46 [sanity_primitives]=56
+            [sanity_archive]=121 [sanity_audit]=64 [sanity_ceremony]=82 [sanity_conformance]=123 [sanity_escrow]=119
+            [sanity_facade]=212 [sanity_fields]=26 [sanity_keeper]=276 [sanity_keys]=30 [sanity_migration]=46 [sanity_primitives]=56
             [sanity_storage]=77 [sanity_vault]=64 [sanity_vecteurs]=9 [sanity_witness]=19 [sanity_pepper]=67 [sanity_upgrade]=62 [sanity_throttle]=44
           )
           rc=0
@@ -1942,8 +1942,8 @@ jobs:
             $K 'forgetFormerKeeper() took a keeper the database never recorded'
           canari $SDG "        \$kept = json_encode(array_values(array_diff(\$former, [\$print])), JSON_THROW_ON_ERROR);" \
             "        \$kept = json_encode(\$former, JSON_THROW_ON_ERROR);" $K 'a former keeper forgotten still blocks the deposits'
-          canari $SDG "        \$this->assertEscrowAdmin(\$adminPublicKey);
-                  \$keys    = \$this->keeperKeys();" "        \$keys    = \$this->keeperKeys();" \
+          canari $SDG "            \$read = \$this->snapshot(\$session->userId);
+                      \$this->assertEscrowAdmin(\$adminPublicKey);" "            \$read = \$this->snapshot(\$session->userId);" \
             $D/tests/sanity_escrow.php 'a deposit given another administrator key than the database recorded went through'
           canari $SDG "        \$retired = \$keys === null;
                   for (\$attempt = 1; ; \$attempt++) {" "        \$retired = true;
@@ -2982,6 +2982,84 @@ jobs:
                   callable \$use
               ): mixed {" \
             $U '❌ a callable that may close over a secret is not marked'
+
+      # SelfDataGuard 0.10.0 : la cérémonie et ses outils. La cérémonie n'ouvre que les champs
+      # nommés à son arbitre, comparés à l'octet, et lit le registre des anciens gardiens même
+      # quand on ne lui en donne aucun ; un dépôt revérifie la clé d'administration à chaque
+      # tentative, et la passe reseal-admin relit l'étiquette qu'elle laisse ; un accord n'est
+      # envoyé que pour une ligne qui sert une lecture ; l'outil ne crée jamais de base, nomme un compte illisible
+      # et continue, journalise l'intention d'adopt-admin avant d'écrire la base, sort en 1 sur un
+      # journal rompu, en 3 sur un usage fautif ; aucun outil ne sort plus en 255.
+      - name: Canaris — la cérémonie et ses outils rougissent quand une garde en sort
+        run: |
+          # @plante
+          canari() {  # canari <fichier> <avant> <après> <banc> <ligne rouge attendue>
+            F="$1"; cp "$F" /tmp/canari.intact; avant=$(md5sum "$F" | cut -d" " -f1)
+            python3 -c 'import sys; f,a,b=sys.argv[1:4]; s=open(f).read(); n=s.count(a); sys.exit("motif trouvé %d fois" % n) if n != 1 else open(f,"w").write(s.replace(a,b))' "$F" "$2" "$3" \
+              || { echo "::error::canari non planté dans $F"; exit 1; }
+            if sortie=$(php -d memory_limit=256M "$4" 2>&1); then
+              cp /tmp/canari.intact "$F"; echo "$sortie"
+              echo "::error::$4 reste VERT sans la garde"; exit 1
+            fi
+            cp /tmp/canari.intact "$F"
+            echo "$sortie" | grep -qF "$5" || { echo "$sortie"; echo "::error::rouge, mais pas sur « $5 »"; exit 1; }
+            [ "$(md5sum "$F" | cut -d" " -f1)" = "$avant" ] || { echo "::error::$F non restauré"; exit 1; }
+            echo "✓ $(basename "$4") rougit sur « $5 »"
+          }
+          D=self-security/selfdataguard
+          BF=$D/tests/sanity_facade.php
+          BC=$D/tests/sanity_ceremony.php
+          BG=$D/tests/sanity_keeper.php
+          canari $D/src/Escrow/EscrowSnapshot.php "                : self::only(\$storage->loadEscrowFields(\$userId, \$fieldNames), \$fieldNames);" "                : \$storage->loadEscrowFields(\$userId, \$fieldNames);" \
+            $BF '❌ the ceremony gave a field its arbiter was not asked about'
+          canari $D/src/Escrow/EscrowCeremony.php "        \$recorded = \$this->storage->loadSetting(SelfDataGuard::SETTING_FORMER_KEEPERS);
+                  try {
+                      \$prints = KeeperSeal::formerPrints(\$recorded);" "        if (\$this->formerKeepers === []) {
+                      return [];
+                  }
+                  \$recorded = \$this->storage->loadSetting(SelfDataGuard::SETTING_FORMER_KEEPERS);
+                  try {
+                      \$prints = KeeperSeal::formerPrints(\$recorded);" \
+            $BF '❌ the ceremony read under a record of former keepers rewritten'
+          canari $D/bin/escrow-ceremony.php "    if (!is_file(\$db)) {" "    if (false) {" \
+            $BC '❌ unlock on a database that does not exist did not exit 3, or created one'
+          canari $D/bin/escrow-ceremony.php "            } catch (RuntimeException | InvalidArgumentException) {
+                          \$aSceller = true;" "            } catch (\\ArithmeticError) {
+                          \$aSceller = true;" \
+            $BC '❌ seal-to-keeper stopped on an archive that does not read'
+          canari $D/bin/escrow-ceremony.php "    \$auditLog->append(['action' => 'adopt-admin-intent', 'operator' => \$qui]);
+          " "" \
+            $BC '❌ adopt-admin wrote the database while its log could not take the act'
+          canari $D/bin/escrow-ceremony.php "
+          } catch (AuditLogBrokenException | AuditAnchorException \$e) {
+              fwrite(STDERR," "
+          } catch (\\ArithmeticError \$e) {
+              fwrite(STDERR," \
+            $BC '❌ unlock on a broken log did not exit 1'
+          canari $D/bin/escrow-ceremony.php "    if (\$champ === '' || str_starts_with(\$champ, '--')) {" "    if (false) {" \
+            $BC '❌ an empty field name did not exit 3'
+          canari $D/bin/escrow-ceremony.php "set_exception_handler(static function (Throwable \$e): never {" "if (false) set_exception_handler(static function (Throwable \$e): never {" \
+            $BC '❌ verify-log on a log it cannot read did not exit 3'
+          canari $D/bin/witness-conformance.php "set_exception_handler(static function (Throwable \$e): never {" "if (false) set_exception_handler(static function (Throwable \$e): never {" \
+            $BC '❌ witness-conformance on a file that throws did not exit 3'
+          canari $D/bin/keeper-conformance.php "set_exception_handler(static function (Throwable \$e): never {" "if (false) set_exception_handler(static function (Throwable \$e): never {" \
+            $BC '❌ keeper-conformance on a file that throws did not exit 3'
+          canari $D/bin/storage-conformance.php "set_exception_handler(static function (Throwable \$e): never {" "if (false) set_exception_handler(static function (Throwable \$e): never {" \
+            $BC '❌ storage-conformance on a file that throws did not exit 3'
+          canari $D/bin/pepper-conformance.php "set_exception_handler(static function (Throwable \$e): never {" "if (false) set_exception_handler(static function (Throwable \$e): never {" \
+            $BC '❌ pepper-conformance on a file that throws did not exit 3'
+          canari $D/src/SelfDataGuard.php "            \$this->assertEscrowAdmin(\$adminPublicKey);
+                      if (\$read === null) {" "            if (\$attempt === 1) {
+                          \$this->assertEscrowAdmin(\$adminPublicKey);
+                      }
+                      if (\$read === null) {" \
+            $BF '❌ a deposit in flight sealed the escrow back to the old key'
+          canari $D/src/Escrow/EscrowCeremony.php "        if (!isset(\$done['left']['live']) && \$now?->adminKey !== null && hash_equals(\$now->adminKey, \$old)) {" "        if (false) {" \
+            $BF '❌ the pass reported nothing left while the escrow is under the old key again'
+          canari $D/src/SelfDataGuard.php "        if (\$row !== null) {
+                      throw new EscrowKeeperException(\$row," "        if (false) {
+                      throw new EscrowKeeperException(\$row," \
+            $BG '❌ a consent was sent for an escrow that does not exist'
 
       # SelfDataGuard 0.10.0 : le journal d'audit tourne quand on le lui demande. Le fichier
       # courant garde son chemin, les archives se numérotent une fois (journal.1.log), un

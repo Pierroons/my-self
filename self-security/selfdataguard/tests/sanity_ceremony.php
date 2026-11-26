@@ -300,6 +300,7 @@ $r['code'] === 0 && str_contains($r['out'], 'contact_secours : concorde') && !st
 section('adopt-admin — the operator records the administrator key, proving they hold it');
 
 $adoptDb  = "{$ws}/adopt.sqlite";
+new SqliteAdapter("sqlite:{$adoptDb}"); // the application's database: the tool never creates one
 $adoptEnv = ['DATAGUARD_DB' => $adoptDb] + $env;
 $autre    = SelfDataGuard::generateAdminRecoveryKey('une autre passphrase admin du banc de cérémonie');
 file_put_contents("{$ws}/autre.pub", $autre['publicKey']);
@@ -524,6 +525,58 @@ $lines[0] = json_encode($rec, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
 file_put_contents($auditLog, implode("\n", $lines) . "\n");
 $r = run(['verify-log'], '', $env);
 $r['code'] === 1 ? ok('verify-log → exit 1 on tampered chain') : ko('tamper not caught', (string) $r['code']);
+
+section('Exit codes: a broken log is 1, a database is never created, a pass names what it cannot read, never 255');
+
+// The log above is broken now: a ceremony on it stops at its intention.
+$r = run(['unlock', 'alice', 'L3-open', 'contact_secours'], ADMIN_PASS . "\n", $env);
+$r['code'] === 1 && str_contains($r['err'], 'rompu')
+    ? ok('unlock on a broken log: 1, as the table of exits says, not a refusal')
+    : ko('unlock on a broken log did not exit 1', "{$r['code']} {$r['err']}");
+$n5 = "{$ws}/n5.sqlite";
+new SqliteAdapter("sqlite:{$n5}");
+$r = run(['adopt-admin'], ADMIN_PASS . "\n", ['DATAGUARD_DB' => $n5] + $env);
+$r['code'] === 1 && (new SqliteAdapter("sqlite:{$n5}"))->loadSetting(SelfDataGuard::SETTING_ESCROW_ADMIN) === null
+    ? ok('adopt-admin on a broken log: 1, and the key is not recorded — the intention is logged before the database is written')
+    : ko('adopt-admin wrote the database while its log could not take the act', "{$r['code']} {$r['err']}");
+$missing = "{$ws}/no-such-base.sqlite";
+foreach ([['unlock', 'alice', 'L3-open', 'contact_secours'], ['seal-to-keeper'], ['adopt-admin']] as $args) {
+    $r = run($args, ADMIN_PASS . "\n", ['DATAGUARD_DB' => $missing] + $env);
+    $r['code'] === 3 && !file_exists($missing)
+        ? ok("{$args[0]} on a database that does not exist: 3, and none is created")
+        : ko("{$args[0]} on a database that does not exist did not exit 3, or created one", "{$r['code']} " . (file_exists($missing) ? 'created' : ''));
+    @unlink($missing);
+}
+$freshLog = ['DATAGUARD_AUDIT_LOG' => "{$ws}/fresh-audit.log"] + $env;
+$r3 = "{$ws}/r3.sqlite";
+copy($db, $r3);
+(new PDO("sqlite:{$r3}"))->exec("UPDATE selfdataguard_archives SET package = '{' WHERE user_id = 'bob'");
+$r = run(['seal-to-keeper'], '', ['DATAGUARD_DB' => $r3] + $freshLog);
+$r['code'] === 2 && str_contains($r['err'], 'bob')
+    ? ok('seal-to-keeper over an archive that does not read: the pass goes on, names the account, and exits 2')
+    : ko('seal-to-keeper stopped on an archive that does not read', "{$r['code']} {$r['err']}");
+$r = run(['unlock', 'alice', 'L3-open', ''], ADMIN_PASS . "\n", $freshLog);
+$r['code'] === 3 ? ok('an empty field name: 3, usage') : ko('an empty field name did not exit 3', "{$r['code']} {$r['err']}");
+$r = run(['compare', 'alice', 'L3-open', 'contact_secours', '--normalisation', 'exact', '--normalisation', 'exact'], ADMIN_PASS . "\n", $freshLog);
+$r['code'] === 3 ? ok('a second --normalisation: 3, usage — never taken for a field') : ko('a second --normalisation was taken for a field', "{$r['code']} {$r['err']}");
+$closed = "{$ws}/closed-audit.log";
+copy($auditLog, $closed);
+chmod($closed, 0o000);
+$r = run(['verify-log'], '', ['DATAGUARD_AUDIT_LOG' => $closed] + $env);
+chmod($closed, 0o600);
+$r['code'] === 3 && str_contains($r['err'], '⛔')
+    ? ok('verify-log on a log it cannot read: 3, with its message')
+    : ko('verify-log on a log it cannot read did not exit 3', "{$r['code']} {$r['err']}");
+$throws = "{$ws}/throws.php";
+file_put_contents($throws, "<?php\nthrow new RuntimeException('this factory file throws');\n");
+foreach (['witness-conformance', 'keeper-conformance', 'storage-conformance', 'pepper-conformance'] as $tool) {
+    $p = proc_open([PHP_BINARY, __DIR__ . "/../bin/{$tool}.php", $throws], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+    $out = stream_get_contents($pipes[1]) . stream_get_contents($pipes[2]);
+    $code = proc_close($p);
+    $code === 3 && str_contains($out, 'this factory file throws')
+        ? ok("{$tool} on a file that throws: 3, with its message")
+        : ko("{$tool} on a file that throws did not exit 3", "{$code} {$out}");
+}
 
 // ── Cleanup ──────────────────────────────────────────────────────────────────
 array_map('unlink', glob("{$ws}/*") ?: []);

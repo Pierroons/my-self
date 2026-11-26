@@ -1761,6 +1761,15 @@ final class SelfDataGuard
      * asked, when the façade's keeper is not the recorded one or the record of
      * former keepers is unreadable; the reason of a keeper that cannot be
      * asked; keeper-failed when it does not record the consent.
+     *
+     * A consent serves the escrow row as it stands: one that serves no read is
+     * refused before any keeper is asked, under the reason the view gives the
+     * row — absent, unreadable, not-keeper-sealed (the administrator opens it
+     * alone: no keeper asks for a consent), not-pinned (the operator's pass
+     * sealed it to the keeper, and the holder's next deposit pins it), or
+     * escrow-replaced. Its reach: this case only, every box deposited since
+     * under this escrow, with no due date; it follows the escrow into an
+     * archive. Listing the archives opens nothing, and asks for no consent.
      */
     public function consentToEscrowRead(UnlockedVault $session, string $caseRef): void
     {
@@ -1770,7 +1779,10 @@ final class SelfDataGuard
         }
         $this->currentRecord($session);
         $escrowId = $session->escrowId();
-        [$pinned] = $this->rowOf($this->rowRecord($session->userId), fn (EscrowRecord $r): UnlockedEscrow => $this->escrow->unlockAsUser($r, $session), $escrowId);
+        [$pinned, $row] = $this->rowOf($this->rowRecord($session->userId), fn (EscrowRecord $r): UnlockedEscrow => $this->escrow->unlockAsUser($r, $session), $escrowId);
+        if ($row !== null) {
+            throw new EscrowKeeperException($row, "The escrow row is {$row}: a consent to case '{$caseRef}' would serve no read, and none is sent");
+        }
         $head     = $this->keepersOf($pinned)[0];
         if ($head['reason'] !== null) {
             throw new EscrowKeeperException($head['reason'], "The keeper {$head['print']} cannot be asked: the consent is not recorded");
@@ -1937,12 +1949,14 @@ final class SelfDataGuard
      * $fields deposited over the escrow under a new key, in one write; the
      * first deposit too, so that a rotation landing meanwhile is not written
      * over. Redone when another deposit landed between the read and the write.
+     * The administrator key is checked against the one recorded at each
+     * attempt, after the read: a change of key and its pass landing meanwhile
+     * refuse the deposit instead of letting it seal to the old key.
      *
      * @param array<string, string> $fields field_name => plaintext
      */
     private function deposit(UnlockedVault $session, string $adminPublicKey, array $fields): void
     {
-        $this->assertEscrowAdmin($adminPublicKey);
         $keys    = $this->keeperKeys();
         $retired = $keys === null;
         for ($attempt = 1; ; $attempt++) {
@@ -1952,6 +1966,7 @@ final class SelfDataGuard
                 );
             }
             $read = $this->snapshot($session->userId);
+            $this->assertEscrowAdmin($adminPublicKey);
             if ($read === null) {
                 if ($this->storage->loadEscrowFields($session->userId) !== []) {
                     if ($this->snapshot($session->userId) !== null) {

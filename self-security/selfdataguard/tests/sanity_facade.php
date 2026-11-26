@@ -1981,6 +1981,80 @@ foreach ([
 
 // -----------------------------------------------------------------------------
 
+section('The ceremony opens the fields its arbiter was asked about, byte for byte, and reads under the record of former keepers');
+
+$ncStore = new SqliteAdapter('sqlite::memory:');
+$ncDg    = new SelfDataGuard($ncStore, random_bytes(32), pepper: benchPepper(), forms: \Pierroons\SelfDataGuard\Vault\PepperForms::LayeredOnly, throttle: new \Pierroons\SelfDataGuard\Throttle\NoThrottle());
+benchAdminRecorded($ncStore, $admin['publicKey']);
+$ncDg->setEscrowFields($ncDg->register('nc-holder', 'nc-password-00001'), $admin['publicKey'], ['contact' => 'the field asked', 'Contact' => 'A FIELD NOT ASKED']);
+try {
+    $read = benchCeremony(new EscrowFieldsNoCaseStorage($ncStore))->readEscrow(
+        'nc-holder', 'NC-1', $admin['sealedSecret'], 'admin passphrase for the facade bench', $admin['publicKey'], ['contact']
+    );
+    $read === ['contact' => 'the field asked']
+        ? ok('under a storage that matches names without case, the ceremony gives the field asked, and only it')
+        : ko('the ceremony gave a field its arbiter was not asked about', json_encode(array_keys($read)));
+} catch (Throwable $e) {
+    ko('the read under a storage that matches names without case failed', get_class($e) . ': ' . $e->getMessage());
+}
+
+$rgStore  = new SqliteAdapter('sqlite::memory:');
+benchAdminRecorded($rgStore, $admin['publicKey']);
+$rgKeeper = new BenchKeeper(delay: 0);
+$rgDg     = new SelfDataGuard($rgStore, random_bytes(32), keeper: $rgKeeper, pepper: benchPepper(), forms: \Pierroons\SelfDataGuard\Vault\PepperForms::LayeredOnly, throttle: new \Pierroons\SelfDataGuard\Throttle\NoThrottle());
+$rgDg->setEscrowFields($rgDg->register('rg-holder', 'rg-password-00001'), $admin['publicKey'], ['contact' => 'rg contact']);
+$rgStore->claimSetting(SelfDataGuard::SETTING_FORMER_KEEPERS, 'not a list');
+try {
+    benchCeremony($rgStore, keeper: $rgKeeper)->readEscrow(
+        'rg-holder', 'RG-1', $admin['sealedSecret'], 'admin passphrase for the facade bench', $admin['publicKey'], ['contact']
+    );
+    ko('the ceremony read under a record of former keepers rewritten, which closes every view and objection');
+} catch (\Pierroons\SelfDataGuard\Escrow\EscrowKeeperException $e) {
+    $e->reason === 'keeper-mismatch'
+        ? ok('a record of former keepers that does not read: the ceremony, given none, reads nothing either (keeper-mismatch)')
+        : ko('the ceremony refused under the record rewritten, for another reason', $e->reason);
+} catch (Throwable $e) {
+    ko('the ceremony under the record rewritten failed otherwise', get_class($e) . ': ' . $e->getMessage());
+}
+
+section('A change of the administrator key: a deposit in flight is refused, and the pass reports what it leaves');
+
+$k2       = SelfDataGuard::generateAdminRecoveryKey('second admin passphrase for the facade bench');
+$hkInner  = new SqliteAdapter('sqlite::memory:');
+benchAdminRecorded($hkInner, $admin['publicKey']);
+$hkStore  = new EscrowWriteHookStorage($hkInner);
+$hkDg     = new SelfDataGuard($hkStore, random_bytes(32), pepper: benchPepper(), forms: \Pierroons\SelfDataGuard\Vault\PepperForms::LayeredOnly, throttle: new \Pierroons\SelfDataGuard\Throttle\NoThrottle());
+$dora     = $hkDg->register('dora', 'dora-password-0001');
+$hkDg->setEscrowFields($dora, $admin['publicKey'], ['contact' => 'dora contact']);
+$hkReport = null;
+$hkStore->beforeRotation = static function () use ($hkInner, $admin, $k2, &$hkReport): void {
+    SelfDataGuard::changeEscrowAdmin($hkInner, $admin['publicKey'], $k2['sealedSecret'], 'second admin passphrase for the facade bench', $k2['publicKey']);
+    $hkReport = benchCeremony($hkInner)->resealToAdmin(['dora'], $admin['sealedSecret'], 'admin passphrase for the facade bench', $admin['publicKey'], $k2['publicKey']);
+};
+$hkThrown = null;
+try {
+    $hkDg->setEscrowFields($dora, $admin['publicKey'], ['indice' => 'a deposit begun under the old key']);
+} catch (Throwable $e) {
+    $hkThrown = $e;
+}
+$hkThrown instanceof \Pierroons\SelfDataGuard\Escrow\EscrowAdminException && $hkThrown->reason === 'admin-mismatch'
+    && $hkInner->loadEscrow('dora')->adminKey === \Pierroons\SelfDataGuard\Escrow\AdminKey::fingerprint($k2['publicKey'])
+    ? ok('a deposit begun under the old key, the key changed and re-sealed meanwhile: refused (admin-mismatch), the escrow stays under the new key')
+    : ko('a deposit in flight sealed the escrow back to the old key', ($hkThrown === null ? 'no exception' : get_class($hkThrown)) . ' — label ' . $hkInner->loadEscrow('dora')->adminKey);
+$k3 = SelfDataGuard::generateAdminRecoveryKey('third admin passphrase for the facade bench');
+$oldRow = $hkInner->loadEscrow('dora');
+SelfDataGuard::changeEscrowAdmin($hkInner, $k2['publicKey'], $k3['sealedSecret'], 'third admin passphrase for the facade bench', $k3['publicKey']);
+$hkStore->afterReplace = static function () use ($hkInner, $hkDg, $oldRow): void {
+    $now = $hkInner->loadEscrow('dora');
+    $hkInner->replaceEscrow($hkDg->generationOf('dora'), new \Pierroons\SelfDataGuard\Escrow\EscrowRecord(
+        $oldRow->userId, $oldRow->wrapUser, $oldRow->wrapAdmin, $oldRow->createdAt, $oldRow->updatedAt, $now->revision, $oldRow->adminKey
+    ));
+};
+$hkPass = benchCeremony($hkStore)->resealToAdmin(['dora'], $k2['sealedSecret'], 'second admin passphrase for the facade bench', $k2['publicKey'], $k3['publicKey']);
+($hkPass['dora']['left']['live'] ?? null) === 'old-key' && $hkPass['dora']['live'] === false
+    ? ok('a write under the old key landing after the re-seal: the pass reads the label again and names it old-key')
+    : ko('the pass reported nothing left while the escrow is under the old key again', json_encode($hkPass));
+
 section('No secret rides a closure into a trace — at the doors, and in the ceremony');
 
 /**

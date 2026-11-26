@@ -171,7 +171,7 @@ final class AuditLog
         [$lines, $cutOff] = $this->readRaw($this->path);
         $current = $this->scan($lines) + ['file' => $this->path];
         if ($current['broken']) {
-            throw new RuntimeException(sprintf(
+            throw new AuditLogBrokenException(sprintf(
                 'Audit log %s is broken mid-chain at entry %d: nothing is appended over it — it is an incident to examine',
                 $this->path,
                 $current['brokenAt']
@@ -777,7 +777,7 @@ final class AuditLog
         return $this->readLocked(function (): array {
             $walk = $this->segments(null);
             if ($walk['reason'] === 'chain' || $walk['reason'] === 'segment-mismatch') {
-                throw new RuntimeException(sprintf(
+                throw new AuditLogBrokenException(sprintf(
                     'Audit log %s is broken mid-chain at entry %d: its entries cannot be listed as the chain',
                     $this->path,
                     (int) $walk['brokenAt']

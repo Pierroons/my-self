@@ -1193,3 +1193,50 @@ final class PepperCheckCutStorage extends DelegatingStorage
         return $this->inner->replaceSetting($n, $e, $v);
     }
 }
+
+/** loadEscrowFields() that matches the names it is asked under a case-insensitive collation: `contact` brings `Contact` too. */
+final class EscrowFieldsNoCaseStorage extends DelegatingStorage
+{
+    public function loadEscrowFields(string $u, array $n = []): array
+    {
+        $all = $this->inner->loadEscrowFields($u);
+        if ($n === []) {
+            return $all;
+        }
+        $asked = array_map('strtolower', $n);
+        return array_filter($all, static fn (string $name): bool => in_array(strtolower($name), $asked, true), ARRAY_FILTER_USE_KEY);
+    }
+}
+
+/**
+ * $beforeRotation run once, right before the next rotateEscrow(), and
+ * $afterReplace once, right after the next replaceEscrow(): a write that lands
+ * between another's read and its write.
+ */
+final class EscrowWriteHookStorage extends DelegatingStorage
+{
+    /** @var (callable(): void)|null */
+    public $beforeRotation = null;
+    /** @var (callable(): void)|null */
+    public $afterReplace = null;
+
+    public function rotateEscrow(VaultGeneration $g, EscrowRecord $r, array $f): void
+    {
+        if ($this->beforeRotation !== null) {
+            $hook = $this->beforeRotation;
+            $this->beforeRotation = null;
+            $hook();
+        }
+        $this->inner->rotateEscrow($g, $r, $f);
+    }
+
+    public function replaceEscrow(VaultGeneration $g, EscrowRecord $r): void
+    {
+        $this->inner->replaceEscrow($g, $r);
+        if ($this->afterReplace !== null) {
+            $hook = $this->afterReplace;
+            $this->afterReplace = null;
+            $hook();
+        }
+    }
+}
