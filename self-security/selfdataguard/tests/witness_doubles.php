@@ -244,3 +244,30 @@ function plainFileWitnessFactory(string $dir): callable
         return [$witness, plainFileForger($witness)];
     };
 }
+
+/** Takes "the highest" head by max() over its lines: strings, not numbers — "9:…" sorts above "100:…". */
+final class MaxStringWitness extends ReserveWitness
+{
+    protected function highest(): ?array
+    {
+        $signed = array_values(array_filter($this->reserve->lines(), fn (string $line): bool => $this->verified($line) !== null));
+        return $signed === [] ? null : $this->verified(max($signed));
+    }
+}
+
+/** A store that keeps its last eight lines only: a service with a retention, a bounded file. */
+final class BoundedReserve extends WitnessReserve
+{
+    /** @var list<string> */
+    private array $kept = [];
+
+    public function append(string $line): void
+    {
+        $this->kept = array_slice([...$this->kept, $line], -8);
+    }
+
+    public function lines(): array
+    {
+        return $this->kept;
+    }
+}

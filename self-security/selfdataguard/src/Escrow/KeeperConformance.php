@@ -31,7 +31,8 @@ use Throwable;
  *
  * It cannot see where the keeper's store lives. That it lives off the machine
  * that serves, append only and never restored from a backup, is the
- * deployment's to show.
+ * deployment's to show. Nor can it see a keeper that tells its case
+ * references apart from a deployment's — they all follow one pattern here.
  */
 final class KeeperConformance
 {
@@ -58,9 +59,14 @@ final class KeeperConformance
     /**
      * @param callable(int, callable(): int): EscrowKeeper $make
      * @return list<array{case: string, outcome: string, detail: string}> outcome is pass or fail
+     * @throws InvalidArgumentException when the factory does not return an EscrowKeeper
      */
     public static function run(callable $make): array
     {
+        $probe = $make(0, static fn (): int => time());
+        if (!$probe instanceof EscrowKeeper) {
+            throw new InvalidArgumentException('The factory does not return an EscrowKeeper: ' . get_debug_type($probe));
+        }
         $suite = new self($make);
         $results = [];
         foreach (self::cases() as $case => [$method, $delay]) {
@@ -112,6 +118,12 @@ final class KeeperConformance
             'consent-is-its-own-message'          => ['consentIsItsOwnMessage', 0],
             'consent-lifts-no-objection'          => ['consentLiftsNoObjection', self::DELAY],
             'case-ref-is-text'                    => ['caseRefIsText', 0],
+            'release-checks-its-case'             => ['releaseChecksItsCase', self::DELAY],
+            'new-box-after-due-waits'             => ['newBoxAfterDueWaits', self::DELAY],
+            'attested-due-is-announced'           => ['attestedDueIsAnnounced', self::DELAY],
+            'objection-holds-for-good'            => ['objectionHoldsForGood', self::DELAY],
+            'holds-fifty-cases'                   => ['holdsFiftyCases', self::DELAY],
+            'consent-is-for-its-case'             => ['consentIsForItsCase', self::DELAY],
         ];
     }
 
@@ -539,6 +551,82 @@ final class KeeperConformance
         $this->expectRefused(
             fn () => $this->keeper->release($box['escrowId'], $box['outer'], 'K-both', ++$this->seq, 'h'),
             'the release of a read objected to, once consented to'
+        );
+    }
+
+    private function releaseChecksItsCase(): void
+    {
+        $box = $this->box();
+        $due = $this->announce($box, 'K-case-announced');
+        $this->now = $due;
+        $this->expectRefused(
+            fn () => $this->keeper->release($box['escrowId'], $box['outer'], 'K-case-never', ++$this->seq, 'h'),
+            'the release under a case never announced, of a box due under another case'
+        );
+    }
+
+    private function newBoxAfterDueWaits(): void
+    {
+        $box = $this->box();
+        $due = $this->announce($box, 'K-after-due');
+        $this->now = $due + 10;
+        $this->keeper->release($box['escrowId'], $box['outer'], 'K-after-due', ++$this->seq, 'h');
+        $after  = $this->box($box);
+        $second = $this->announce($after, 'K-after-due');
+        $this->assert(
+            $second >= $this->now + self::DELAY,
+            "a box deposited after the case fell due took its time ({$due} → {$second}): read at once, with no delay of its own"
+        );
+    }
+
+    private function attestedDueIsAnnounced(): void
+    {
+        $box = $this->box();
+        $due = $this->announce($box, 'K-due-attested');
+        $seen = $this->pendingOf($box['escrowId'], 'K-due-attested')['due'] ?? null;
+        $this->assert($seen === $due, "the attestation gives the read due at {$seen}, and announce() said {$due}: the holder would wait for a later day");
+    }
+
+    private function objectionHoldsForGood(): void
+    {
+        $box = $this->box();
+        $due = $this->announce($box, 'K-for-good');
+        $this->keeper->object($box['escrowId'], 'K-for-good', $this->objection($box, 'K-for-good'));
+        for ($round = 1; $round <= 3; $round++) {
+            $this->now = $due + EscrowKeeper::LAPSE + 31 * 86400;
+            $due = $this->announce($box, 'K-for-good');
+            $this->now = $due;
+            $this->expectRefused(
+                fn () => $this->keeper->release($box['escrowId'], $box['outer'], 'K-for-good', ++$this->seq, 'h'),
+                "the release of a read objected to, announced again {$round} time(s) more than thirty days later"
+            );
+        }
+        $this->assert(($this->pendingOf($box['escrowId'], 'K-for-good')['objected'] ?? false) === true, 'the attestation no longer shows the objection');
+    }
+
+    private function holdsFiftyCases(): void
+    {
+        $box = $this->box();
+        $due = $this->announce($box, 'K-kept-0');
+        $this->keeper->object($box['escrowId'], 'K-kept-0', $this->objection($box, 'K-kept-0'));
+        for ($i = 1; $i <= 50; $i++) {
+            $this->announce($this->box(), "K-kept-{$i}");
+        }
+        $this->now = $due;
+        $this->expectRefused(
+            fn () => $this->keeper->release($box['escrowId'], $box['outer'], 'K-kept-0', ++$this->seq, 'h'),
+            'the release of a read objected to, once the keeper took fifty other cases'
+        );
+    }
+
+    private function consentIsForItsCase(): void
+    {
+        $box = $this->box();
+        $this->keeper->consent($box['escrowId'], 'K-agreed', $this->consentOf($box, 'K-agreed'));
+        $this->announce($box, 'K-not-agreed');
+        $this->assert(
+            $this->consented($box['escrowId'], 'K-agreed') && !$this->consented($box['escrowId'], 'K-not-agreed'),
+            'the attestation shows a consent to a case the holder did not consent to'
         );
     }
 

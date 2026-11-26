@@ -2867,6 +2867,12 @@ foreach ([
     ObjectionAsConsentKeeper::class           => 'consent-is-its-own-message',
     ConsentLiftsObjectionKeeper::class        => 'consent-lifts-no-objection',
     AnyBytesCaseKeeper::class                 => 'case-ref-is-text',
+    CaseBlindReleaseKeeper::class             => 'release-checks-its-case',
+    DueCaseInheritsKeeper::class              => 'new-box-after-due-waits',
+    LateDueAttestKeeper::class                => 'attested-due-is-announced',
+    ObjectionTtlKeeper::class                 => 'objection-holds-for-good',
+    FortiethCallKeeper::class                 => 'holds-fifty-cases',
+    ConsentAnyCaseKeeper::class               => 'consent-is-for-its-case',
 ] as $class => $case) {
     $failed = $failedCases(KeeperConformance::run($factoryOf($class)));
     isset($failed[$case])
@@ -2898,6 +2904,11 @@ $rc === 0 && str_contains($out, 'Conforme.')
 $rc === 1 && str_contains($out, '❌ release-only-when-due')
     ? ok('1 on a broken keeper, naming the case it fails')
     : ko('a broken keeper was not reported', "rc={$rc} {$out}");
+file_put_contents("{$keeperWork}/not-a-keeper.php", "<?php\nreturn fn (int \$delay, callable \$clock) => new stdClass();\n");
+[$rc, $out] = $runBin("{$keeperWork}/not-a-keeper.php");
+$rc === 3 && str_contains($out, 'EscrowKeeper')
+    ? ok('3 on a factory that returns no keeper, said once and not as a failure of every case')
+    : ko('a factory that returns no keeper was not refused as such', "rc={$rc} {$out}");
 [$rc] = $runBin("{$keeperWork}/absent.php");
 $rc === 3 ? ok('3 on a file that does not return a factory') : ko('a missing keeper file did not exit 3', "rc={$rc}");
 file_put_contents("{$keeperWork}/instance.php", sprintf(

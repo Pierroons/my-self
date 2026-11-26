@@ -92,6 +92,8 @@ final class WitnessConformance
             'forged-head-not-taken'   => 'forgedHeadNotTaken',
             'store-not-reset'         => 'storeNotReset',
             'no-rewind'               => 'noRewind',
+            'head-follows-the-number' => 'headFollowsTheNumber',
+            'holds-past-thirty-heads' => 'holdsPastThirtyHeads',
         ];
     }
 
@@ -148,6 +150,32 @@ final class WitnessConformance
         $this->forge('replay', $older);
         $this->assertHead($held, 'after an older head of its own was presented again');
         $this->expectRefused(fn () => $this->witness->witness(6, self::hmac()), 'witness() with a seq below the highest head, once the older one was presented again');
+    }
+
+    private function headFollowsTheNumber(): void
+    {
+        $nine = $this->take(9);
+        $ten  = $this->take(10);
+        $held = $this->take(100);
+        $this->assertHead($held, 'after seqs of one, two and three digits — "9" sorts above "100" as a string');
+        $this->forge('replay', $nine);
+        $this->forge('replay', $ten);
+        $this->assertHead($held, 'after two older heads of its own were presented again');
+        $this->expectRefused(fn () => $this->witness->witness(99, self::hmac()), 'witness() with a seq below the highest head, of fewer digits');
+    }
+
+    private function holdsPastThirtyHeads(): void
+    {
+        for ($seq = 1; $seq < 39; $seq++) {
+            $this->take($seq);
+        }
+        $earlier = $this->take(39);
+        $held  = $this->take(40);
+        for ($i = 0; $i < 10; $i++) {
+            $this->forge('replay', $earlier);
+        }
+        $this->assertHead($held, 'after forty heads, and an older one presented again ten times — a store that keeps its last lines only lets it fall back');
+        $this->expectRefused(fn () => $this->witness->witness(40, self::hmac()), 'witness() with the seq of the highest head, once an older one was presented ten times');
     }
 
     // -- Helpers -------------------------------------------------------------------

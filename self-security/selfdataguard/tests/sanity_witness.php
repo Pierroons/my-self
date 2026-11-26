@@ -62,8 +62,8 @@ section('The suite — the witness that keeps its duties passes, each broken one
 $results = WitnessConformance::run(reserveWitnessFactory());
 $failed = $failedCases($results);
 $cases = array_column($results, 'case');
-$failed === [] && count($cases) === 6
-    ? ok('ReserveWitness: the six cases pass')
+$failed === [] && count($cases) === 8
+    ? ok('ReserveWitness: the eight cases pass')
     : ko('the witness that keeps its duties fails the suite', json_encode($results));
 $reset = array_column($results, 'detail', 'case')['store-not-reset'] ?? '';
 str_contains($reset, 'out of the serving machine\'s reach: reset')
@@ -78,6 +78,8 @@ foreach ([
     [ThrowsOnForgeryWitness::class, WitnessReserve::class, 'forged-head-not-taken'],
     [ReserveWitness::class, ResettableReserve::class, 'store-not-reset'],
     [LastEntryWitness::class, WitnessReserve::class, 'no-rewind'],
+    [MaxStringWitness::class, WitnessReserve::class, 'head-follows-the-number'],
+    [ReserveWitness::class, BoundedReserve::class, 'holds-past-thirty-heads'],
 ] as [$class, $reserve, $case]) {
     $failed = $failedCases(WitnessConformance::run(reserveWitnessFactory($class, $reserve)));
     isset($failed[$case])

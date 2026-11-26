@@ -1247,8 +1247,8 @@ jobs:
         run: |
           declare -A total=(
             [sanity_archive]=121 [sanity_audit]=64 [sanity_ceremony]=82 [sanity_conformance]=123 [sanity_escrow]=119
-            [sanity_facade]=212 [sanity_fields]=26 [sanity_keeper]=283 [sanity_keys]=30 [sanity_migration]=46 [sanity_primitives]=56
-            [sanity_storage]=77 [sanity_vault]=64 [sanity_vecteurs]=9 [sanity_witness]=19 [sanity_pepper]=67 [sanity_upgrade]=62 [sanity_throttle]=44
+            [sanity_facade]=212 [sanity_fields]=26 [sanity_keeper]=290 [sanity_keys]=30 [sanity_migration]=46 [sanity_primitives]=56
+            [sanity_storage]=77 [sanity_vault]=64 [sanity_vecteurs]=9 [sanity_witness]=21 [sanity_pepper]=67 [sanity_upgrade]=62 [sanity_throttle]=44
           )
           rc=0
           for t in self-security/selfdataguard/tests/sanity_*.php; do
@@ -3070,6 +3070,56 @@ jobs:
             $BG '❌ a read of CMP#cmp-1 was not refused as such'
           canari $D/src/Escrow/EscrowCeremony.php "        if (str_ends_with(\$act, 'compare') && strlen(\$caseRef) > CaseRef::MAX_BYTES - self::COMPARISON_ROOM) {" "        if (false) {" \
             $BG "❌ a case too long for its comparisons' suffix went on"
+
+      # SelfDataGuard 0.10.0 : les suites de conformité du gardien et du témoin. Six cas neufs du
+      # gardien, chacun pris en défaut par un gardien fautif qui passait la suite ; une fabrique qui
+      # ne rend pas un gardien refusée une fois ; deux cas neufs du témoin, des seq qui changent de
+      # nombre de chiffres et une réserve qui doit tenir au-delà de trente têtes.
+      - name: Canaris — les suites de conformité du gardien et du témoin rougissent quand un cas neuf en sort
+        run: |
+          # @plante
+          canari() {  # canari <fichier> <avant> <après> <banc> <ligne rouge attendue>
+            F="$1"; cp "$F" /tmp/canari.intact; avant=$(md5sum "$F" | cut -d" " -f1)
+            python3 -c 'import sys; f,a,b=sys.argv[1:4]; s=open(f).read(); n=s.count(a); sys.exit("motif trouvé %d fois" % n) if n != 1 else open(f,"w").write(s.replace(a,b))' "$F" "$2" "$3" \
+              || { echo "::error::canari non planté dans $F"; exit 1; }
+            if sortie=$(php -d memory_limit=256M "$4" 2>&1); then
+              cp /tmp/canari.intact "$F"; echo "$sortie"
+              echo "::error::$4 reste VERT sans la garde"; exit 1
+            fi
+            cp /tmp/canari.intact "$F"
+            echo "$sortie" | grep -qF "$5" || { echo "$sortie"; echo "::error::rouge, mais pas sur « $5 »"; exit 1; }
+            [ "$(md5sum "$F" | cut -d" " -f1)" = "$avant" ] || { echo "::error::$F non restauré"; exit 1; }
+            echo "✓ $(basename "$4") rougit sur « $5 »"
+          }
+          D=self-security/selfdataguard
+          BG=$D/tests/sanity_keeper.php
+          BW=$D/tests/sanity_witness.php
+          canari $D/src/Escrow/KeeperConformance.php "            'release-checks-its-case'             => ['releaseChecksItsCase', self::DELAY],
+          " "" \
+            $BG 'CaseBlindReleaseKeeper passed a case it breaks'
+          canari $D/src/Escrow/KeeperConformance.php "            'new-box-after-due-waits'             => ['newBoxAfterDueWaits', self::DELAY],
+          " "" \
+            $BG 'DueCaseInheritsKeeper passed a case it breaks'
+          canari $D/src/Escrow/KeeperConformance.php "            'attested-due-is-announced'           => ['attestedDueIsAnnounced', self::DELAY],
+          " "" \
+            $BG 'LateDueAttestKeeper passed a case it breaks'
+          canari $D/src/Escrow/KeeperConformance.php "            'objection-holds-for-good'            => ['objectionHoldsForGood', self::DELAY],
+          " "" \
+            $BG 'ObjectionTtlKeeper passed a case it breaks'
+          canari $D/src/Escrow/KeeperConformance.php "            'holds-fifty-cases'                   => ['holdsFiftyCases', self::DELAY],
+          " "" \
+            $BG 'FortiethCallKeeper passed a case it breaks'
+          canari $D/src/Escrow/KeeperConformance.php "            'consent-is-for-its-case'             => ['consentIsForItsCase', self::DELAY],
+          " "" \
+            $BG 'ConsentAnyCaseKeeper passed a case it breaks'
+          canari $D/src/Escrow/KeeperConformance.php "        if (!\$probe instanceof EscrowKeeper) {" "        if (false) {" \
+            $BG '❌ a factory that returns no keeper was not refused as such'
+          canari $D/src/Escrow/WitnessConformance.php "            'head-follows-the-number' => 'headFollowsTheNumber',
+          " "" \
+            $BW 'MaxStringWitness on WitnessReserve passed a case it breaks'
+          canari $D/src/Escrow/WitnessConformance.php "            'holds-past-thirty-heads' => 'holdsPastThirtyHeads',
+          " "" \
+            $BW 'ReserveWitness on BoundedReserve passed a case it breaks'
 
       # SelfDataGuard 0.10.0 : le journal d'audit tourne quand on le lui demande. Le fichier
       # courant garde son chemin, les archives se numérotent une fois (journal.1.log), un

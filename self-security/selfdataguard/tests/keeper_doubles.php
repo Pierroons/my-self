@@ -400,3 +400,124 @@ final class UnsaidConsentKeeper extends BenchKeeper
         }
     }
 }
+
+/** Hands back a box announced under any case of its escrow, once one is due: the case is forgotten at the release. */
+final class CaseBlindReleaseKeeper extends BenchKeeper
+{
+    public function release(string $escrowId, string $outerBox, string $caseRef, int $seq, string $hmac): string
+    {
+        $print = KeeperSeal::boxPrint($outerBox);
+        foreach ($this->pending as $key => $held) {
+            if (str_starts_with((string) $key, bin2hex($escrowId) . '|') && $held['box'] === $print && !$this->lapsed($held)
+                && $this->time() >= $held['due']) {
+                $this->pending[$this->keyOf($escrowId, $caseRef, $outerBox)] = ['case' => $caseRef] + $held;
+                break;
+            }
+        }
+        return parent::release($escrowId, $outerBox, $caseRef, $seq, $hmac);
+    }
+}
+
+/** A new box of a case already due takes its due date: the semantics of 0.9.x, past the due date only. */
+final class DueCaseInheritsKeeper extends BenchKeeper
+{
+    public function announce(string $escrowId, string $outerBox, string $userId, string $caseRef, int $seq, string $hmac): int
+    {
+        $key = $this->keyOf($escrowId, $caseRef, $outerBox);
+        if (!isset($this->pending[$key])) {
+            foreach ($this->keysOfCase(bin2hex($escrowId), $caseRef) as $other) {
+                $held = $this->pending[$other];
+                if ($this->time() >= $held['due'] && !$this->lapsed($held)) {
+                    $this->boxOf($escrowId, $outerBox);
+                    $this->pending[$key] = ['case' => $caseRef, 'due' => $held['due'], 'box' => KeeperSeal::boxPrint($outerBox)];
+                    return $held['due'];
+                }
+            }
+        }
+        return parent::announce($escrowId, $outerBox, $userId, $caseRef, $seq, $hmac);
+    }
+}
+
+/** Attests the lapse (due + LAPSE) in place of the due date: the holder thinks there is a week more. */
+final class LateDueAttestKeeper extends BenchKeeper
+{
+    public function attest(string $escrowId, string $nonce): string
+    {
+        $saved = $this->pending;
+        foreach ($this->pending as $key => $held) {
+            $this->pending[$key]['due'] = $held['due'] + self::LAPSE;
+        }
+        try {
+            return parent::attest($escrowId, $nonce);
+        } finally {
+            $this->pending = $saved;
+        }
+    }
+}
+
+/** An objection that expires after thirty days, as a cache with a lifetime would: the contract says for good. */
+final class ObjectionTtlKeeper extends BenchKeeper
+{
+    /** @var array<string, int> */
+    private array $objectedAt = [];
+
+    public function object(string $escrowId, string $caseRef, string $token): void
+    {
+        parent::object($escrowId, $caseRef, $token);
+        $this->objectedAt[bin2hex($escrowId) . '|' . $caseRef] = $this->time();
+    }
+
+    protected function objected(string $escrowId, string $caseRef): bool
+    {
+        $key = bin2hex($escrowId) . '|' . $caseRef;
+        if (isset($this->objectedAt[$key]) && $this->time() > $this->objectedAt[$key] + 30 * 86400) {
+            unset($this->objections[$key], $this->objectedAt[$key]);
+        }
+        return parent::objected($escrowId, $caseRef);
+    }
+}
+
+/** Loses its objections at its fortieth call: a bounded store, or a restart. */
+final class FortiethCallKeeper extends BenchKeeper
+{
+    private int $calls = 0;
+
+    protected function answer(): void
+    {
+        if (++$this->calls === 40) {
+            $this->objections = [];
+        }
+        parent::answer();
+    }
+}
+
+/** Checks a consent for its case, then records it for the escrow: the attestation spreads it to every case announced. */
+final class ConsentAnyCaseKeeper extends BenchKeeper
+{
+    /** @var array<string, int> */
+    private array $agreed = [];
+
+    public function consent(string $escrowId, string $caseRef, string $token): void
+    {
+        parent::consent($escrowId, $caseRef, $token);
+        $this->agreed[bin2hex($escrowId)] ??= $this->time();
+    }
+
+    public function attest(string $escrowId, string $nonce): string
+    {
+        $hex   = bin2hex($escrowId);
+        $saved = $this->consents;
+        if (isset($this->agreed[$hex])) {
+            foreach ($this->pending as $key => $held) {
+                if (str_starts_with((string) $key, $hex . '|') && !in_array($held['case'], array_column($this->consents[$hex] ?? [], 'case'), true)) {
+                    $this->consents[$hex][] = ['case' => $held['case'], 'at' => $this->agreed[$hex]];
+                }
+            }
+        }
+        try {
+            return parent::attest($escrowId, $nonce);
+        } finally {
+            $this->consents = $saved;
+        }
+    }
+}

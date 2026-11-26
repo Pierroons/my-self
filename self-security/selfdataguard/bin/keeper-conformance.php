@@ -16,7 +16,7 @@ declare(strict_types=1);
  * joue le délai et l'expiration d'une annonce sans les attendre. À lancer avant que le
  * gardien serve, jamais sur sa réserve de service.
  *
- * Sorties : 0 conforme · 1 au moins un cas en échec · 3 fichier qui ne rend pas une fabrique.
+ * Sorties : 0 conforme · 1 au moins un cas en échec · 3 fichier qui ne rend pas une fabrique, ou fabrique qui ne rend pas un EscrowKeeper.
  */
 
 require __DIR__ . '/../src/autoload.php';
@@ -36,8 +36,14 @@ if (!is_callable($make)) {
     fwrite(STDERR, "Usage : php bin/keeper-conformance.php <gardien.php> — le fichier doit renvoyer une fabrique fn (int \$delay, callable \$clock): EscrowKeeper\n");
     exit(3);
 }
+try {
+    $results = KeeperConformance::run($make);
+} catch (InvalidArgumentException $e) {
+    fwrite(STDERR, "La fabrique ne rend pas un gardien : {$e->getMessage()}\n");
+    exit(3);
+}
 $failed = 0;
-foreach (KeeperConformance::run($make) as $result) {
+foreach ($results as $result) {
     echo $result['outcome'] === 'pass' ? '✅' : '❌', " {$result['case']}", $result['detail'] === '' ? '' : " — {$result['detail']}", "\n";
     $failed += $result['outcome'] === 'pass' ? 0 : 1;
 }
