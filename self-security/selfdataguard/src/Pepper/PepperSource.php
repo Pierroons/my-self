@@ -17,6 +17,8 @@ interface PepperSource
      * $data). A source on another machine is sent $usage and $data — a
      * pre-image of 32 bytes, never a secret of the user — and returns the
      * computation; it never falls back on anything when it cannot answer.
+     * `bin/pepper-conformance.php` plays an implementation, usage by usage,
+     * before it serves.
      *
      * @throws PepperUnavailableException when the source cannot answer now
      */

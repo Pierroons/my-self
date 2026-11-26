@@ -53,8 +53,10 @@ Untrusted input enters at nine places:
    escrowId and its own fingerprint.
 9. **The pepper** — the file `LocalPepperFile` reads, refused when it is missing, unreadable, not a regular file, under
    the web server's document root, readable by others or writable by its group, malformed, or holding fewer than 16
-   distinct bytes; or what a remote `PepperSource` returns, with no fallback when it does not answer. The database
-   records a check of the pepper, and a façade given another is refused.
+   distinct bytes; or what a remote `PepperSource` returns, with no fallback when it does not answer; such a source
+   is played before it serves by `bin/pepper-conformance.php`. The database records a check of the pepper over every usage it serves, and
+   a façade given another is refused; a remote source is asked the same computations at every door, for every
+   account and every lock.
 
 ## Components that matter most, and least
 
@@ -155,7 +157,7 @@ promise instead.
 - **The passphrase lock is not under the pepper.** Drawn by SelfRecover, a passphrase holds about 77.5
   bits; chosen by its holder, what a password holds.
 - **The pepper is a single point of loss for every vault without a passphrase lock**: lost, they close
-  for good. Keep a copy off the server, and out of the database's backups. A pepper file written by
+  for good, and every other vault reopens by its passphrase once `bin/pepper.php replace` records a new pepper; the tool rewrites no row. Keep a copy off the server, and out of the database's backups. A pepper file written by
   hand rather than drawn by `bin/pepper.php new` is forced from the database alone, at one HMAC per
   candidate, against the database's check and against each layer.
 - **A copy of the database and a secret its holder has replaced since open the vault as the copy holds
@@ -169,6 +171,11 @@ promise instead.
 - **The throttle, the objection door and the check of a consent run on the server.** They hold against
   whoever writes the database, not against whoever changes the code it serves; under a keeper, a read
   still waits the keeper's delay, announced to the holder.
+- **A retention that removes the archive of the witness's last head closes every ceremony.** `verify-log` names
+  that archive, and the guard against a witness that lost its
+  store outlives the archives a retention removes.
+- **A comparison is an oracle**: a series of them guesses a short value. Under a keeper, each one waits a delay of
+  its own and is announced to the holder, who can object; without a keeper, only the arbiter holds them.
 - **The blind-index key is a single point of loss.** Lose it and nothing opens until it is back; keep
   it with the database's backups, and know that a backup holding both makes enumerable indexed values
   findable by dictionary across every account.

@@ -1225,8 +1225,13 @@ Version mineure : le constructeur de la façade et le contrat de stockage change
 - **La cérémonie nomme les champs qu'elle lit**, et compare une valeur sans la rendre. **La clé d'administration
   s'inscrit par l'exploitant**, s'étiquette sur chaque séquestre et se change par une passe.
 - **L'annonce du gardien tient sa boîte**, et **le journal d'audit tourne** sans perdre sa chaîne.
+- **Une relecture de sécurité, avant la publication.** Le dossier d'une lecture est du
+  texte à chaque porte : un dossier illisible retirait au titulaire, pour de bon, sa vue et son objection. Un poivre
+  perdu se remplace (`bin/pepper.php replace`), et la passphrase rouvre ce qu'il couvrait. Le témoin du poivre couvre
+  chaque usage, une source distante s'éprouve par `bin/pepper-conformance.php`, et le nombre de calculs qu'on lui demande ne dit plus si un compte existe ni quelles serrures il porte. Chaque comparaison s'annonce sous son propre dossier, avec son délai. Les traces d'exception taisent
+  les fermetures qui portent un secret. L'exploitant garde chaque archive du journal depuis celle qui porte la dernière tête du témoin, et `verify-log` nomme cette archive. La démo dit ce qu'elle chiffre, et n'exécute que ses routes.
 
-1 401 contrôles sur 18 suites. Le détail, la montée, les intégrateurs à suivre et les limites déclarées :
+1 524 contrôles sur 18 suites. Le détail, la montée, les intégrateurs à suivre et les limites déclarées :
 [`self-security/selfdataguard/CHANGELOG.md`](./self-security/selfdataguard/CHANGELOG.md).
 
 ---

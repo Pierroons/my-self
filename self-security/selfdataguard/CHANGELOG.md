@@ -39,6 +39,21 @@ and `Verdict` change: an integration upgrades as *Upgrading from 0.9.x* says.
   instance's key, never reset its store, and show a head that goes back.
 - **`AuditLog` reports** give `total`, and `brokenAt` is a `seq` of the whole log.
 - `UnlockedArchive`'s constructor is closed: only the façade builds one.
+- **A case reference is text** (`CaseRef`): 1 to 128 bytes of UTF-8, no control character, at every door that takes
+  one — the façade, the ceremony, the signed messages, `bin/escrow-ceremony.php` (exit 3). `EscrowKeeper` requires
+  it at each method that takes a case: a keeper of your own refuses the rest, and the conformance plays it
+  (`case-ref-is-text`).
+- **Each comparison is announced on its own** under a keeper: case `X` as `X#cmp-n`, `n` one more than the highest
+  comparison of `X` the keeper attests it handed back. The holder sees and objects to each; the arbiter, the log and
+  a consent name `X`. `#cmp-` is reserved: no case given to the ceremony carries it, and a case compared keeps sixteen
+  bytes for its suffix.
+- **The check of the pepper covers every usage it serves**, on the same bytes (`Pepper::USAGES`): a source right under
+  one usage and wrong under another is refused at its first use. A remote source pays five computations once per
+  façade for it, then the same two at every door, for every account and every lock.
+- `consentToEscrowRead()` refuses, under the reason the view gives the row (`absent`, `unreadable`,
+  `not-keeper-sealed`, `not-pinned`, `escrow-replaced`), a consent that would serve no read.
+- `bin/escrow-ceremony.php` requires `DATAGUARD_DB` to name a file that exists, and exits 1 on a broken log; every
+  tool of `bin/` exits 3, with its message, on what nothing else catches.
 
 ### Added
 
@@ -64,6 +79,19 @@ and `Verdict` change: an integration upgrades as *Upgrading from 0.9.x* says.
 - The rotation of `AuditLog` (`rotateAfter`, `mode`; `DATAGUARD_AUDIT_ROTATE_AFTER`, `DATAGUARD_AUDIT_MODE`) and
   `verifyAll()`.
 - `WitnessConformance` and `bin/witness-conformance.php`.
+- **A pepper lost is replaced**: `SelfDataGuard::replaceLostPepper()`, `bin/pepper.php replace <file> --perdu <check>`.
+  The database records the new pepper and keeps, dated, the check of the lost one (`lostPeppers()`); no row is
+  rewritten. A layer of a pepper lost is told apart from a bare envelope by its length, without that pepper:
+  `lockState()` and the passes name it `lost`. The passphrase opens, and `recover()` seals the password again under
+  the new pepper.
+- The end of the upgrade is recorded by the first façade under `LayeredOnly` (`SETTING_LAYERED_ONLY`): the pass names
+  a bare lock after it, a row put back from a copy, and lays nothing over it; `status` says so.
+- `PepperConformance` and `bin/pepper-conformance.php`: the host's source, built on a vector's pepper, played usage by
+  usage, and a source that cannot answer, which must throw.
+- `KeeperConformance` gains six cases (a release checks its case, a box deposited after the due date waits its own
+  delay, the due date attested is the announced one, an objection holds for good, a keeper holds fifty cases, a
+  consent is for its case); `WitnessConformance` two (seqs of more digits, a store that holds past forty heads and ten replays).
+- `AuditLogBrokenException`; `AuditLog::witnessedIn()` and `fileHolding()`; `EscrowSnapshot::only()`.
 
 ### Fixed
 
@@ -73,6 +101,27 @@ and `Verdict` change: an integration upgrades as *Upgrading from 0.9.x* says.
   record of forgotten keepers.
 - The demo sent the memorized word as typed; it sends the digest SelfRecover's `sr-derive.js` computes, and an
   instance that names its database must name its blind-index key and its pepper.
+- A case reference that is not UTF-8 made every attestation of the escrow fail, for good: the holder lost the view
+  and the objection, and the next read went through once due.
+- The operator's pass left an archive from before 0.7.0 bare, stopped on a row it could not read (exit 255), counted layers as bare when run under another pepper than the one a pass cut short had used, and laid a row put back from a copy after the
+  end of the upgrade; the diagnosis of a vault from before 0.3.0 now looks under the layer.
+- Under a remote pepper source, the number of computations told whether an account existed and which locks it held.
+- A secret captured by a closure rode the stack trace: the callables of `throttled()` and of the ceremony are
+  `#[\SensitiveParameter]`, and a rule of structure requires it.
+- The ceremony opened a field its arbiter was not asked about under a storage that matches names without case, and
+  read under a record of former keepers the façade no longer reads. A deposit begun under an admin key changed
+  meanwhile sealed the escrow back to the old key, and `reseal-admin` said it left nothing.
+- `bin/escrow-ceremony.php` created a missing database and exited 0, stopped at 255 on an unreadable archive, wrote
+  the admin key before the log, and exited 2 on a broken log.
+- The audit log gave again the number of an archive a retention took, created its lock without its mode, and lost
+  with a retention the trace that a witness took a head; `verifyAll()` stopped looking for an archive outside the
+  chain once an older one was missing; `seedWitness()` logged nothing when the witness did not answer.
+- `openArchive()` of an archive that does not exist cost no derivation.
+- The demo promised a private zone encrypted end to end, which Lite mode decrypts on the server during the session;
+  its vhost ran any `.php` under its root, tests included; a request without the cookie received one; two
+  registrations at once went past the per-address quota, and a refused one used it up.
+- `keeper-conformance.php` called six faulty keepers conformant, and `witness-conformance.php` two witnesses whose
+  head goes back.
 
 ### Upgrading from 0.9.x
 
@@ -81,16 +130,21 @@ façade of 0.10.0 serves the database, serve under `AcceptBare`, read `status` u
 `LayeredOnly`; `unlayer` takes the database back to 0.9.x before that last step, and 0.9.x opens no lock under the
 pepper until it has run. Then record the admin key (`adopt-admin`) before the first deposit; give every façade a
 `Throttle`; pass a field list to the ceremony and to your arbiter; implement `consent()` in a keeper of your own and the
-three new methods in a storage of your own; play your head witness through `bin/witness-conformance.php`.
+three new methods in a storage of your own, and refuse in it a case reference that is not text; play your head
+witness through `bin/witness-conformance.php`, and a pepper source of your own through `bin/pepper-conformance.php`.
+Keep every archive of the audit log from the one that holds the witness's last head: `verify-log` names that archive.
 
 ### Limits, declared
 
-- A lost pepper closes every vault without a passphrase lock. The passphrase lock is not under the pepper: drawn by
-  SelfRecover, it holds about 77.5 bits. A pepper written by hand is forced from the database alone, at one HMAC per
-  candidate.
+- A lost pepper closes every lock it covered: its holder opens by the passphrase, and a vault without one stays
+  closed. `bin/pepper.php replace` records a new pepper and rewrites no row; after a loss, the pass names a layer of the lost
+  pepper — told from a bare envelope by its length — and lays nothing over it. The passphrase lock is not under the pepper: drawn
+  by SelfRecover, it holds about 77.5 bits. A pepper written by hand is forced from the database alone, at one HMAC
+  per candidate.
 - In remote mode, the pepper's machine receives at each opening a 32-byte SHA-256 of the account's salt and the
   secret, never the secret: whoever holds that machine while a holder opens, with the database, tries candidates at
-  the cost of a SHA-256. The library ships no remote source.
+  the cost of a SHA-256. The library ships no remote source; `bin/pepper-conformance.php` plays one against the
+  vectors.
 - A copy of the database and a secret replaced since open the vault as the copy holds it: no write is needed.
 - The throttle, the objection door and the check of a consent run on the server: they hold against whoever writes the
   database, not against whoever changes the code it serves. `UserVault::unlock()`, public and stateless, goes around
@@ -105,20 +159,26 @@ three new methods in a storage of your own; play your head witness through `bin/
   nothing. A copy of the database taken before an archive's escrow is pinned keeps the box of the operator's pass, and
   a read announced on it is neither shown nor opposable. A holder who has nothing left pins nothing: the read of the
   archive's escrow is then held by the delay and the arbiter only.
-- A comparison narrows what an honest operator sees; it does not stop whoever holds the admin key. A short value can be
-  guessed by successive comparisons, each a read. `case-and-spaces` does not fold accents.
+- A comparison narrows what an honest operator sees; it does not stop whoever holds the admin key. A short finding can be guessed by a series of
+  comparisons: under a keeper, each one waits a delay of its own and is announced to the holder, who can object; with
+  no keeper, only the arbiter bounds them. `case-and-spaces` does not fold accents.
 - A change of admin key serves a change of its holder, and repairs no leak; an escrow from before 0.10.0 carries no
   label, and the ceremony cannot check it before the keeper.
-- Every writer of a rotating log takes the same `rotateAfter`; the directory is not synced after a rename; keep at
-  least the last archive; `chattr +a` stops the rotation, and so the writes.
+- Every writer of a rotating log takes the same `rotateAfter`; the directory is not synced after a rename; keep every
+  archive from the one that holds the witness's last head — a ceremony walks back to it —; `chattr +a` stops the
+  rotation, and so the writes. A break in an archive is found by `verify-log`; an append reads
+  the current file only.
+- The conformance suites play one caller at a time, and their case references follow one pattern: a keeper or a source that tells the
+  suite apart from a real deployment passes it, and proves nothing.
 - Under `OpenWithConsent`, code changed on the machine that serves skips the check of the consent.
 
 ### Tests
 
-1 401 checks across 18 suites (1 067 across 14 in 0.9.1), counted on PHP 8.4 on 24 November 2026: `sanity_pepper`,
+1 524 checks across 18 suites (1 067 across 14 in 0.9.1), counted on PHP 8.4 on 26 November 2026; 1 512 under PHP
+8.1, where `#[\SensitiveParameter]` does nothing and twelve trace checks become declared limits. `sanity_pepper`,
 `sanity_upgrade`, `sanity_throttle` and `sanity_witness` are new, and `tests/vecteurs_poivre.py` recomputes the
-pepper's vectors. The demo gains `demo/selfdataguard/tests/sanity_mot.js`. Each new guard is seen red on its own line
-in CI.
+pepper's vectors. The demo gains `demo/selfdataguard/tests/sanity_mot.js`, and `sanity_sessions.php` grows to 47
+cases. Each new guard is seen red on its own line in CI.
 
 ## [v0.9.1] — 2026-11-20
 
