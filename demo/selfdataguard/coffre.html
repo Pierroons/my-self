@@ -43,8 +43,9 @@
 <section id="explainer">
   <h2>Ton coffre a deux zones</h2>
   <p>
-    La <strong>zone privée</strong> est chiffrée de bout en bout : toi seul la lis, avec ton mot de passe
-    ou ton mot de secours. <em>Personne d'autre, pas même un administrateur.</em>
+    La <strong>zone privée</strong> est chiffrée au repos, sous ton mot de passe ou ton mot de secours :
+    une base volée n'en livre rien. <em>Le serveur la déchiffre le temps de ta session</em> — il ne garde
+    pas la clé, mais un serveur modifié pourrait la lire à ce moment-là.
     La <strong>zone de récupération assistée</strong> (facultative) contient ce que tu acceptes qu'un admin
     puisse consulter <em>si tu perds tes accès</em> — pour t'aider à récupérer ton compte.
   </p>
@@ -82,8 +83,8 @@
 
   <!-- Zone privée -->
   <div class="zone zone-private">
-    <h3>🔐 Zone privée <span class="muted">(chiffrée de bout en bout)</span></h3>
-    <p class="zone-note">Lisible uniquement par toi. Un admin, un serveur saisi, une base exfiltrée : rien à en tirer.</p>
+    <h3>🔐 Zone privée <span class="muted">(chiffrée au repos)</span></h3>
+    <p class="zone-note">Une base exfiltrée n'en livre rien, sans ton secret ni le poivre du serveur. Le serveur la déchiffre pour te l'afficher : c'est le mode Lite, décrit dans le README de la démo.</p>
     <dl class="kv" id="private-kv"></dl>
   </div>
 

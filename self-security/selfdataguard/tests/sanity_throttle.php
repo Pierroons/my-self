@@ -314,6 +314,26 @@ $settles('openArchive by a wrong old password', fn () => $dg->openArchive($curre
     WrongSecretException::class, 'admit open-archive alice | settle open-archive alice Refused');
 $settles('openArchive of an archive that does not exist', fn () => $dg->openArchive($current, 'no-such-archive', Lock::Password, PWD),
     VaultNotFoundException::class, 'admit open-archive alice | settle open-archive alice Refused');
+$median = static function (callable $f): float {
+    $times = [];
+    for ($i = 0; $i < 3; $i++) {
+        $start = hrtime(true);
+        try {
+            $f();
+        } catch (Throwable) {
+        }
+        $times[] = (hrtime(true) - $start) / 1e6;
+    }
+    sort($times);
+    return $times[1];
+};
+$unknownArchive = $median(fn () => $dg->openArchive($current, 'no-such-archive', Lock::Password, PWD));
+$wrongOld       = $median(fn () => $dg->openArchive($current, $archive, Lock::Password, 'wrong-password-01'));
+$throttle->take();
+$ratio = $unknownArchive / max($wrongOld, 0.001);
+$ratio > 0.67 && $ratio < 1.5
+    ? ok(sprintf('openArchive of an archive that does not exist costs the derivation of a wrong secret: %.0f ms and %.0f ms', $unknownArchive, $wrongOld))
+    : ko('the time tells an archive that does not exist from a wrong old secret', sprintf('%.0f ms against %.0f ms', $unknownArchive, $wrongOld));
 $settles('openForObjection on the live vault, by its password', fn () => $dg->openForObjection('alice', Lock::Password, 'throttle-password-03')->lock(), null,
     'admit objection alice | settle objection alice Opened');
 $settles('openForObjection on an archive, by its old password: no session asked', fn () => $dg->openForObjection('alice', Lock::Password, PWD, $archive)->lock(), null,

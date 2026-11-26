@@ -940,8 +940,9 @@ final class SelfDataGuard
     ): UnlockedArchive {
         return $this->throttled(Door::OpenArchive, $current->userId, function () use ($current, $archiveId, $lock, $oldSecret): UnlockedArchive {
             $this->currentRecord($current);
-            $archive = $this->storage->loadArchive($current->userId, $archiveId)
-                ?? throw new VaultNotFoundException("No archive '{$archiveId}' for this account");
+            // An archive that does not exist costs the derivation of a wrong secret: the time does not tell it.
+            $archive = $this->orInVain(fn (): ArchivedVault => $this->storage->loadArchive($current->userId, $archiveId)
+                ?? throw new VaultNotFoundException("No archive '{$archiveId}' for this account"), $current->userId, $lock, $oldSecret);
             $this->assertSameUser($current->userId, $archive->record->userId);
             [$opslimit, $memlimit] = [$archive->kdfOpslimit, $archive->kdfMemlimit];
             if ($archive->record->profileSeal !== null || ProfileSeal::expected($archive->record)) {

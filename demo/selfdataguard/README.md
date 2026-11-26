@@ -32,7 +32,9 @@ To use a different port: `PORT=9000 ./run.sh`.
 ### Member area — "Mon coffre" (escrow module)
 
 **<http://127.0.0.1:8081/coffre.html>** is the profile module demonstrating the
-**two-zone vault**: a private E2E zone (only the user reads it) and a consented
+**two-zone vault**: a private zone encrypted at rest under the user's secret — a
+stolen database yields nothing of it, and the server decrypts it during the session
+(Lite mode, below), so a modified server could read it then — and a consented
 **recovery-escrow** zone (an admin can recover it, but only after a litige).
 
 - Open a coffre (a user you registered on the main demo), read the private zone.
@@ -149,7 +151,7 @@ The pepper of a local run lives in the system temporary directory (`selfdataguar
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────────┐
-│  SelfDataGuard v0.6.2 — Dump my database — and you get encrypted noise       │
+│  SelfDataGuard — Dump my database — and you get encrypted noise              │
 │  GitHub · Whitepaper EN · Whitepaper FR · AGPL-3.0                           │
 ├──────────────────────────────────────────────────────────────────────────────┤
 │ How this demo works (full-width explainer)                                   │

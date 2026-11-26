@@ -1069,7 +1069,7 @@ jobs:
           canari "if (!is_file(\$pepperPath)) {
               if ((glob(\$repertoireBases . '/*.sqlite') ?: []) !== []) {" "if (!is_file(\$pepperPath)) {
               if (false) {" 'un poivre neuf a remplacé celui des coffres existants'
-          canari "        if (demo_conf(\$nom) === '') {" '        if (false) {' 'a pris le repli des essais locaux'
+          canari "\$nommes   = array_values(array_filter(\$chemins, static fn (string \$nom): bool => demo_conf(\$nom) !== ''));" '$nommes   = [];' 'a pris le repli des essais locaux'
           F=demo/selfdataguard/api/login.php
           canari '    fail_vault($e);' "    fail('Authentication failed', 401);" 'un coffre falsifié est rendu comme autre chose'
           F=demo/selfdataguard/api/register.php
@@ -1248,7 +1248,7 @@ jobs:
           declare -A total=(
             [sanity_archive]=121 [sanity_audit]=70 [sanity_ceremony]=84 [sanity_conformance]=123 [sanity_escrow]=119
             [sanity_facade]=214 [sanity_fields]=26 [sanity_keeper]=290 [sanity_keys]=30 [sanity_migration]=46 [sanity_primitives]=56
-            [sanity_storage]=77 [sanity_vault]=64 [sanity_vecteurs]=9 [sanity_witness]=21 [sanity_pepper]=67 [sanity_upgrade]=62 [sanity_throttle]=44
+            [sanity_storage]=77 [sanity_vault]=64 [sanity_vecteurs]=9 [sanity_witness]=21 [sanity_pepper]=67 [sanity_upgrade]=62 [sanity_throttle]=45
           )
           rc=0
           for t in self-security/selfdataguard/tests/sanity_*.php; do
@@ -3173,6 +3173,56 @@ jobs:
             $BC '❌ verify-log passed a log that no longer holds the witness head'
           canari $D/bin/escrow-ceremony.php "            if (\$fichier !== null) {" "            if (false) {" \
             $BC '❌ verify-log does not name the file of the witness head'
+
+      # SelfDataGuard 0.10.0 : la démo. Le vhost n'exécute que les routes de api/ et refuse tests/ ;
+      # le routeur de run.sh refuse ce que le vhost refuse ; une lecture sans cookie n'en reçoit
+      # pas ; une inscription refusée ne consomme rien du quota, qu'une adresse IPv6 compte par son
+      # /64 ; une base tient vingt comptes ; les trois chemins d'une instance vont ensemble ; les
+      # pages ne promettent plus le bout en bout ; une archive inconnue coûte une dérivation.
+      - name: Canaris — la démo et ses routes rougissent quand une garde en sort
+        run: |
+          # @plante
+          canari() {  # canari <fichier> <avant> <après> <banc> <ligne rouge attendue>
+            F="$1"; cp "$F" /tmp/canari.intact; avant=$(md5sum "$F" | cut -d" " -f1)
+            python3 -c 'import sys; f,a,b=sys.argv[1:4]; s=open(f).read(); n=s.count(a); sys.exit("motif trouvé %d fois" % n) if n != 1 else open(f,"w").write(s.replace(a,b))' "$F" "$2" "$3" \
+              || { echo "::error::canari non planté dans $F"; exit 1; }
+            if sortie=$(php -d memory_limit=256M "$4" 2>&1); then
+              cp /tmp/canari.intact "$F"; echo "$sortie"
+              echo "::error::$4 reste VERT sans la garde"; exit 1
+            fi
+            cp /tmp/canari.intact "$F"
+            echo "$sortie" | grep -qF "$5" || { echo "$sortie"; echo "::error::rouge, mais pas sur « $5 »"; exit 1; }
+            [ "$(md5sum "$F" | cut -d" " -f1)" = "$avant" ] || { echo "::error::$F non restauré"; exit 1; }
+            echo "✓ $(basename "$4") rougit sur « $5 »"
+          }
+          BS=demo/selfdataguard/tests/sanity_sessions.php
+          BT=self-security/selfdataguard/tests/sanity_throttle.php
+          canari deploy/selfdataguard/nginx-dataguard.conf "    location ~ \"^/api/(change_password|coffre_open|delete|escrow_set|find_user|inspect_db|login|register)\\.php\$\" {" "    location ~ \\.php\$ {" \
+            $BS '❌ le vhost exécute autre chose que les routes de api/'
+          canari deploy/selfdataguard/nginx-dataguard.conf "    location ^~ /tests/ { deny all; }
+          " "" \
+            $BS '❌ le vhost exécute autre chose que les routes de api/'
+          canari demo/selfdataguard/api/_adresse.php "    return \$octets !== false && strlen(\$octets) === 16 ? bin2hex(substr(\$octets, 0, 8)) . '::/64' : \$adresse;" "    return \$adresse;" \
+            $BS '❌ le quota compte chaque adresse IPv6 à part'
+          canari demo/selfdataguard/api/_bootstrap.php "    \$GLOBALS['quotaCreation'] = [\$quota, [...\$creations, \$maintenant]];" "    file_put_contents(\$quota, implode(\"\\n\", [...\$creations, \$maintenant]) . \"\\n\");
+              \$GLOBALS['quotaCreation'] = [\$quota, [...\$creations, \$maintenant]];" \
+            $BS '❌ une inscription refusée a consommé le quota'
+          canari demo/selfdataguard/api/register.php "} elseif (count(\$storage->accountIds('', DEMO_COMPTES_PAR_BASE)) >= DEMO_COMPTES_PAR_BASE) {" "} elseif (false) {" \
+            $BS '❌ une base existante grandit sans plafond'
+          canari demo/selfdataguard/api/_bootstrap.php "if (\$nommes !== [] && count(\$nommes) !== count(\$chemins)) {" "if (false) {" \
+            $BS '❌ une instance sans DATAGUARD_DB_PATH a pris le repli'
+          canari demo/selfdataguard/api/_bootstrap.php "if (\$cookieRecu) {
+              demo_cookie();
+          }" "demo_cookie();" \
+            $BS '❌ une lecture sans cookie en a reçu un'
+          canari demo/selfdataguard/run-router.php "if (preg_match('#^/(storage|tests)/|\\.php\$|/\\.|\\.(md|sh|ya?ml|toml|lock|sql|ini|bak|example|sample)\$#', \$chemin) === 1) {" "if (false) {" \
+            $BS '❌ run.sh sert ce que le vhost refuse'
+          canari demo/selfdataguard/coffre.html "(chiffrée au repos)</span></h3>" "(chiffrée de bout en bout)</span></h3>" \
+            $BS '❌ une page de la démo promet ce que le mode Lite ne fait pas'
+          canari self-security/selfdataguard/src/SelfDataGuard.php "            \$archive = \$this->orInVain(fn (): ArchivedVault => \$this->storage->loadArchive(\$current->userId, \$archiveId)
+                          ?? throw new VaultNotFoundException(\"No archive '{\$archiveId}' for this account\"), \$current->userId, \$lock, \$oldSecret);" "            \$archive = \$this->storage->loadArchive(\$current->userId, \$archiveId)
+                          ?? throw new VaultNotFoundException(\"No archive '{\$archiveId}' for this account\");" \
+            $BT '❌ the time tells an archive that does not exist from a wrong old secret'
 
       # SelfDataGuard 0.10.0 : le journal d'audit tourne quand on le lui demande. Le fichier
       # courant garde son chemin, les archives se numérotent une fois (journal.1.log), un

@@ -26,6 +26,8 @@ use Pierroons\SelfDataGuard\Vault\VaultNotFoundException;
 use Pierroons\SelfDataGuard\Vault\VaultTamperedException;
 use Pierroons\SelfDataGuard\Vault\WrongSecretException;
 
+require_once __DIR__ . '/_adresse.php';
+
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
 
@@ -44,6 +46,8 @@ function demo_conf(string $nom): string
 const DEMO_TTL_SECONDES       = 30 * 60;
 const DEMO_BASES_MAX          = 1000;
 const DEMO_BASES_PAR_ADRESSE  = 5;
+// Les comptes d'une base : sans plafond, une base existante grandit à chaque inscription.
+const DEMO_COMPTES_PAR_BASE   = 20;
 // Passphrase de la clé d'administration de démo (documentée dans le README). En prod :
 // dans la tête de l'admin, jamais dans le code.
 const DEMO_ADMIN_PASSPHRASE   = 'demo-admin-recovery-passphrase-2026';
@@ -59,14 +63,12 @@ $nomCookie = $enClair ? 'sdg_demo' : '__Host-sdg_demo';
 // et son poivre : par les replis, la clé s'écrirait dans l'arbre servi, et le poivre dans
 // un dossier temporaire que le service peut vider à son redémarrage. Les replis ne
 // servent qu'aux essais locaux (run.sh), qui ne nomment rien.
-if (demo_conf('DATAGUARD_DB_PATH') !== '') {
-    foreach (['DATAGUARD_BLINDKEY_PATH', 'DATAGUARD_PEPPER_PATH'] as $nom) {
-        if (demo_conf($nom) === '') {
-            http_response_code(500);
-            echo json_encode(['error' => "DATAGUARD_DB_PATH is set and {$nom} is not: an instance names where its blind-index key and its pepper live"]);
-            exit;
-        }
-    }
+$chemins  = ['DATAGUARD_DB_PATH', 'DATAGUARD_BLINDKEY_PATH', 'DATAGUARD_PEPPER_PATH'];
+$nommes   = array_values(array_filter($chemins, static fn (string $nom): bool => demo_conf($nom) !== ''));
+if ($nommes !== [] && count($nommes) !== count($chemins)) {
+    http_response_code(500);
+    echo json_encode(['error' => implode(', ', array_diff($chemins, $nommes)) . ' missing: an instance names where its database, its blind-index key and its pepper live, all three']);
+    exit;
 }
 $repertoireInstance = dirname(demo_conf('DATAGUARD_DB_PATH') ?: (__DIR__ . '/../storage/demo.sqlite'));
 $repertoireBases = $repertoireInstance . '/sessions';
@@ -84,18 +86,34 @@ foreach (glob($repertoireBases . '/*') ?: [] as $fichier) {
 }
 
 $idVisiteur = $_COOKIE[$nomCookie] ?? '';
-if (!is_string($idVisiteur) || preg_match('/^[a-f0-9]{32}\z/', $idVisiteur) !== 1) {
+$cookieRecu = is_string($idVisiteur) && preg_match('/^[a-f0-9]{32}\z/', $idVisiteur) === 1;
+if (!$cookieRecu) {
     $idVisiteur = bin2hex(random_bytes(16));
 }
 $baseVisiteur = $repertoireBases . '/' . $idVisiteur . '.sqlite';
 $baseExiste   = is_file($baseVisiteur);
-setcookie($nomCookie, $idVisiteur, [
-    'expires'  => $maintenant + DEMO_TTL_SECONDES,
-    'path'     => '/',
-    'secure'   => !$enClair,
-    'httponly' => true,
-    'samesite' => 'Strict',
-]);
+
+/**
+ * Le cookie qui désigne la base du visiteur : posé à l'inscription qui la crée,
+ * rafraîchi à chaque requête qui le porte. Une requête qui n'en porte pas — une
+ * navigation venue d'un autre site, que SameSite=Strict prive du cookie — n'en
+ * reçoit pas de neuf : il remplacerait celui du visiteur, et sa base deviendrait
+ * injoignable.
+ */
+function demo_cookie(): void
+{
+    global $nomCookie, $idVisiteur, $maintenant, $enClair;
+    setcookie($nomCookie, $idVisiteur, [
+        'expires'  => $maintenant + DEMO_TTL_SECONDES,
+        'path'     => '/',
+        'secure'   => !$enClair,
+        'httponly' => true,
+        'samesite' => 'Strict',
+    ]);
+}
+if ($cookieRecu) {
+    demo_cookie();
+}
 if ($baseExiste) {
     // Une lecture compte comme une action : sans elle, la base expirerait après la
     // dernière écriture, au milieu d'une visite qui inspecte.
@@ -141,10 +159,18 @@ if (!is_file($pepperPath)) {
         echo json_encode(['error' => 'The pepper file is missing while demo bases sealed under it exist: restore it']);
         exit;
     }
+    // En exclusif : un fichier posé là entre la vérification et l'écriture, ou un lien,
+    // fait échouer la création au lieu d'être écrit — le repli vit dans un dossier partagé.
     $ancien = umask(0o077);
-    file_put_contents($pepperPath, Pepper::TAG . ':' . bin2hex(random_bytes(32)) . "\n");
+    $fichierPoivre = @fopen($pepperPath, 'x');
     umask($ancien);
-    chmod($pepperPath, 0600);
+    if ($fichierPoivre === false) {
+        http_response_code(500);
+        echo json_encode(['error' => 'The pepper file could not be created: another file stands at its path']);
+        exit;
+    }
+    fwrite($fichierPoivre, Pepper::TAG . ':' . bin2hex(random_bytes(32)) . "\n");
+    fclose($fichierPoivre);
 }
 try {
     $pepper = new LocalPepperFile($pepperPath);
@@ -184,23 +210,33 @@ if (!$baseExiste && in_array(basename((string) ($_SERVER['SCRIPT_FILENAME'] ?? '
 /**
  * Ouvre la base du visiteur pour une inscription déjà validée, et la crée. Refuse
  * au plafond global (503) et au quota par adresse (429), compté sous un HMAC de
- * l'adresse pour ne pas l'écrire en clair.
+ * l'adresse pour ne pas l'écrire en clair. Le compte, la création et
+ * l'inscription tiennent sous un même verrou, que demo_creation_faite() ou
+ * demo_effacer_base_neuve() relâche : deux inscriptions simultanées ne lisent pas
+ * le même compte, et une inscription refusée ne consomme rien du quota.
  */
 function demo_base_neuve(): SelfDataGuard
 {
     global $repertoireBases, $baseVisiteur, $blindKey, $maintenant;
+    $verrou = @fopen($repertoireBases . '/.creations.lock', 'c');
+    if ($verrou === false || !flock($verrou, LOCK_EX)) {
+        fail('The demo cannot take a new database now — come back in a few minutes', 503);
+    }
+    $GLOBALS['verrouCreation'] = $verrou;
     if (count(glob($repertoireBases . '/*.sqlite') ?: []) >= DEMO_BASES_MAX) {
+        demo_relacher_creation();
         fail('The demo is full — come back in a few minutes', 503);
     }
-    $quota = $repertoireBases . '/adresse-' . substr(hash_hmac('sha256', (string) ($_SERVER['REMOTE_ADDR'] ?? ''), $blindKey), 0, 32);
+    $quota = $repertoireBases . '/adresse-' . substr(hash_hmac('sha256', demo_adresse((string) ($_SERVER['REMOTE_ADDR'] ?? '')), $blindKey), 0, 32);
     $creations = array_filter(
         array_map('intval', is_file($quota) ? (file($quota, FILE_IGNORE_NEW_LINES) ?: []) : []),
         static fn (int $quand): bool => $quand > $maintenant - DEMO_TTL_SECONDES
     );
     if (count($creations) >= DEMO_BASES_PAR_ADRESSE) {
+        demo_relacher_creation();
         fail('Too many demo databases from your address — come back later', 429);
     }
-    file_put_contents($quota, implode("\n", [...$creations, $maintenant]) . "\n", LOCK_EX);
+    $GLOBALS['quotaCreation'] = [$quota, [...$creations, $maintenant]];
     $GLOBALS['storage'] = new SqliteAdapter('sqlite:' . $baseVisiteur);
     // L'exploitant inscrit sa clé d'administration dans chaque base qu'il ouvre, en
     // prouvant qu'il la tient : aucun dépôt ne l'inscrit, et un dépôt sans elle est refusé.
@@ -208,13 +244,32 @@ function demo_base_neuve(): SelfDataGuard
     return new SelfDataGuard($GLOBALS['storage'], $blindKey, $GLOBALS['pepper'], PepperForms::LayeredOnly, throttle: new NoThrottle());
 }
 
-/** Efface la base qu'une inscription refusée vient de créer. */
+/** L'inscription a créé la base : le quota la compte, le verrou se relâche, et le cookie la désigne. */
+function demo_creation_faite(): void
+{
+    [$quota, $creations] = $GLOBALS['quotaCreation'];
+    file_put_contents($quota, implode("\n", $creations) . "\n");
+    demo_relacher_creation();
+    demo_cookie();
+}
+
+function demo_relacher_creation(): void
+{
+    if (isset($GLOBALS['verrouCreation'])) {
+        flock($GLOBALS['verrouCreation'], LOCK_UN);
+        fclose($GLOBALS['verrouCreation']);
+        unset($GLOBALS['verrouCreation']);
+    }
+}
+
+/** Efface la base qu'une inscription refusée vient de créer : le quota n'en compte rien. */
 function demo_effacer_base_neuve(): void
 {
     global $baseVisiteur;
     foreach (['', '-journal', '-wal', '-shm'] as $suffixe) {
         @unlink($baseVisiteur . $suffixe);
     }
+    demo_relacher_creation();
 }
 
 // Clé de récupération ADMIN pour le compartiment escrow (démo). La clé PUBLIQUE

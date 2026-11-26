@@ -20,4 +20,4 @@ EOF
 
 # En clair sur la boucle locale : le cookie de la démo perd Secure et __Host-.
 export DATAGUARD_DEMO_HTTP=1
-exec php -S "${HOST}:${PORT}" -t .
+exec php -S "${HOST}:${PORT}" -t . run-router.php
