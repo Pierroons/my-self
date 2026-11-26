@@ -578,6 +578,32 @@ foreach (['witness-conformance', 'keeper-conformance', 'storage-conformance', 'p
         : ko("{$tool} on a file that throws did not exit 3", "{$code} {$out}");
 }
 
+section('verify-log names the archive that holds the witness head, and 1 when no file holds it');
+
+$vlLog = "{$ws}/witnessed-audit.log";
+$vlAudit = new AuditLog($vlLog, $auditSecret);
+$vlAudit->append(['action' => 'first']);
+$vlHead = $vlAudit->append(['action' => 'second']);
+$vlWitness = static function (string $head) use ($ws): string {
+    $file = "{$ws}/witness-" . bin2hex(random_bytes(4)) . '.php';
+    file_put_contents($file, sprintf(
+        "<?php\nrequire_once %s;\nreturn new class implements Pierroons\\SelfDataGuard\\Escrow\\HeadWitness {\n"
+        . "    public function witness(int \$seq, string \$hmac): void {}\n"
+        . "    public function lastHead(): ?string { return %s; }\n};\n",
+        var_export(__DIR__ . '/../src/autoload.php', true),
+        var_export($head, true)
+    ));
+    return $file;
+};
+$r = run(['verify-log'], '', ['DATAGUARD_AUDIT_LOG' => $vlLog, 'DATAGUARD_WITNESS_FILE' => $vlWitness("{$vlHead['seq']}:{$vlHead['hmac']}")] + $env);
+$r['code'] === 0 && str_contains($r['out'], 'tête du témoin') && str_contains($r['out'], 'witnessed-audit.log')
+    ? ok('verify-log names the file that holds the witness head: every archive from it is kept')
+    : ko('verify-log does not name the file of the witness head', "{$r['code']} {$r['out']} {$r['err']}");
+$r = run(['verify-log'], '', ['DATAGUARD_AUDIT_LOG' => $vlLog, 'DATAGUARD_WITNESS_FILE' => $vlWitness('999:' . str_repeat('b', 64))] + $env);
+$r['code'] === 1 && str_contains($r['err'], 'aucun fichier')
+    ? ok('a witness head no file of the log holds: 1 — the archive that held it was removed, and no ceremony goes through')
+    : ko('verify-log passed a log that no longer holds the witness head', "{$r['code']} {$r['out']} {$r['err']}");
+
 // ── Cleanup ──────────────────────────────────────────────────────────────────
 array_map('unlink', glob("{$ws}/*") ?: []);
 @rmdir($ws);

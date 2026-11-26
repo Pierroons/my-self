@@ -504,11 +504,16 @@ final class EscrowCeremony
         if ($this->witness instanceof NoHeadWitness) {
             throw new RuntimeException('NoHeadWitness takes no head: there is no witness to seed');
         }
-        $held = $this->witness->lastHead();
+        $context = ['anchor' => $anchor, 'operator' => $this->operator];
+        try {
+            $held = $this->witness->lastHead();
+        } catch (Throwable $e) {
+            $this->log->append(['action' => 'seed-witness-denied', 'reason' => 'witness-failed'] + $context);
+            throw new RuntimeException('The head witness did not give back the last head it took: it is not seeded', previous: $e);
+        }
         if ($held !== null) {
             throw new RuntimeException("The head witness holds a head ({$held}): it is seeded already");
         }
-        $context = ['anchor' => $anchor, 'operator' => $this->operator];
         try {
             $intent = $this->log->append(['action' => 'seed-witness-intent', 'witness' => get_class($this->witness)] + $context, $anchor);
         } catch (AuditAnchorException $e) {
@@ -797,23 +802,14 @@ final class EscrowCeremony
     }
 
     /**
-     * Whether a witness took a head here before: an intention naming any
-     * witness but NoHeadWitness, not followed by the refusal a witness that
-     * failed leaves. An intention on the last line counts: the process may have
-     * stopped right after the witness took it.
+     * Whether a witness took a head here before, as the log says it
+     * (AuditLog::witnessedIn()): an intention that names one in the files on
+     * disk, or an opening entry that carries it from the archives a retention
+     * removed.
      */
     private function witnessTookAHead(): bool
     {
-        $entries = $this->log->readAll();
-        foreach ($entries as $i => $entry) {
-            $event = $entry['event'] ?? [];
-            if (str_ends_with((string) ($event['action'] ?? ''), '-intent')
-                && ($event['witness'] ?? NoHeadWitness::class) !== NoHeadWitness::class
-                && ($entries[$i + 1]['event']['reason'] ?? null) !== 'witness-failed') {
-                return true;
-            }
-        }
-        return false;
+        return AuditLog::witnessedIn($this->log->readAll());
     }
 
     /**

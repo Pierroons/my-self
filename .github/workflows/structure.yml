@@ -1246,8 +1246,8 @@ jobs:
       - name: SelfDataGuard — sanity
         run: |
           declare -A total=(
-            [sanity_archive]=121 [sanity_audit]=64 [sanity_ceremony]=82 [sanity_conformance]=123 [sanity_escrow]=119
-            [sanity_facade]=212 [sanity_fields]=26 [sanity_keeper]=290 [sanity_keys]=30 [sanity_migration]=46 [sanity_primitives]=56
+            [sanity_archive]=121 [sanity_audit]=70 [sanity_ceremony]=84 [sanity_conformance]=123 [sanity_escrow]=119
+            [sanity_facade]=214 [sanity_fields]=26 [sanity_keeper]=290 [sanity_keys]=30 [sanity_migration]=46 [sanity_primitives]=56
             [sanity_storage]=77 [sanity_vault]=64 [sanity_vecteurs]=9 [sanity_witness]=21 [sanity_pepper]=67 [sanity_upgrade]=62 [sanity_throttle]=44
           )
           rc=0
@@ -1412,11 +1412,11 @@ jobs:
           canari $D/src/Escrow/EscrowCeremony.php 'if ($lastHead === null && !$this->witness instanceof NoHeadWitness && $this->witnessTookAHead()) {' \
             'if (false) {' \
             $D/tests/sanity_escrow.php 'a witness that took heads, then holds none, let a ceremony go on'
-          canari $D/src/Escrow/EscrowCeremony.php "                && (\$event['witness'] ?? NoHeadWitness::class) !== NoHeadWitness::class" \
-            "                && (\$event['witness'] ?? null) === get_class(\$this->witness)" \
+          canari $D/src/Escrow/AuditLog.php "                && (\$event['witness'] ?? NoHeadWitness::class) !== NoHeadWitness::class" \
+            "                && false && (\$event['witness'] ?? NoHeadWitness::class) !== NoHeadWitness::class" \
             $D/tests/sanity_escrow.php 'a new witness of another class, holding no head, went on over a log another witness served'
-          canari $D/src/Escrow/EscrowCeremony.php "                && (\$entries[\$i + 1]['event']['reason'] ?? null)" \
-            "                && isset(\$entries[\$i + 1]) && (\$entries[\$i + 1]['event']['reason'] ?? null)" \
+          canari $D/src/Escrow/AuditLog.php "                && (\$acts[\$i + 1]['reason'] ?? null)" \
+            "                && isset(\$acts[\$i + 1]) && (\$acts[\$i + 1]['reason'] ?? null)" \
             $D/tests/sanity_escrow.php 'a witness that took the head of the last line, then holds none, let a ceremony go on'
           canari $D/src/Escrow/EscrowCeremony.php "'witness' => get_class(\$this->witness)] + \$context, \$anchor);" \
             "'witness' => get_class(\$this->witness)] + \$context);" \
@@ -3121,6 +3121,59 @@ jobs:
           " "" \
             $BW 'ReserveWitness on BoundedReserve passed a case it breaks'
 
+      # SelfDataGuard 0.10.0 : le journal. Un numéro d'archive ne se redonne jamais ; le verrou prend
+      # le mode du journal ; chaque entrée d'ouverture porte « witnessed », si bien que la garde du
+      # témoin qui oublie survit à une rétention ; verify-log nomme l'archive de la tête du témoin et
+      # sort en 1 quand aucun fichier ne la porte ; verifyAll() cherche une archive hors chaîne même
+      # quand une plus ancienne manque ; seed-witness journalise un témoin qui ne répond pas.
+      - name: Canaris — le journal rougit quand une garde en sort
+        run: |
+          # @plante
+          canari() {  # canari <fichier> <avant> <après> <banc> <ligne rouge attendue>
+            F="$1"; cp "$F" /tmp/canari.intact; avant=$(md5sum "$F" | cut -d" " -f1)
+            python3 -c 'import sys; f,a,b=sys.argv[1:4]; s=open(f).read(); n=s.count(a); sys.exit("motif trouvé %d fois" % n) if n != 1 else open(f,"w").write(s.replace(a,b))' "$F" "$2" "$3" \
+              || { echo "::error::canari non planté dans $F"; exit 1; }
+            if sortie=$(php -d memory_limit=256M "$4" 2>&1); then
+              cp /tmp/canari.intact "$F"; echo "$sortie"
+              echo "::error::$4 reste VERT sans la garde"; exit 1
+            fi
+            cp /tmp/canari.intact "$F"
+            echo "$sortie" | grep -qF "$5" || { echo "$sortie"; echo "::error::rouge, mais pas sur « $5 »"; exit 1; }
+            [ "$(md5sum "$F" | cut -d" " -f1)" = "$avant" ] || { echo "::error::$F non restauré"; exit 1; }
+            echo "✓ $(basename "$4") rougit sur « $5 »"
+          }
+          D=self-security/selfdataguard
+          BA=$D/tests/sanity_audit.php
+          BF=$D/tests/sanity_facade.php
+          BC=$D/tests/sanity_ceremony.php
+          canari $D/src/Escrow/AuditLog.php "            \$next = max(\$next, (int) \$m[1] + 1);
+          " "" \
+            $BA '❌ a rotation gave again the number of an archive a retention took'
+          canari $D/src/Escrow/AuditLog.php "        if (\$newLock && \$this->mode !== null && !@chmod(\$lockFile, \$this->mode)) {" "        if (false) {" \
+            $BA '❌ the lock the log creates ignores its mode'
+          canari $D/src/Escrow/AuditLog.php "                'witnessed'        => self::witnessedIn(\$current['chain'])," "                'witnessed'        => false," \
+            $BA '❌ a retention erased the trace that a witness took a head'
+          canari $D/src/Escrow/AuditLog.php "                if (\$k === 0 && \$event[self::RESERVED_KEY] === 'segment' && (\$event['witnessed'] ?? false) === true) {" "                if (false) {" \
+            $BA '❌ a retention erased the trace that a witness took a head'
+          canari $D/src/Escrow/AuditLog.php "                continue;
+                      }
+                      \$acts[] = \$event;" "            }
+                      \$acts[] = \$event;" \
+            $BA '❌ a rotation between an intention and its refusal reads as a head taken'
+          canari $D/src/Escrow/AuditLog.php "                if (in_array(\$seq, array_map(static fn (array \$e): int => (int) \$e['seq'], \$segment['chain']), true)) {" "                if (false) {" \
+            $BA '❌ fileHolding() does not name the file of an entry'
+          canari $D/src/Escrow/AuditLog.php "            if (\$walk['reason'] === null || \$walk['reason'] === 'segment-missing') {" "            if (\$walk['reason'] === null) {" \
+            $BA '❌ past an archive missing, verifyAll() no longer looks for one outside the chain'
+          canari $D/src/Escrow/EscrowCeremony.php "        return AuditLog::witnessedIn(\$this->log->readAll());" "        return false;" \
+            $BF '❌ every archive removed, a witness that lost its store let a ceremony through'
+          canari $D/src/Escrow/EscrowCeremony.php "            \$this->log->append(['action' => 'seed-witness-denied', 'reason' => 'witness-failed'] + \$context);
+                      throw new RuntimeException('The head witness did not give back the last head it took: it is not seeded', previous: \$e);" "            throw new RuntimeException('The head witness did not give back the last head it took: it is not seeded', previous: \$e);" \
+            $BF '❌ seed-witness on a witness that does not answer left nothing in the log'
+          canari $D/bin/escrow-ceremony.php "            if (\$tete !== null && \$fichier === null) {" "            if (false) {" \
+            $BC '❌ verify-log passed a log that no longer holds the witness head'
+          canari $D/bin/escrow-ceremony.php "            if (\$fichier !== null) {" "            if (false) {" \
+            $BC '❌ verify-log does not name the file of the witness head'
+
       # SelfDataGuard 0.10.0 : le journal d'audit tourne quand on le lui demande. Le fichier
       # courant garde son chemin, les archives se numérotent une fois (journal.1.log), un
       # fichier neuf s'ouvre par une entrée chaînée sur la dernière de l'archive, le verrou
@@ -3149,11 +3202,11 @@ jobs:
           C=$D/tests/sanity_ceremony.php
           canari $FL '        if ($this->rotateAfter !== null && $count >= $this->rotateAfter) {' '        if (false) {' \
             $A '❌ the files of a rotating log are not the ones announced'
-          canari $FL "        \$lock = @fopen(\$rotating ? \$this->lockPath() : \$this->path, \$rotating ? 'c' : 'a');" "        \$lock = @fopen(\$this->path, 'a');" \
+          canari $FL '        $lockFile = $rotating ? $this->lockPath() : $this->path;' '        $lockFile = $this->path;' \
             $A '❌ concurrent appends across rotations broke the chain or lost an act'
           canari $FL "            if (\$nextOpening !== null && (\$seg['pending'] !== [] || !self::ends(\$seg, \$nextOpening))) {" '            if (false) {' \
             $A '❌ swapped archives went unseen'
-          canari $FL '                    if (!in_array($archive, $walked, true)) {' '                    if (false) {' \
+          canari $FL '                    if (!in_array($archive, $walked, true) && $n > $missing) {' '                    if (false) {' \
             $A '❌ a stray archive went unseen'
           canari $FL '            if (!is_file($previous)) {' '            if (false) {' \
             $A '❌ a deleted archive was not reported missing'

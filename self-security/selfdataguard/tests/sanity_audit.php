@@ -482,7 +482,7 @@ array_column($acts, 'seq') === [0, 1, 2, 4, 5, 7, 8]
     ? ok('seq goes on across files: the acts carry 0, 1, 2, 4, 5, 7, 8 — 3 and 6 open the new files')
     : ko('seq does not go on across files', json_encode(array_column($acts, 'seq')));
 $opening = json_decode((string) strtok((string) file_get_contents($rpath), "\n"), true);
-($opening['event'] ?? null) === [AuditLog::RESERVED_KEY => 'segment', 'previous' => 'journal.2.log', 'head' => '5:' . $acts[4]['hmac'], 'count' => 3]
+($opening['event'] ?? null) === [AuditLog::RESERVED_KEY => 'segment', 'previous' => 'journal.2.log', 'head' => '5:' . $acts[4]['hmac'], 'count' => 3, 'witnessed' => false]
     && ($opening['prev'] ?? null) === $acts[4]['hmac'] && ($opening['seq'] ?? null) === 6
     ? ok('the new file opens on the archive: its name, its head and its count, chained on its last entry')
     : ko('the opening entry does not seal the archive it follows', json_encode($opening));
@@ -751,6 +751,77 @@ try {
 $childFailures === 0 && $r['ok'] && count($pairs) === $cwrite * $ceach && $r['segments'] > 10
     ? ok(sprintf('%d writers × %d appends, rotateAfter 25: one unbroken chain over %d files, every act there once', $cwrite, $ceach, $r['segments']))
     : ko('concurrent appends across rotations broke the chain or lost an act', json_encode($r + ['acts' => count($pairs), 'child_failures' => $childFailures]));
+
+section('Rotation — a number given once, the lock under the mode, the witness carried past a retention');
+
+$nDir  = rotationDir();
+$nPath = "{$nDir}/journal.log";
+$nLog  = new AuditLog($nPath, $secret, rotateAfter: 3);
+for ($i = 0; $i < 9; $i++) {
+    $nLog->append(['action' => "numbered-{$i}"]);
+}
+$nArchives = array_values(array_filter(namesIn($nDir), static fn (string $n): bool => preg_match('/\A journal\.\d+\.log\z/x', $n) === 1));
+$nHighest  = max(array_map(static fn (string $n): int => (int) explode('.', $n)[1], $nArchives));
+unlink("{$nDir}/journal.{$nHighest}.log");
+for ($i = 0; $i < 3; $i++) {
+    $nLog->append(['action' => "after-retention-{$i}"]);
+}
+!is_file("{$nDir}/journal.{$nHighest}.log") && is_file("{$nDir}/journal." . ($nHighest + 1) . '.log')
+    && $nLog->verifyAll()['reason'] === 'segment-missing'
+    ? ok('the highest archive taken away, the next rotation numbers on: a retention reads as an archive missing, not as a forgery')
+    : ko('a rotation gave again the number of an archive a retention took', json_encode([namesIn($nDir), $nLog->verifyAll()['reason']]));
+
+$mDir  = rotationDir();
+$umask = umask(0o000);
+try {
+    (new AuditLog("{$mDir}/journal.log", $secret, rotateAfter: 3, mode: 0o640))->append(['action' => 'locked']);
+} finally {
+    umask($umask);
+}
+clearstatcache();
+(fileperms("{$mDir}/journal.log.lock") & 0o777) === 0o640
+    ? ok('the lock the log creates takes its mode, whatever the umask')
+    : ko('the lock the log creates ignores its mode', decoct(fileperms("{$mDir}/journal.log.lock") & 0o777));
+
+$wDir  = rotationDir();
+$wPath = "{$wDir}/journal.log";
+$wLog  = new AuditLog($wPath, $secret, rotateAfter: 3);
+$wLog->append(['action' => 'escrow-unlock-intent', 'witness' => 'SomeHeadWitness']);
+$wIntent = (int) array_key_last($wLog->readAll());
+for ($i = 0; $i < 7; $i++) {
+    $wLog->append(['action' => "after-intent-{$i}"]);
+}
+$wHolder = $wLog->fileHolding($wIntent);
+foreach (glob("{$wDir}/journal.*.log") ?: [] as $archive) {
+    unlink($archive);
+}
+$wHolder !== null && basename($wHolder) === 'journal.1.log' && $wLog->fileHolding($wIntent) === null
+    ? ok('fileHolding() names the archive that holds an entry, and none once it is gone')
+    : ko('fileHolding() does not name the file of an entry', json_encode([$wHolder, $wLog->fileHolding($wIntent)]));
+AuditLog::witnessedIn($wLog->readAll())
+    ? ok('every archive removed, the log still says a witness took a head: the opening entry carries it')
+    : ko('a retention erased the trace that a witness took a head', json_encode($wLog->readAll()));
+
+$fDir  = rotationDir();
+$fLog  = new AuditLog("{$fDir}/journal.log", $secret, rotateAfter: 3);
+foreach (['first', 'second', 'escrow-unlock-intent'] as $act) {
+    $fLog->append($act === 'escrow-unlock-intent' ? ['action' => $act, 'witness' => 'SomeHeadWitness'] : ['action' => $act]);
+}
+$fLog->append(['action' => 'escrow-unlock-denied', 'reason' => 'witness-failed']);
+!AuditLog::witnessedIn($fLog->readAll())
+    ? ok('an intention whose witness failed, the rotation landing between the two: no head is read as taken')
+    : ko('a rotation between an intention and its refusal reads as a head taken', json_encode($fLog->readAll()));
+
+$oDir = rotationDir();
+$oLog = new AuditLog("{$oDir}/journal.log", $secret, rotateAfter: 3);
+for ($i = 0; $i < 12; $i++) {
+    $oLog->append(['action' => "off-chain-{$i}"]);
+}
+unlink("{$oDir}/journal.1.log");
+copy("{$oDir}/journal.2.log", "{$oDir}/journal.9.log");
+$oLog->verifyAll()['reason'] === 'segment-mismatch'
+    ? ok('an archive standing outside the chain is seen even once an older one is missing')
+    : ko('past an archive missing, verifyAll() no longer looks for one outside the chain', (string) $oLog->verifyAll()['reason']);
 
 // -----------------------------------------------------------------------------
 

@@ -102,8 +102,9 @@ declare(strict_types=1);
  *   DATAGUARD_AUDIT_ROTATE_AFTER (optionnel) nombre d'entrées d'un fichier du journal avant que l'écriture
  *                               suivante ne l'archive (`journal.log` → `journal.1.log`, `journal.2.log`, jamais
  *                               renumérotés, rien d'effacé) ; tout ce qui écrit ce journal reçoit la même valeur.
- *                               Garder au moins la dernière archive : une ancre prise juste avant une rotation
- *                               s'y relit
+ *                               Garder chaque archive depuis celle qui porte la dernière tête du témoin — la
+ *                               cérémonie remonte jusqu'à elle — et celle de l'ancre notée : `verify-log` dit
+ *                               laquelle, et sort en 1 quand aucun fichier ne porte plus la tête du témoin
  *   DATAGUARD_AUDIT_MODE        (optionnel) droits, en octal (`0640`), de chaque fichier que le journal crée
  *   DATAGUARD_ARBITER_FILE      fichier PHP qui renvoie l'EscrowArbiter
  *   DATAGUARD_WITNESS_FILE      fichier PHP qui renvoie le HeadWitness
@@ -344,6 +345,19 @@ if ($cmd === 'verify-log') {
         }
         if ($ancre === null) {
             echo "   ⚠️ sans --ancre, une troncature de la fin du journal ne se voit pas.\n";
+        }
+        // La rétention garde chaque archive depuis celle qui porte la dernière tête du témoin :
+        // la cérémonie suivante remonte jusqu'à elle.
+        if ((string) getenv('DATAGUARD_WITNESS_FILE') !== '') {
+            $tete = objectFrom('DATAGUARD_WITNESS_FILE', HeadWitness::class)->lastHead();
+            $fichier = $tete === null ? null : $auditLog->fileHolding((int) explode(':', $tete)[0]);
+            if ($tete !== null && $fichier === null) {
+                fwrite(STDERR, "❌ la tête du témoin ({$tete}) n'est dans aucun fichier du journal : l'archive qui la portait a été retirée, et aucune cérémonie ne passe plus\n");
+                exit(1);
+            }
+            if ($fichier !== null) {
+                echo "   tête du témoin : {$tete}, dans " . basename($fichier) . " — garde toutes les archives depuis celle-ci.\n";
+            }
         }
         if ($r['quarantined'] > 0) {
             echo "   ⚠️ {$r['quarantined']} ligne(s) non signée(s) mise(s) en quarantaine par le journal : un incident d'écriture à examiner.\n";

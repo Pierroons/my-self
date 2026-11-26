@@ -146,9 +146,16 @@ final class AuditLog
         // it, two concurrent writers computed the same `seq` and `prev`, and the
         // second entry broke verification for every entry after it.
         $rotating = $this->rotateAfter !== null;
-        $lock = @fopen($rotating ? $this->lockPath() : $this->path, $rotating ? 'c' : 'a');
+        $lockFile = $rotating ? $this->lockPath() : $this->path;
+        clearstatcache(true, $lockFile);
+        $newLock = $rotating && !file_exists($lockFile);
+        $lock = @fopen($lockFile, $rotating ? 'c' : 'a');
         if ($lock === false) {
             throw new RuntimeException($rotating ? "Cannot open the lock of audit log {$this->path}" : "Cannot open audit log at {$this->path}");
+        }
+        if ($newLock && $this->mode !== null && !@chmod($lockFile, $this->mode)) {
+            fclose($lock);
+            throw new RuntimeException("Cannot set the mode of the lock of audit log {$this->path}: nothing is appended");
         }
         try {
             if (!flock($lock, LOCK_EX)) {
@@ -229,7 +236,7 @@ final class AuditLog
                 $this->write($out, false, $perms);
             }
             $perms   = $this->mode ?? self::permsOf($this->path);
-            $archive = $this->nextArchive();
+            $archive = $this->nextArchive($current['chain']);
             if (!@rename($this->path, $archive)) {
                 throw new RuntimeException("Cannot rotate audit log {$this->path} to {$archive}: nothing is appended");
             }
@@ -238,6 +245,7 @@ final class AuditLog
                 'previous'         => basename($archive),
                 'head'             => ($seq - 1) . ':' . $prev,
                 'count'            => $count,
+                'witnessed'        => self::witnessedIn($current['chain']),
             ], $prev);
             $out   = $this->line($opening);
             $seq   = (int) $opening['seq'] + 1;
@@ -334,10 +342,16 @@ final class AuditLog
         return $this->readLocked(function (): array {
             $walk   = $this->segments(null);
             $report = self::report($walk, null) + ['segments' => count($walk['segments'])];
-            if ($walk['reason'] === null) {
-                $walked = array_column($walk['segments'], 'file');
-                foreach ($this->archives() as $archive) {
-                    if (!in_array($archive, $walked, true)) {
+            if ($walk['reason'] === null || $walk['reason'] === 'segment-missing') {
+                // An archive older than the one the host removed is no longer reached, and stands outside by right.
+                $walked  = array_column($walk['segments'], 'file');
+                $missing = 0;
+                if ($walk['reason'] === 'segment-missing') {
+                    $named = (string) (end($walk['segments'])['chain'][0]['event']['previous'] ?? '');
+                    $missing = preg_match('/\.([1-9][0-9]*)' . preg_quote($this->nameParts()[2], '/') . '\z/', $named, $m) === 1 ? (int) $m[1] : PHP_INT_MAX;
+                }
+                foreach ($this->archives() as $n => $archive) {
+                    if (!in_array($archive, $walked, true) && $n > $missing) {
                         return ['ok' => false, 'brokenAt' => null, 'reason' => 'segment-mismatch'] + $report;
                     }
                 }
@@ -592,6 +606,7 @@ final class AuditLog
             'previous'         => basename((string) $last['file']),
             'head'             => $head['seq'] . ':' . $head['hmac'],
             'count'            => count($last['chain']),
+            'witnessed'        => self::witnessedIn($last['chain']),
         ];
         return $pending === []
             ? $event
@@ -678,10 +693,77 @@ final class AuditLog
     }
 
     /** The name after the highest archive on disk: a file in the way of the numbering is numbered past, never written over. */
-    private function nextArchive(): string
+    /**
+     * The name the current file takes as an archive: one more than the archive
+     * its opening entry names — a number is given once, even when a retention
+     * took the highest archive away —, and never the name of one on disk.
+     *
+     * @param list<array<string, mixed>> $chain the entries of the current file
+     */
+    private function nextArchive(array $chain): string
     {
         $archives = $this->archives();
-        return $this->archiveName(($archives === [] ? 0 : (int) array_key_last($archives)) + 1);
+        $next     = ($archives === [] ? 0 : (int) array_key_last($archives)) + 1;
+        $first    = $chain[0]['event'] ?? null;
+        $ext      = $this->nameParts()[2];
+        if (is_array($first) && ($first[self::RESERVED_KEY] ?? null) === 'segment'
+            && preg_match('/\.([1-9][0-9]*)' . preg_quote($ext, '/') . '\z/', (string) ($first['previous'] ?? ''), $m) === 1) {
+            $next = max($next, (int) $m[1] + 1);
+        }
+        return $this->archiveName($next);
+    }
+
+    /**
+     * Whether a witness took a head in $chain, or in the files before it: an
+     * intention that names a witness other than NoHeadWitness, not followed by
+     * the refusal a witness that failed leaves — the log's own entries skipped,
+     * so that a rotation between the two hides nothing —, or the first entry
+     * of $chain, when it opens on archives $chain does not hold, saying they
+     * held one. Each opening entry carries it, so that it outlives the archives
+     * a retention removes. An intention on the last line counts: the process
+     * may have stopped right after the witness took it.
+     *
+     * @param list<array<string, mixed>> $chain
+     */
+    public static function witnessedIn(array $chain): bool
+    {
+        $acts = [];
+        foreach (array_values($chain) as $k => $entry) {
+            $event = is_array($entry['event'] ?? null) ? $entry['event'] : [];
+            if (isset($event[self::RESERVED_KEY])) {
+                if ($k === 0 && $event[self::RESERVED_KEY] === 'segment' && ($event['witnessed'] ?? false) === true) {
+                    return true;
+                }
+                continue;
+            }
+            $acts[] = $event;
+        }
+        foreach ($acts as $i => $event) {
+            if (str_ends_with((string) ($event['action'] ?? ''), '-intent')
+                && ($event['witness'] ?? NoHeadWitness::class) !== NoHeadWitness::class
+                && ($acts[$i + 1]['reason'] ?? null) !== 'witness-failed') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The file of the log that holds entry $seq — the current file or an
+     * archive, as the chain reaches it —, or null when no file on disk does.
+     * What a retention keeps: every archive from the one that holds the
+     * witness's last head.
+     */
+    public function fileHolding(int $seq): ?string
+    {
+        return $this->readLocked(function () use ($seq): ?string {
+            foreach ($this->segments($seq)['segments'] as $segment) {
+                if (in_array($seq, array_map(static fn (array $e): int => (int) $e['seq'], $segment['chain']), true)) {
+                    return (string) $segment['file'];
+                }
+            }
+            return null;
+        });
     }
 
     private static function permsOf(string $file): int

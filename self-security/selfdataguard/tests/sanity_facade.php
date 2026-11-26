@@ -2055,6 +2055,74 @@ $hkPass = benchCeremony($hkStore)->resealToAdmin(['dora'], $k2['sealedSecret'], 
     ? ok('a write under the old key landing after the re-seal: the pass reads the label again and names it old-key')
     : ko('the pass reported nothing left while the escrow is under the old key again', json_encode($hkPass));
 
+section('The witness guard outlives a retention, and a witness that fails at seed-witness is logged');
+
+/** A witness held in memory: the head it took, or none. */
+final class MemoryWitness implements \Pierroons\SelfDataGuard\Escrow\HeadWitness
+{
+    public ?string $head = null;
+
+    public function witness(int $seq, string $hmac): void
+    {
+        $this->head = "{$seq}:{$hmac}";
+    }
+
+    public function lastHead(): ?string
+    {
+        return $this->head;
+    }
+}
+$wgStore = new SqliteAdapter('sqlite::memory:');
+benchAdminRecorded($wgStore, $admin['publicKey']);
+$wgDg = new SelfDataGuard($wgStore, random_bytes(32), pepper: benchPepper(), forms: \Pierroons\SelfDataGuard\Vault\PepperForms::LayeredOnly, throttle: new \Pierroons\SelfDataGuard\Throttle\NoThrottle());
+$wgDg->setEscrowFields($wgDg->register('wg-holder', 'wg-password-00001'), $admin['publicKey'], ['contact' => 'wg contact']);
+$wgDir = sys_get_temp_dir() . '/sdg-witness-retention-' . bin2hex(random_bytes(4));
+mkdir($wgDir, 0o700);
+register_shutdown_function(static function () use ($wgDir): void {
+    array_map('unlink', glob("{$wgDir}/*") ?: []);
+    @rmdir($wgDir);
+});
+$wgLog = new \Pierroons\SelfDataGuard\Escrow\AuditLog("{$wgDir}/journal.log", str_repeat('w', 32), rotateAfter: 3);
+$wgCeremony = static fn (\Pierroons\SelfDataGuard\Escrow\HeadWitness $w) => new \Pierroons\SelfDataGuard\Escrow\EscrowCeremony(
+    $wgStore, $wgLog, new FixedArbiter(\Pierroons\SelfDataGuard\Escrow\Verdict::Open), $w, new \Pierroons\SelfDataGuard\Escrow\NoKeeper(), 'bench'
+);
+$wgCeremony(new MemoryWitness())->readEscrow('wg-holder', 'WG-1', $admin['sealedSecret'], 'admin passphrase for the facade bench', $admin['publicKey'], ['contact']);
+for ($i = 0; $i < 7; $i++) {
+    $wgLog->append(['action' => "wg-filler-{$i}"]);
+}
+foreach (glob("{$wgDir}/journal.*.log") ?: [] as $archive) {
+    unlink($archive);
+}
+try {
+    $wgCeremony(new MemoryWitness())->readEscrow('wg-holder', 'WG-2', $admin['sealedSecret'], 'admin passphrase for the facade bench', $admin['publicKey'], ['contact']);
+    ko('every archive removed, a witness that lost its store let a ceremony through: the guard went blind with the retention');
+} catch (RuntimeException $e) {
+    str_contains($e->getMessage(), 'holds no head')
+        ? ok('every archive removed, a witness that lost its store is still refused (witness-forgot): the opening entry carries the head taken')
+        : ko('the ceremony was refused, but not as a witness that forgot', $e->getMessage());
+}
+$throwing = new class implements \Pierroons\SelfDataGuard\Escrow\HeadWitness {
+    public function witness(int $seq, string $hmac): void
+    {
+    }
+
+    public function lastHead(): ?string
+    {
+        throw new RuntimeException('the witness store does not answer');
+    }
+};
+$seedLog = sys_get_temp_dir() . '/sdg-seed-' . bin2hex(random_bytes(4)) . '.log';
+register_shutdown_function(static fn () => @unlink($seedLog));
+try {
+    benchCeremony($wgStore, witness: $throwing, logPath: $seedLog)->seedWitness('0:' . str_repeat('a', 64));
+    ko('seed-witness went on with a witness that does not answer');
+} catch (RuntimeException) {
+    $seedLast = (new \Pierroons\SelfDataGuard\Escrow\AuditLog($seedLog, str_repeat('s', 32)))->readAll();
+    (end($seedLast)['event']['action'] ?? null) === 'seed-witness-denied' && (end($seedLast)['event']['reason'] ?? null) === 'witness-failed'
+        ? ok('seed-witness on a witness that does not answer is refused, and logged like a ceremony: seed-witness-denied, witness-failed')
+        : ko('seed-witness on a witness that does not answer left nothing in the log', json_encode(end($seedLast) ?: null));
+}
+
 section('No secret rides a closure into a trace — at the doors, and in the ceremony');
 
 /**
