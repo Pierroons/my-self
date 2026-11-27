@@ -9,7 +9,8 @@ PHP code did not produce itself.
 
     pre(binding, secret)  SHA-256("myself-pepper/v1/input\\0" || len(binding) on 4 bytes || binding || secret)
     mac(usage, data)      HMAC-SHA256(pepper, "myself-pepper/v1\\0" || len(usage) on 1 byte || usage || data)
-    probe(usage)          mac(usage, ""), for each usage the pepper serves
+    probe(usage)          mac(usage, PROBE), for each usage the pepper serves — PROBE is 32 bytes that
+                          carry a zero byte first and further on, and bytes that are not UTF-8
     check                 first 16 bytes of SHA-256("myself-pepper/v1/check\\0" || probe(u) for each u of USAGES, in order)
     lock input            hex(mac(usage, pre(user_salt, secret))), 64 lower-case hex, given to Argon2id
     layer key             mac(usage of the layer, pre(user_salt, ""))
@@ -17,7 +18,7 @@ PHP code did not produce itself.
                           at least 16 distinct bytes
 
 Usage:
-    python3 tests/vecteurs_poivre.py            check vecteurs-poivre.json (exit 1 on mismatch)
+    python3 tests/vecteurs_poivre.py            check src/Pepper/vecteurs-poivre.json (exit 1 on mismatch)
     python3 tests/vecteurs_poivre.py --ecrire   rewrite it (only when the construction changes on purpose)
 """
 import hashlib
@@ -30,8 +31,10 @@ from pathlib import Path
 
 from argon2.low_level import Type, hash_secret_raw
 
-FICHIER = Path(__file__).with_name("vecteurs-poivre.json")
+FICHIER = Path(__file__).resolve().parent.parent / "src" / "Pepper" / "vecteurs-poivre.json"
 TAG = b"myself-pepper/v1"
+PROBE = b"\x00myself-pepper/v1/probe\x00\x80\xff\x01\x7f\xc3\x28\xa0\xa1"
+assert len(PROBE) == 32
 USAGES = [b"check", b"selfdataguard/wrap-pwd", b"selfdataguard/wrap-recov", b"selfdataguard/wrap-pwd-layer",
           b"selfdataguard/wrap-recov-layer"]
 
@@ -52,6 +55,16 @@ CAS = [
         "sel_compte_hex": "a0b1c2d3e4f5061728394a5b6c7d8e9f",
         "mot_de_passe": "mot de passe à accents",
         "mot_memorise": "0f" * 32,
+    },
+    {
+        # Searched once, then frozen: the pre-image of the layer, of the password and of the memorized word each
+        # begin with a zero byte, and the layer's carries another — a source that cuts its data at the first zero
+        # byte gives another computation here.
+        "nom": "pre-images that begin with a zero byte",
+        "poivre_hex": bytes(range(200, 232)).hex(),
+        "sel_compte_hex": "b6053ff6cb8209bcb63956b7c1d195b8",
+        "mot_de_passe": "mot de passe nul 71",
+        "mot_memorise": "9e2611bc3f84cc060c7acc109903d0d3617daf74ddc98af1c7848415b9c9ebce",
     },
 ]
 
@@ -98,9 +111,11 @@ def attendus(cas: dict) -> dict:
     entree_recov = mac(poivre, b"selfdataguard/wrap-recov", pre(sel, cas["mot_memorise"].encode())).hex()
     return {
         "fichier": fichier.decode(),
-        "attendu_sonde": {u.decode(): mac(poivre, u, b"").hex() for u in USAGES},
-        "attendu_check": hashlib.sha256(TAG + b"/check\x00" + b"".join(mac(poivre, u, b"") for u in USAGES)).digest()[:16].hex(),
+        "attendu_sonde": {u.decode(): mac(poivre, u, PROBE).hex() for u in USAGES},
+        "attendu_check": hashlib.sha256(TAG + b"/check\x00" + b"".join(mac(poivre, u, PROBE) for u in USAGES)).digest()[:16].hex(),
+        "attendu_pre_mot_de_passe": pre(sel, cas["mot_de_passe"].encode()).hex(),
         "attendu_pre_mot_memorise": pre(sel, cas["mot_memorise"].encode()).hex(),
+        "attendu_pre_couche": pre(sel, b"").hex(),
         "attendu_entree_wrap_pwd": entree_pwd,
         "attendu_entree_wrap_recov": entree_recov,
         "attendu_cle_wrap_pwd": argon2id(entree_pwd, sel),
@@ -120,6 +135,7 @@ def construire() -> dict:
             refus[nom] = {"contenu_hex": contenu.hex(), "raison": str(e)}
     return {
         "profil": PROFIL,
+        "sonde_hex": PROBE.hex(),
         "cas": [{**c, **attendus(c)} for c in CAS],
         "refus": refus,
     }

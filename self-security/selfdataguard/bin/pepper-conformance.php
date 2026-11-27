@@ -12,7 +12,7 @@ declare(strict_types=1);
  *   return fn (string $poivre, bool $panne): PepperSource => …;
  *
  * Chaque appel rend la source de l'hôte qui tient $poivre — les 32 octets d'un vecteur de
- * tests/vecteurs-poivre.json, jamais un poivre qui sert —, ou, quand $panne, une source qui ne
+ * src/Pepper/vecteurs-poivre.json, jamais un poivre qui sert —, ou, quand $panne, une source qui ne
  * le joint pas : elle lève PepperUnavailableException à mac(), ou refuse de se construire. Les
  * vecteurs se rejouent usage par usage : une source juste sous un usage et fausse sous un autre
  * — un cache rangé sans l'usage — est nommée par l'usage qu'elle manque. Une source distante se
@@ -41,8 +41,11 @@ if (!is_callable($make)) {
 }
 try {
     $results = PepperConformance::run($make);
-} catch (Throwable $e) {
+} catch (InvalidArgumentException $e) {
     fwrite(STDERR, "La fabrique ne rend pas une PepperSource : {$e->getMessage()}\n");
+    exit(3);
+} catch (Throwable $e) {
+    fwrite(STDERR, '⛔ ' . get_class($e) . " : {$e->getMessage()}\n");
     exit(3);
 }
 $failed = 0;

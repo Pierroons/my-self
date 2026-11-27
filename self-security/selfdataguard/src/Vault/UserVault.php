@@ -249,13 +249,13 @@ final class UserVault
      * The derivation an unlock of $lock costs, run on no envelope: what the
      * façade spends on an account that does not exist, so that the time does
      * not tell it from a wrong secret. Under the profile a new vault takes,
-     * and a salt drawn for the occasion; an empty secret is refused first, as
-     * unlock() refuses it.
+     * and $salt, the same at every try for the same name: a remote pepper
+     * source sees the same data twice for an unknown name, as for a known one.
+     * An empty secret is refused first, as unlock() refuses it.
      */
-    public function deriveInVain(string $userId, Lock $lock, #[\SensitiveParameter] string $secret): void
+    public function deriveInVain(string $userId, Lock $lock, #[\SensitiveParameter] string $secret, string $salt): void
     {
         self::assertSecretGiven($lock, $secret);
-        $salt = Primitives::randomBytes(Primitives::SALT_LEN);
         [$ops, $mem] = [Primitives::ARGON2_OPSLIMIT, Primitives::ARGON2_MEMLIMIT];
         if ($this->pepper !== null && LockPepper::covers($lock)) {
             try {

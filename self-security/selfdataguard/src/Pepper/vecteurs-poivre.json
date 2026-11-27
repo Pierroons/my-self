@@ -3,6 +3,7 @@
     "opslimit": 3,
     "memlimit": 67108864
   },
+  "sonde_hex": "006d7973656c662d7065707065722f76312f70726f62650080ff017fc328a0a1",
   "cas": [
     {
       "nom": "the inputs of the design review",
@@ -12,14 +13,16 @@
       "mot_memorise": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
       "fichier": "myself-pepper/v1:000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\n",
       "attendu_sonde": {
-        "check": "18f5ec55bbf7a4380f317868a4599b2028ee4d3dd8f4c6636bacb87c2f2d15c0",
-        "selfdataguard/wrap-pwd": "35134d3939bfdbd37544963042360a9201448eeb64eb5597b705242e229186fa",
-        "selfdataguard/wrap-recov": "7e397b26e676c0ab20893ae989ec3436b6189221033f58cf3b92c61755a90d3b",
-        "selfdataguard/wrap-pwd-layer": "0f2a0e42a49197b4c72ba7c11fbd90296077c74ac74e5843a8ef1cd6201979e3",
-        "selfdataguard/wrap-recov-layer": "b749cf892029e1a93ee8ca44b7e52204819876138a754848f51f321ad82be2d5"
+        "check": "b79674b1ee1443fef26638dd730812b8657c8fb167ce087cadd12f52d795d1fd",
+        "selfdataguard/wrap-pwd": "708c75261d0f1777599db4130a1541c394f523b64de77a1af98a22dea107e2f3",
+        "selfdataguard/wrap-recov": "318e9087f7fef20ecd05fb834f73c06eadf52ce196b0a5730c583de884bb6f34",
+        "selfdataguard/wrap-pwd-layer": "002c52c1feb28712463948282d677efb60b5d33dc9369a147e1f909d38cd5e7d",
+        "selfdataguard/wrap-recov-layer": "a5b9f95aa3f69bbc0d0b781170d769c715aaef8c8b7d086a5b434d39bfc2868b"
       },
-      "attendu_check": "e3f84ad9fe6bf99d92e19c881f44eca8",
+      "attendu_check": "c96f7cb5da513ec84e909ef0c4d2653b",
+      "attendu_pre_mot_de_passe": "f15c697d35e78101882aeae4fa7fa34f078a46f4bef483e77d8e44b08255a762",
       "attendu_pre_mot_memorise": "8eaac763fe8715826a46dbdd76ae228473edf4b12599fee77c617f648f20b3ac",
+      "attendu_pre_couche": "63c5dbbffd7d5980b0f733b1fd9229a8be1d057b70b21449ea66eb244d2807f6",
       "attendu_entree_wrap_pwd": "e92554d2e6faeaf58b12dab12a680a27cc03ea7b3491e994f5de49db853747b7",
       "attendu_entree_wrap_recov": "ba5aa0fea73210aa66a5d071fd43523d8df8b4329b4f76d90eec5a50846c34e8",
       "attendu_cle_wrap_pwd": "5ba60530ca8af6bb434bea01be54909443485828b4b38c9be1c7c2498c98c01e",
@@ -35,20 +38,47 @@
       "mot_memorise": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f",
       "fichier": "myself-pepper/v1:f36465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182\n",
       "attendu_sonde": {
-        "check": "f57d884fc15b65804af173cfe6aa7aa20c19ba27f05b74b91d62d3e0eb1a07fb",
-        "selfdataguard/wrap-pwd": "1a3496f0e45e0e8a6360f36a583550de476f99c4a6f111bcbfe53fea144a9a18",
-        "selfdataguard/wrap-recov": "b808ecfa4d567811e53cf1a211908c31437402ca5e877dbcc7aa4692e19b82f9",
-        "selfdataguard/wrap-pwd-layer": "8668dde76c28692db6a348aa83a0c0d462c6a97edec7cf0d6519d05077360f8c",
-        "selfdataguard/wrap-recov-layer": "1a0b26d809f4aebbe722c900f8b1d1a3c0df27fcde15ea9355fa77468ce58958"
+        "check": "13c0043055da9aac90e45adb7bd86f2d1e9efc7375dec3a2cbec9e9f0f1c748d",
+        "selfdataguard/wrap-pwd": "a20d3b69a8a0e75874d79cca7632e4794fda4d994b48dddf12cfdda28c843723",
+        "selfdataguard/wrap-recov": "377a0f64571978f42faed847ca0cd800fc8623f4b660083a12eeb3da68228a6a",
+        "selfdataguard/wrap-pwd-layer": "b946948385799d115cf4e1f7e957d39f1dd2f47975d1532dfb207e1028f81e32",
+        "selfdataguard/wrap-recov-layer": "92be42abaa4e1cb74354d049dfbe892c3333ea89a36373b58b025ed034546e8c"
       },
-      "attendu_check": "2607891bc4cabdfe0f4b091f8fb29aab",
+      "attendu_check": "5945c8e64874822ab8f75ffdd112f1f1",
+      "attendu_pre_mot_de_passe": "04a82ac1e112102d591d7e15409f176349382db85c01f8d8a65134c325721959",
       "attendu_pre_mot_memorise": "23a339c54bc83ee22866151f87ddabc77a6243b32815ed155d57a730b1587f16",
+      "attendu_pre_couche": "71122e1aa8b76b153922d34263ef72e75751146d91e2c3ab2663363e6a9c7721",
       "attendu_entree_wrap_pwd": "a104c24d623d54e7dd4e815333cb0eef7cffa44a1e8830cf2e318f69ac9f8663",
       "attendu_entree_wrap_recov": "f61890f5652927bf11d0cf2bca5e780ebcd03920add6f1adda3918146cf143a2",
       "attendu_cle_wrap_pwd": "7f86a5a9f8a6d189827979bf26311a91e52de442a1614f4ec301e71b7c579dd5",
       "attendu_cle_wrap_recov": "0e435c0b3621eb8a02c2faf6da560bb192d57bc02286163a3e4168d9894c43c9",
       "attendu_cle_couche_wrap_pwd": "88ff359f8ad938ffe1ac709e0df07e50f712f01ee67dbd45306601cf1d914400",
       "attendu_cle_couche_wrap_recov": "92161399f2bc5633edeafaeb43b6a76806ae1037d59debfa866ebbed956b9263"
+    },
+    {
+      "nom": "pre-images that begin with a zero byte",
+      "poivre_hex": "c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7",
+      "sel_compte_hex": "b6053ff6cb8209bcb63956b7c1d195b8",
+      "mot_de_passe": "mot de passe nul 71",
+      "mot_memorise": "9e2611bc3f84cc060c7acc109903d0d3617daf74ddc98af1c7848415b9c9ebce",
+      "fichier": "myself-pepper/v1:c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7\n",
+      "attendu_sonde": {
+        "check": "a01a3bd0ee3d6017ba455f4e26acb161fbffc5873268899da0890e81278a1966",
+        "selfdataguard/wrap-pwd": "337fc933935f87e3e71ad78906f0abb94bf4fc0ace831ce039df821398df7abd",
+        "selfdataguard/wrap-recov": "3559cd19694bccc61dde275ff13034e994457ece0d283dc14dd339556c154052",
+        "selfdataguard/wrap-pwd-layer": "c3d2d2229311e835181b6a9239602c65d15d2f5dd33d5be7756e215be602dc5c",
+        "selfdataguard/wrap-recov-layer": "32535c90ff7f121961788bf3789d3bd61b75765e30063a091688b20815d59d95"
+      },
+      "attendu_check": "ae6c326b495418ebb2fda2395179a091",
+      "attendu_pre_mot_de_passe": "00baadc935cd9dac71f509ec482a3c51a0210a6e19f11a95d1c19e2e84e39af3",
+      "attendu_pre_mot_memorise": "002a2f23205f52dc4b6d3943a96a29ab08faaa48256b6e63c2b4a1c6e4d96f19",
+      "attendu_pre_couche": "00087d3ee27be81ec6254d54c7b3b44b0a814200a71cef25f8252eb390c7fec4",
+      "attendu_entree_wrap_pwd": "5e7da047012f84c241a21b8bfbbaf3d844b51d2b2a8ba4c493f50d4de6b33e4f",
+      "attendu_entree_wrap_recov": "02edf655ada8763c7be649f2fd697bcec5ce260173c3c121d1e565763fb4699a",
+      "attendu_cle_wrap_pwd": "3f80ac402653bf201e4edc4dc611a6c63cb6b7fad4b85ded9d6e44ac94663367",
+      "attendu_cle_wrap_recov": "effeb94164ade1cf175e2c62c49457e275ca1598953f9b6272e5d40abdf7c98a",
+      "attendu_cle_couche_wrap_pwd": "e409d1bf64fb950bf66c4eb5ea23dc646e253e7a28463423ddac9ba879ccafb0",
+      "attendu_cle_couche_wrap_recov": "461c31c880c838845ec521a52c07ac2c051ecc76c80c5553c113eb0cf7289da0"
     }
   ],
   "refus": {

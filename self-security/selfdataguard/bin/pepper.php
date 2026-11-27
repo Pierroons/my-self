@@ -23,14 +23,17 @@ declare(strict_types=1);
  *          aucun secret d'utilisateur, puis le témoin du poivre inscrit. À lancer avant qu'une
  *          façade 0.10.0 serve la base, et pendant que rien d'autre n'y écrit. Relancée, elle
  *          ne pose que ce qui reste nu. Un coffre gelé est sauté et nommé : la relancer après
- *          la clôture. Une ligne illisible est nommée, et la passe continue. Une fois qu'une
- *          façade a servi sous PepperForms::LayeredOnly, la fin de montée est inscrite : une
- *          serrure nue est alors une ligne remise d'une copie, nommée et jamais couchée.
+ *          la clôture. Une ligne illisible est nommée, et la passe continue. Ce qu'elle laisse
+ *          (gelé, refusé, illisible) retient la fin de montée : la première façade sous
+ *          PepperForms::LayeredOnly l'inscrit une fois son poivre contrôlé et plus rien laissé.
+ *          Dès lors, une serrure nue est une ligne remise d'une copie, nommée et jamais couchée.
+ *          DATAGUARD_PEPPER_FORMS=layered-only, la valeur que l'exploitant donne à ses façades,
+ *          le déclare aussi à la passe : la garde tient même si le réglage a été retiré de la base.
  * status   le compte des formes, sans rien écrire dans les coffres : la fin de montée
  *          (PepperForms::LayeredOnly) se déclare quand plus rien n'est nu. Une serrure perdue
  *          — une couche d'un poivre déclaré perdu — se compte à part : elle attend son titulaire.
- * unlayer  la passe inverse, pour un retour à 0.9.x avant la fin de montée : chaque couche
- *          retirée. Une serrure native n'en a pas sous elle : son coffre est nommé, et reste.
+ * unlayer  la passe inverse, pour un retour à 0.9.x avant la fin de montée — refusée après
+ *          elle : chaque couche retirée, et la fin de montée retenue jusqu'à la passe suivante. Une serrure native n'en a pas sous elle : son coffre est nommé, et reste.
  *          Un coffre gelé est sauté et nommé : la relancer après la clôture ; jusque-là, la
  *          0.9.x ne l'ouvre pas. Tant qu'elle n'a pas tourné, la 0.9.x n'ouvre aucune serrure
  *          couverte : l'hôte ferme sa route de récupération tant qu'il sert la 0.9.x.
@@ -44,6 +47,7 @@ declare(strict_types=1);
  *
  * adopt, status, unlayer et replace lisent DATAGUARD_DB (le fichier SQLite) et
  * DATAGUARD_BLINDKEY_PATH (la clé d'index que la base a inscrite) ; <fichier> est le poivre.
+ * adopt lit aussi DATAGUARD_PEPPER_FORMS : layered-only, accept-bare, ou rien.
  *
  * Sorties : 0 fait (status : plus rien de nu) · 2 refusé, ou ce qui reste à reprendre (status : des
  * serrures nues ; une ligne nommée) · 3 usage, configuration, base illisible, ou fichier impossible à écrire.
@@ -72,6 +76,11 @@ if ($cmd !== 'new') {
         fwrite(STDERR, "⛔ DATAGUARD_DB et DATAGUARD_BLINDKEY_PATH désignent la base et la clé d'index qu'elle a inscrite\n");
         exit(3);
     }
+    $formes = (string) getenv('DATAGUARD_PEPPER_FORMS');
+    if (!in_array($formes, ['', 'accept-bare', 'layered-only'], true)) {
+        fwrite(STDERR, "⛔ DATAGUARD_PEPPER_FORMS vaut layered-only, accept-bare, ou rien : « {$formes} »\n");
+        exit(3);
+    }
     try {
         $pepper = new LocalPepperFile($file, '');
         $store  = new SqliteAdapter('sqlite:' . $db);
@@ -84,8 +93,11 @@ if ($cmd !== 'new') {
             echo "   nouveau fichier hors du serveur.\n";
             exit(0);
         }
-        $passe  = ['adopt' => 'adoptPepper', 'status' => 'pepperStatus', 'unlayer' => 'unlayPepper'][$cmd];
-        $r      = SelfDataGuard::{$passe}($store, $blind, $pepper);
+        $r      = match ($cmd) {
+            'adopt'   => SelfDataGuard::adoptPepper($store, $blind, $pepper, declaredOver: $formes === 'layered-only'),
+            'status'  => SelfDataGuard::pepperStatus($store, $blind, $pepper),
+            'unlayer' => SelfDataGuard::unlayPepper($store, $blind, $pepper),
+        };
         $perdus = SelfDataGuard::lostPeppers($store);
     } catch (PepperFileException $e) {
         fwrite(STDERR, "⛔ poivre refusé ({$e->reason}) : {$e->getMessage()}\n");

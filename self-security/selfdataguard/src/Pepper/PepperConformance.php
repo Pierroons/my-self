@@ -9,8 +9,9 @@ use Throwable;
 
 /**
  * The duties of PepperSource, played against an implementation: the vectors
- * a second implementation wrote (`tests/vecteurs-poivre.json`), usage by
- * usage, and the refusal of a source that cannot answer.
+ * a second implementation wrote (`src/Pepper/vecteurs-poivre.json`, one of
+ * whose cases carries zero bytes in its pre-images), usage by usage, and the
+ * refusal of a source that cannot answer, under each usage.
  *
  * A source right under one usage and wrong under another — a cache keyed on
  * the data without the usage, a route that sends one usage elsewhere — seals
@@ -27,7 +28,7 @@ use Throwable;
  */
 final class PepperConformance
 {
-    private const VECTORS = __DIR__ . '/../../tests/vecteurs-poivre.json';
+    private const VECTORS = __DIR__ . '/vecteurs-poivre.json';
 
     private function __construct()
     {
@@ -47,7 +48,7 @@ final class PepperConformance
             $salt   = (string) hex2bin($case['sel_compte_hex']);
             $expected = ['check' => [$case['attendu_check'], static fn (): string => Pepper::check($source)]];
             foreach ($case['attendu_sonde'] as $usage => $probe) {
-                $expected["probe under {$usage}"] = [$probe, static fn (): string => bin2hex($source->mac($usage, ''))];
+                $expected["probe under {$usage}"] = [$probe, static fn (): string => bin2hex($source->mac($usage, Pepper::PROBE))];
             }
             $expected += [
                 'lock input of wrap_pwd' => [$case['attendu_entree_wrap_pwd'],
@@ -68,30 +69,40 @@ final class PepperConformance
                 }
             }
         }
-        $results[] = self::down($make, (string) hex2bin($vectors['cas'][0]['poivre_hex']));
+        array_push($results, ...self::down($make, (string) hex2bin($vectors['cas'][0]['poivre_hex'])));
         return $results;
     }
 
-    /** @return array{case: string, outcome: string, detail: string} */
+    /**
+     * A source that cannot answer, under each usage: one that throws under the
+     * check and falls back on something under another usage seals locks
+     * nothing opens.
+     *
+     * @return list<array{case: string, outcome: string, detail: string}>
+     */
     private static function down(callable $make, string $pepper): array
     {
-        $case = 'down: a source that cannot answer throws PepperUnavailableException';
         try {
             $source = $make($pepper, true);
         } catch (PepperFileException | PepperUnavailableException) {
-            return self::result($case, true, '');
+            return [self::result('down: a source that cannot answer refuses to be built', true, '')];
         } catch (Throwable $e) {
-            return self::result($case, false, 'building it threw ' . get_class($e));
+            return [self::result('down: a source that cannot answer refuses to be built, or throws', false, 'building it threw ' . get_class($e))];
         }
-        $source = self::source($source);
-        try {
-            $source->mac(Pepper::USAGE_CHECK, '');
-            return self::result($case, false, 'it answered');
-        } catch (PepperUnavailableException) {
-            return self::result($case, true, '');
-        } catch (Throwable $e) {
-            return self::result($case, false, 'it threw ' . get_class($e) . ', where the contract names PepperUnavailableException');
+        $source  = self::source($source);
+        $results = [];
+        foreach (Pepper::USAGES as $usage) {
+            $case = "down: under {$usage}, a source that cannot answer throws PepperUnavailableException";
+            try {
+                $source->mac($usage, Pepper::PROBE);
+                $results[] = self::result($case, false, 'it answered');
+            } catch (PepperUnavailableException) {
+                $results[] = self::result($case, true, '');
+            } catch (Throwable $e) {
+                $results[] = self::result($case, false, 'it threw ' . get_class($e) . ', where the contract names PepperUnavailableException');
+            }
         }
+        return $results;
     }
 
     private static function source(mixed $source): PepperSource

@@ -634,7 +634,7 @@ final class SqliteAdapter implements StorageInterface, ErasesArchives, TracesLos
             $package = $this->package($row, $userId);
             $out[] = [
                 'id'         => (string) $row['archive_id'],
-                'archivedAt' => new DateTimeImmutable((string) $row['archived_at']),
+                'archivedAt' => self::dateOf('archived_at', $row['archived_at']),
                 'locks'      => $this->locksOf($package['vault']),
             ];
         }
@@ -681,7 +681,7 @@ final class SqliteAdapter implements StorageInterface, ErasesArchives, TracesLos
         $unreadable = $unreadable || !$fieldsRead;
         return new ArchivedVault(
             archiveId:        (string) $row['archive_id'],
-            archivedAt:       new DateTimeImmutable((string) $row['archived_at']),
+            archivedAt:       self::dateOf('archived_at', $row['archived_at']),
             record:           $this->rowToVault(['user_id' => $userId] + $package['vault']),
             kdfOpslimit:      (int) $package['kdf']['opslimit'],
             kdfMemlimit:      (int) $package['kdf']['memlimit'],
@@ -917,7 +917,7 @@ final class SqliteAdapter implements StorageInterface, ErasesArchives, TracesLos
         $stmt->execute([':uid' => $userId]);
         $row = $stmt->fetch();
         $stmt->closeCursor();
-        return $row === false ? null : ['by' => (string) $row['frozen_by'], 'at' => new DateTimeImmutable((string) $row['frozen_at'])];
+        return $row === false ? null : ['by' => (string) $row['frozen_by'], 'at' => self::dateOf('frozen_at', $row['frozen_at'])];
     }
 
     public function eraseAccount(string $userId): int
@@ -964,7 +964,7 @@ final class SqliteAdapter implements StorageInterface, ErasesArchives, TracesLos
             $out[] = [
                 'userId'     => (string) $row['user_id'],
                 'id'         => (string) $row['archive_id'],
-                'archivedAt' => new DateTimeImmutable((string) $row['archived_at']),
+                'archivedAt' => self::dateOf('archived_at', $row['archived_at']),
             ];
         }
         return $out;
@@ -979,7 +979,7 @@ final class SqliteAdapter implements StorageInterface, ErasesArchives, TracesLos
         while ($row = $stmt->fetch()) {
             $package = json_decode((string) $row['package'], true);
             $fields  = is_array($package) && is_array($package['fields']['private'] ?? null) ? $package['fields']['private'] : [];
-            $until   = (new DateTimeImmutable((string) $row['archived_at']))->modify('+' . RecoveryTickets::RETURN_WINDOW . ' seconds');
+            $until   = self::dateOf('archived_at', $row['archived_at'])->modify('+' . RecoveryTickets::RETURN_WINDOW . ' seconds');
             foreach ($fields as $name => $field) {
                 $index = is_array($field) ? ($field['blind_index'] ?? null) : null;
                 if (is_string($index) && !str_starts_with($index, self::LOST_INDEX)) {
@@ -1733,6 +1733,20 @@ final class SqliteAdapter implements StorageInterface, ErasesArchives, TracesLos
     /**
      * @param array<string, mixed> $row
      */
+    /**
+     * A date read from a row, or the corruption named: a column that is not a
+     * date makes a row the storage cannot read, as a salt that is not base64
+     * does — a RuntimeException, which the passes name and go on past.
+     */
+    private static function dateOf(string $column, mixed $value): DateTimeImmutable
+    {
+        try {
+            return new DateTimeImmutable((string) $value);
+        } catch (\Exception $e) {
+            throw new RuntimeException("Corrupted {$column} in DB (not a date)", 0, $e);
+        }
+    }
+
     private function rowToVault(array $row): VaultRecord
     {
         $salt = base64_decode((string) $row['user_salt'], true);
@@ -1754,8 +1768,8 @@ final class SqliteAdapter implements StorageInterface, ErasesArchives, TracesLos
             wrapPwd:   EncryptedBlob::fromBase64((string) $row['wrap_pwd']),
             wrapRecov: $row['wrap_recov'] !== null ? EncryptedBlob::fromBase64((string) $row['wrap_recov']) : null,
             wrapAdmin: $row['wrap_admin'] !== null ? EncryptedBlob::fromBase64((string) $row['wrap_admin']) : null,
-            createdAt: new DateTimeImmutable((string) $row['created_at']),
-            updatedAt: new DateTimeImmutable((string) $row['updated_at']),
+            createdAt: self::dateOf('created_at', $row['created_at']),
+            updatedAt: self::dateOf('updated_at', $row['updated_at']),
             wrapPhrase: $row['wrap_phrase'] !== null ? EncryptedBlob::fromBase64((string) $row['wrap_phrase']) : null,
             revision:   (int) ($row['revision'] ?? 0),
             // An archive package written before 0.6.0 carries no profile columns.
@@ -1803,8 +1817,8 @@ final class SqliteAdapter implements StorageInterface, ErasesArchives, TracesLos
                 userId:    (string) $row['user_id'],
                 wrapUser:  EncryptedBlob::fromBase64((string) $row['wrap_user']),
                 wrapAdmin: $wrapAdmin,
-                createdAt: new DateTimeImmutable((string) $row['created_at']),
-                updatedAt: new DateTimeImmutable((string) $row['updated_at']),
+                createdAt: self::dateOf('created_at', $row['created_at']),
+                updatedAt: self::dateOf('updated_at', $row['updated_at']),
                 revision:  (int) $revision,
                 adminKey:  $adminKey,
             );

@@ -25,6 +25,8 @@ use Pierroons\SelfDataGuard\Crypto\Primitives;
 use Pierroons\SelfDataGuard\Fields\BlindIndex;
 use Pierroons\SelfDataGuard\Pepper\LocalPepperFile;
 use Pierroons\SelfDataGuard\Pepper\Pepper;
+use Pierroons\SelfDataGuard\Pepper\PepperSource;
+use Pierroons\SelfDataGuard\Pepper\RemotePepperSource;
 use Pierroons\SelfDataGuard\SelfDataGuard;
 use Pierroons\SelfDataGuard\Storage\SqliteAdapter;
 use Pierroons\SelfDataGuard\Throttle\NoThrottle;
@@ -149,6 +151,19 @@ function sealedBare(string $key, string $user): VaultRecord
 {
     $r = (new UserVault())->register($user, PWD, hash('sha256', "{$user}-memorized"), PHRASE)['record'];
     return $r->withProfileSeal(ProfileSeal::of(ProfileSeal::key($key), $r, $r->kdfOpslimit, $r->kdfMemlimit));
+}
+
+/** A pepper source on another machine: the computations of $inner, checked at the first use. */
+final class RemoteBench implements RemotePepperSource
+{
+    public function __construct(private readonly PepperSource $inner)
+    {
+    }
+
+    public function mac(string $usage, string $data): string
+    {
+        return $this->inner->mac($usage, $data);
+    }
 }
 
 /** A second pepper, another file. */
@@ -279,10 +294,9 @@ $layered->lockState('u2', Lock::Memorized) === 'native' && $layered->lockState('
     && $layered->loginWithMemorized('u2', $memo('u2'))->userId === 'u2'
     ? ok('recover() by the memorized secret, once the upgrade is over: both locks native, and the memorized secret still opens')
     : ko('recover() did not seal the locks native', $layered->lockState('u2', Lock::Memorized));
-$r = SelfDataGuard::unlayPepper($old, $key, benchPepper());
-in_array(true, array_map(static fn (string $u): bool => str_starts_with($u, 'u2 '), $r['refused']), true)
-    ? ok('the inverse pass names a vault whose lock is native, and leaves it')
-    : ko('the inverse pass took a native lock for a layered one', json_encode($r));
+verdict('the inverse pass names a vault whose lock is native, and leaves it', 'the inverse pass took a native lock for a layered one',
+    fn () => in_array(true, array_map(static fn (string $u): bool => str_starts_with($u, 'u2 '),
+        ($r = SelfDataGuard::unlayPepper($old, $key, benchPepper()))['refused']), true) ? true : $r);
 
 // -----------------------------------------------------------------------------
 
@@ -343,6 +357,25 @@ verdict('unlayer under another pepper is refused, and the layers stay', 'unlayer
         && SelfDataGuard::pepperStatus($cutAll, $key, benchPepper())['layer'] === 2);
 
 // -----------------------------------------------------------------------------
+
+section('A pepper lost while a pass was cut short: replaced, then the pass finishes under the new one');
+
+$cutLost  = oldStore("{$work}/cut-lost.sqlite", $key, ['k1']);
+$cutCheck = Pepper::check(benchPepper());
+$cutLost->claimSetting(SelfDataGuard::SETTING_PEPPER_PASS, $cutCheck);
+$found = otherPepper($work, 'found-after-cut');
+verdict('replace takes the pepper of a pass cut short for the one lost, and records the new one for the pass',
+    'a pepper lost while its pass was cut short could not be replaced',
+    fn () => ($r = SelfDataGuard::replaceLostPepper($cutLost, $key, $found, $cutCheck))['check'] === Pepper::check($found)
+        && $cutLost->loadSetting(SelfDataGuard::SETTING_PEPPER_PASS) === Pepper::check($found)
+        && $cutLost->loadSetting(SelfDataGuard::SETTING_PEPPER) === null
+        && array_column(SelfDataGuard::lostPeppers($cutLost), 'check') === [$cutCheck] ? true : $r);
+verdict('run again, replace finishes and records nothing twice', 'replace run again did not answer as done',
+    fn () => SelfDataGuard::replaceLostPepper($cutLost, $key, $found, $cutCheck)['check'] === Pepper::check($found)
+        && count(SelfDataGuard::lostPeppers($cutLost)) === 1);
+verdict('the pass then runs under the new pepper, lays the lock and records the pepper', 'the pass could not finish under the new pepper',
+    fn () => ($r = SelfDataGuard::adoptPepper($cutLost, $key, $found))['vaults'] === 1 && $r['refused'] === []
+        && $cutLost->loadSetting(SelfDataGuard::SETTING_PEPPER) === Pepper::check($found) ? true : $r);
 
 section('An archive written before 0.7.0: the pass seals it, and lays the pepper over it');
 
@@ -405,6 +438,11 @@ verdict('adopt lays every row it reads, and names each vault, archive and list o
         && str_starts_with($r['unread'][2], 'r4/* (') && str_starts_with($r['unread'][3], 'r5 (') ? true : $r);
 verdict('status counts what it reads, and names what it cannot', 'one unreadable row stopped status',
     fn () => ($s = SelfDataGuard::pepperStatus($rows, $key, benchPepper()))['layer'] === 6 && count($s['unread']) === 4 ? true : $s);
+$dates = oldStore("{$work}/dates.sqlite", $key, ['t1', 't2']);
+(new PDO('sqlite:' . "{$work}/dates.sqlite"))->exec("UPDATE selfdataguard_vaults SET created_at = 'pas une date' WHERE user_id = 't1'");
+verdict('a vault whose date is not a date is named, and the pass lays the others', 'a date that is not one stopped the whole pass',
+    fn () => ($r = SelfDataGuard::adoptPepper($dates, $key, benchPepper()))['vaults'] === 1 && count($r['unread']) === 1
+        && str_starts_with($r['unread'][0], 't1 (') ? true : $r);
 
 // -----------------------------------------------------------------------------
 
@@ -491,6 +529,66 @@ verdict('a replacement cut before its last write: the new pepper still refused, 
             ?: "cut={$cut} still={$still}";
     });
 
+section('The end of the upgrade waits for the pepper, and for the pass to have laid everything');
+
+$newInstall = new SqliteAdapter('sqlite::memory:');
+new SelfDataGuard($newInstall, $key, benchPepper(), PepperForms::LayeredOnly, throttle: new NoThrottle());
+verdict('a new installation under LayeredOnly records the end of the upgrade at once: no pass is ever to run',
+    'a new installation under LayeredOnly left the end of the upgrade unrecorded',
+    fn () => $newInstall->loadSetting(SelfDataGuard::SETTING_LAYERED_ONLY) !== null);
+
+$remote = oldStore("{$work}/end-remote.sqlite", $key, ['m1', 'm2']);
+$early  = new SelfDataGuard($remote, $key, new RemoteBench(benchPepper()), PepperForms::LayeredOnly, throttle: new NoThrottle());
+verdict('a façade on a remote source, built before the pass, is refused at its first use and records nothing',
+    'a façade on a remote source recorded the end of the upgrade before the pass',
+    fn () => thrown(fn () => $early->loginWithPassword('m1', PWD)) === InvalidArgumentException::class
+        && $remote->loadSetting(SelfDataGuard::SETTING_LAYERED_ONLY) === null);
+verdict('the pass then lays every lock of that database', 'the pass refused the locks of a database a remote façade had touched',
+    fn () => ($r = SelfDataGuard::adoptPepper($remote, $key, benchPepper()))['vaults'] === 2 && $r['refused'] === [] ? true : $r);
+verdict('once everything is laid, a remote façade under LayeredOnly records the end at its first use',
+    'a remote façade recorded nothing once the pass was done',
+    fn () => (new SelfDataGuard($remote, $key, new RemoteBench(benchPepper()), PepperForms::LayeredOnly, throttle: new NoThrottle()))
+        ->loginWithPassword('m1', PWD)->userId === 'm1'
+        && $remote->loadSetting(SelfDataGuard::SETTING_LAYERED_ONLY) !== null);
+
+$left = oldStore("{$work}/end-left.sqlite", $key, ['f1', 'f2']);
+$left->freezeVault($left->loadVault('f2')->generation(), 'arbiter', new DateTimeImmutable());
+SelfDataGuard::adoptPepper($left, $key, benchPepper());
+new SelfDataGuard($left, $key, benchPepper(), PepperForms::LayeredOnly, throttle: new NoThrottle());
+verdict('a vault the pass left frozen holds the end back: a façade under LayeredOnly records nothing',
+    'the end of the upgrade was recorded while a frozen vault was left bare',
+    fn () => $left->loadSetting(SelfDataGuard::SETTING_LAYERED_ONLY) === null);
+$left->unfreezeVault($left->loadVault('f2')->generation());
+verdict('the window closed, the pass run again lays the vault it had left', 'the pass took the vault it had left for a row put back',
+    fn () => ($r = SelfDataGuard::adoptPepper($left, $key, benchPepper()))['vaults'] === 1 && $r['refused'] === [] ? true : $r);
+new SelfDataGuard($left, $key, benchPepper(), PepperForms::LayeredOnly, throttle: new NoThrottle());
+verdict('then the first façade under LayeredOnly records the end', 'nothing recorded the end once the pass had laid everything',
+    fn () => $left->loadSetting(SelfDataGuard::SETTING_LAYERED_ONLY) !== null);
+verdict('the inverse pass is refused once the end is recorded, and the layers stay', 'the inverse pass ran after the end of the upgrade',
+    fn () => thrown(fn () => SelfDataGuard::unlayPepper($left, $key, benchPepper())) === InvalidArgumentException::class
+        && ($st = SelfDataGuard::pepperStatus($left, $key, benchPepper()))['bare'] === 0 && $st['layer'] === 4 ? true : ($st ?? null));
+
+$undone = oldStore("{$work}/end-undone.sqlite", $key, ['g1']);
+SelfDataGuard::adoptPepper($undone, $key, benchPepper());
+SelfDataGuard::unlayPepper($undone, $key, benchPepper());
+new SelfDataGuard($undone, $key, benchPepper(), PepperForms::LayeredOnly, throttle: new NoThrottle());
+verdict('after the inverse pass, a façade under LayeredOnly records nothing until the pass runs again',
+    'the end was recorded over locks the inverse pass had left bare',
+    fn () => $undone->loadSetting(SelfDataGuard::SETTING_LAYERED_ONLY) === null);
+
+$wiped    = oldStore("{$work}/end-wiped.sqlite", $key, ['h1', 'h2']);
+$h1Before = $wiped->loadVault('h1');
+SelfDataGuard::adoptPepper($wiped, $key, benchPepper());
+new SelfDataGuard($wiped, $key, benchPepper(), PepperForms::LayeredOnly, throttle: new NoThrottle());
+$wiped->updateVault(atRevision($h1Before, $wiped->loadVault('h1')->revision));
+(new PDO('sqlite:' . "{$work}/end-wiped.sqlite"))->exec(
+    "DELETE FROM selfdataguard_settings WHERE name = '" . SelfDataGuard::SETTING_LAYERED_ONLY . "'"
+);
+verdict('the end declared by the operator holds without its setting: a row put back is named, and nothing is laid',
+    'with its setting removed, the pass laid a row put back although the operator declared the end',
+    fn () => ($r = SelfDataGuard::adoptPepper($wiped, $key, benchPepper(), declaredOver: true))['vaults'] === 0
+        && count($r['refused']) === 1 && str_starts_with($r['refused'][0], 'h1 (') ? true : $r);
+
 // -----------------------------------------------------------------------------
 
 section('bin/pepper.php adopt, status and unlayer');
@@ -540,6 +638,31 @@ $binRows = oldStore("{$work}/bin-rows.sqlite", $key, ['y1', 'y2']);
 $rc === 2 && str_contains($out, 'y1') && str_contains($out, 'coffre(s) vivant(s)') && $rc2 === 2 && str_contains($out2, 'y1')
     ? ok('adopt and status: 2, naming the row they cannot read, after laying and counting the others')
     : ko('a row adopt cannot read was not named', "adopt={$rc} {$out} status={$rc2} {$out2}");
+
+section('bin/pepper.php: the end of the upgrade, declared by the operator');
+
+$declStore = oldStore("{$work}/bin-decl.sqlite", $key, ['d1', 'd2']);
+$declEnv   = ['DATAGUARD_DB' => "{$work}/bin-decl.sqlite", 'DATAGUARD_BLINDKEY_PATH' => $keyFile];
+$d1Before  = $declStore->loadVault('d1');
+[$rc] = $run(['adopt', $pepperFile], $declEnv + ['DATAGUARD_PEPPER_FORMS' => 'peut-etre']);
+$rc === 3 && $declStore->loadSetting(SelfDataGuard::SETTING_PEPPER) === null
+    ? ok('adopt with DATAGUARD_PEPPER_FORMS neither layered-only nor accept-bare: 3, nothing written')
+    : ko('adopt ran under a declaration it does not know', "rc={$rc}");
+$run(['adopt', $pepperFile], $declEnv);
+$filePepper = new LocalPepperFile($pepperFile, '');
+new SelfDataGuard($declStore, $key, $filePepper, PepperForms::LayeredOnly, throttle: new NoThrottle());
+[$rc, $out] = $run(['unlayer', $pepperFile], $declEnv);
+$rc === 2 && SelfDataGuard::pepperStatus($declStore, $key, $filePepper)['bare'] === 0
+    ? ok('unlayer once the end of the upgrade is recorded: 2, and the layers stay')
+    : ko('unlayer ran after the end of the upgrade', "rc={$rc} {$out}");
+$declStore->updateVault(atRevision($d1Before, $declStore->loadVault('d1')->revision));
+(new PDO('sqlite:' . "{$work}/bin-decl.sqlite"))->exec(
+    "DELETE FROM selfdataguard_settings WHERE name = '" . SelfDataGuard::SETTING_LAYERED_ONLY . "'"
+);
+[$rc, $out] = $run(['adopt', $pepperFile], $declEnv + ['DATAGUARD_PEPPER_FORMS' => 'layered-only']);
+$rc === 2 && str_contains($out, 'd1') && SelfDataGuard::pepperStatus($declStore, $key, $filePepper)['bare'] === 2
+    ? ok('adopt under DATAGUARD_PEPPER_FORMS=layered-only, the setting removed: 2, the row put back named and left bare')
+    : ko('adopt laid a row put back although the operator declared the end', "rc={$rc} {$out}");
 
 section('bin/pepper.php replace, once the pepper is lost');
 

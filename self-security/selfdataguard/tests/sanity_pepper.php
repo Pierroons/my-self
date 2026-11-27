@@ -59,16 +59,20 @@ function section(string $title): void
 $work = sys_get_temp_dir() . '/sdg-pepper-' . bin2hex(random_bytes(4));
 mkdir($work, 0o700);
 register_shutdown_function(static function () use ($work): void {
-    foreach (glob("{$work}/{,.}*", GLOB_BRACE) ?: [] as $f) {
-        if (is_dir($f) && !is_link($f) && !in_array(basename($f), ['.', '..'], true)) {
-            array_map('unlink', glob("{$f}/*") ?: []);
-            @rmdir($f);
-        } elseif (!is_dir($f) || is_link($f)) {
-            @chmod($f, 0o600);
-            @unlink($f);
+    $erase = static function (string $path) use (&$erase): void {
+        if (is_dir($path) && !is_link($path)) {
+            foreach (scandir($path) ?: [] as $entry) {
+                if ($entry !== '.' && $entry !== '..') {
+                    $erase("{$path}/{$entry}");
+                }
+            }
+            @rmdir($path);
+            return;
         }
-    }
-    @rmdir($work);
+        @chmod($path, 0o600);
+        @unlink($path);
+    };
+    $erase($work);
 });
 
 /** A pepper file with these contents and this mode, in the work directory. */
@@ -93,7 +97,15 @@ $refusal = static function (callable $make): ?string {
 
 section('The form — the library and a second implementation give the same values');
 
-$vectors = json_decode((string) file_get_contents(__DIR__ . '/vecteurs-poivre.json'), true);
+$vectors = json_decode((string) file_get_contents(__DIR__ . '/../src/Pepper/vecteurs-poivre.json'), true);
+$vectors['sonde_hex'] === bin2hex(Pepper::PROBE)
+    ? ok('the probe of the check is the one the second implementation wrote')
+    : ko('the probe of the check differs from the second implementation', bin2hex(Pepper::PROBE));
+$zeroLed = array_filter($vectors['cas'], static fn (array $c): bool => str_starts_with($c['attendu_pre_mot_de_passe'], '00')
+    && str_starts_with($c['attendu_pre_mot_memorise'], '00') && str_starts_with($c['attendu_pre_couche'], '00'));
+$zeroLed !== [] && str_contains(bin2hex(Pepper::PROBE), '00')
+    ? ok('a vector carries zero bytes in every pre-image, and so does the probe: a source that cuts at one is seen')
+    : ko('no vector carries a zero byte in its pre-images');
 $vectors['profil'] === ['opslimit' => Primitives::ARGON2_OPSLIMIT, 'memlimit' => Primitives::ARGON2_MEMLIMIT]
     ? ok('the vectors were written under the profile of the library')
     : ko('the vectors were written under another profile', json_encode($vectors['profil']));
@@ -105,7 +117,9 @@ foreach ($vectors['cas'] as $i => $case) {
     $inRecov = Pepper::lockInput($source, Pepper::USAGE_WRAP_RECOV, $salt, $case['mot_memorise']);
     $got = [
         'check'                   => Pepper::check($source),
+        'pre of the password'     => bin2hex(Pepper::pre($salt, $case['mot_de_passe'])),
         'pre of the memorized'    => bin2hex(Pepper::pre($salt, $case['mot_memorise'])),
+        'pre of the layer'        => bin2hex(Pepper::pre($salt, '')),
         'input of wrap_pwd'       => $inPwd,
         'input of wrap_recov'     => $inRecov,
         'key of wrap_pwd'         => bin2hex(Primitives::deriveFromPassword($inPwd, $salt)),
@@ -115,12 +129,14 @@ foreach ($vectors['cas'] as $i => $case) {
     ];
     $expected = [];
     foreach ($case['attendu_sonde'] as $usage => $probe) {
-        $got["probe under {$usage}"]      = bin2hex($source->mac($usage, ''));
+        $got["probe under {$usage}"]      = bin2hex($source->mac($usage, Pepper::PROBE));
         $expected["probe under {$usage}"] = $probe;
     }
     $expected += [
         'check'                   => $case['attendu_check'],
+        'pre of the password'     => $case['attendu_pre_mot_de_passe'],
         'pre of the memorized'    => $case['attendu_pre_mot_memorise'],
+        'pre of the layer'        => $case['attendu_pre_couche'],
         'input of wrap_pwd'       => $case['attendu_entree_wrap_pwd'],
         'input of wrap_recov'     => $case['attendu_entree_wrap_recov'],
         'key of wrap_pwd'         => $case['attendu_cle_wrap_pwd'],
@@ -136,10 +152,11 @@ foreach ($vectors['cas'] as $i => $case) {
 }
 
 // Computed apart from both, on the first case's inputs: the lock input and the
-// layer key during the design review, the check with openssl from a shell.
+// layer key during the design review, the check with openssl from a shell (each
+// HMAC over the probe by `openssl dgst -sha256 -mac HMAC`, then SHA-256 of the five).
 $first = $vectors['cas'][0];
 [$first['attendu_check'], $first['attendu_entree_wrap_recov'], $first['attendu_cle_couche_wrap_recov']] === [
-    'e3f84ad9fe6bf99d92e19c881f44eca8',
+    'c96f7cb5da513ec84e909ef0c4d2653b',
     'ba5aa0fea73210aa66a5d071fd43523d8df8b4329b4f76d90eec5a50846c34e8',
     'a649bb95e6cd73237156f0ad5096246f97600fd26af4815cdf670b6d1d850bf8',
 ] ? ok('the first case gives the values a third implementation gave')
@@ -256,11 +273,57 @@ final class DataKeyedCacheSource implements PepperSource
     }
 }
 
+/** A source that cuts its data at the first zero byte, as a source that reads it as a C string does. */
+final class ZeroCutSource implements PepperSource
+{
+    public function __construct(private readonly PepperSource $inner)
+    {
+    }
+
+    public function mac(string $usage, string $data): string
+    {
+        $cut = strpos($data, "\0");
+        return $this->inner->mac($usage, $cut === false ? $data : substr($data, 0, $cut));
+    }
+}
+
+/** A cache keyed on the data alone that lets empty data through: the probe on empty data saw nothing. */
+final class EmptyPassingCacheSource implements PepperSource
+{
+    /** @var array<string, string> */
+    private array $seen = [];
+
+    public function __construct(private readonly PepperSource $inner)
+    {
+    }
+
+    public function mac(string $usage, string $data): string
+    {
+        return $data === '' ? $this->inner->mac($usage, $data) : ($this->seen[$data] ??= $this->inner->mac($usage, $data));
+    }
+}
+
+/** Right on empty data, wrong under $skewed on any other: a probe on empty data saw nothing. */
+final class SkewedOnDataSource implements PepperSource
+{
+    public function __construct(private readonly PepperSource $right, private readonly PepperSource $other, private readonly string $skewed)
+    {
+    }
+
+    public function mac(string $usage, string $data): string
+    {
+        return ($usage === $this->skewed && $data !== '' ? $this->other : $this->right)->mac($usage, $data);
+    }
+}
+
 /** A source on another machine, as the bench sees it: each usage it is asked, in order, answered after $delay µs. */
 final class CountedRemoteSource implements RemotePepperSource
 {
     /** @var list<string> */
     public array $asked = [];
+
+    /** @var list<array{string, string}> the usage and the data of each computation */
+    public array $data = [];
 
     public function __construct(private readonly PepperSource $inner, private readonly int $delay = 0)
     {
@@ -269,6 +332,7 @@ final class CountedRemoteSource implements RemotePepperSource
     public function mac(string $usage, string $data): string
     {
         $this->asked[] = $usage;
+        $this->data[]  = [$usage, $data];
         usleep($this->delay);
         return $this->inner->mac($usage, $data);
     }
@@ -300,6 +364,24 @@ try {
     ko('a cache keyed on the data alone was taken for the pepper recorded');
 } catch (InvalidArgumentException) {
     ok('a cache keyed on the data alone, without the usage, gives another check, and is refused');
+}
+foreach ([
+    'a source that cuts its data at the first zero byte'   => new ZeroCutSource($right),
+    'a cache keyed on the data that lets empty data through' => new EmptyPassingCacheSource($right),
+    'a source wrong under wrap-pwd on any data but empty'   => new SkewedOnDataSource($right, $other, Pepper::USAGE_WRAP_PWD),
+] as $what => $source) {
+    try {
+        new SelfDataGuard($store, $blindKey, $source, PepperForms::LayeredOnly, throttle: new NoThrottle());
+        ko("{$what} was taken for the pepper recorded");
+    } catch (InvalidArgumentException) {
+        ok("{$what} gives another check, and is refused");
+    }
+}
+try {
+    new SelfDataGuard(new SqliteAdapter('sqlite::memory:'), $blindKey, new DataKeyedCacheSource($right), PepperForms::LayeredOnly, throttle: new NoThrottle());
+    ko('on a database that recorded no pepper yet, a cache keyed on the data alone recorded its check');
+} catch (InvalidArgumentException) {
+    ok('on a database that recorded no pepper yet, a source that answers two usages alike is refused all the same');
 }
 $skewedRemote = new SelfDataGuard(
     $store, $blindKey, new CountedRemoteSource(new SkewedSource($right, $other, Pepper::USAGE_WRAP_PWD_LAYER)),
@@ -344,6 +426,33 @@ foreach (['password' => $byPassword, 'memorized word' => $byWord] as $lock => $d
         ? ok("by the {$lock}: the same " . count(reset($seen)) . ' computations, in the same order, for ' . implode(', ', array_keys($doors)))
         : ko("by the {$lock}: the source is asked differently", json_encode(array_map('count', $seen)));
 }
+/** What a fresh façade sends a remote source through $door, the check of the pepper left out. */
+$sent = static function (callable $door) use ($store, $blindKey, $right): array {
+    $source = new CountedRemoteSource($right);
+    try {
+        $door(new SelfDataGuard($store, $blindKey, $source, PepperForms::LayeredOnly, throttle: new NoThrottle()));
+    } catch (Throwable) {
+    }
+    return array_values(array_filter($source->data, static fn (array $c): bool => $c[0] !== Pepper::USAGE_CHECK));
+};
+foreach ([
+    'an account that does not exist' => fn (SelfDataGuard $dg) => $dg->loginWithPassword('nobody', 'pepper-bench-password-1'),
+    'an account that exists'         => fn (SelfDataGuard $dg) => $dg->loginWithPassword('alice', 'not-the-password-01'),
+    'an archive that does not exist' => fn (SelfDataGuard $dg) => $dg->openArchive($dg->loginWithPassword('alice', 'pepper-bench-password-1'), 'no-such-archive', Lock::Password, 'pepper-bench-password-1'),
+] as $what => $door) {
+    $sent($door) === $sent($door)
+        ? ok("{$what}: two tries send the source the same data — it cannot tell an unknown name from a known one")
+        : ko("{$what}: two tries send the source different data, which tells an unknown name from a known one");
+}
+$sent($byPassword['an account that does not exist']) !== $sent(fn (SelfDataGuard $dg) => $dg->loginWithPassword('nobody-else', 'pepper-bench-password-1'))
+    ? ok('two unknown names send different data, as two accounts do')
+    : ko('every unknown name sends the same data, which tells them from accounts');
+$unknownArchive = static fn (string $archiveId): callable => fn (SelfDataGuard $dg)
+    => $dg->openArchive($dg->loginWithPassword('alice', 'pepper-bench-password-1'), $archiveId, Lock::Password, 'pepper-bench-password-1');
+$sent($unknownArchive('no-such-archive')) !== $sent($unknownArchive('no-other-archive'))
+    ? ok('two unknown archives of one account send different data, as two archives do')
+    : ko('every unknown archive of an account sends the same data, which tells them from archives');
+
 /** The median time of $door, on a fresh façade each time, under a source that answers in 60 ms. */
 $median = static function (callable $door) use ($store, $blindKey, $right): float {
     $times = [];
@@ -399,9 +508,27 @@ $fallback = new class implements PepperSource {
     }
 };
 $fallbackCases = $failing(static fn (string $pepper, bool $down): PepperSource => $down ? $fallback : $holding($pepper));
-$fallbackCases === ['down: a source that cannot answer throws PepperUnavailableException']
-    ? ok('a source that answers when it cannot reach its pepper fails on that alone')
+$fallbackCases === array_map(static fn (string $u): string => "down: under {$u}, a source that cannot answer throws PepperUnavailableException", Pepper::USAGES)
+    ? ok('a source that answers when it cannot reach its pepper fails on that alone, under every usage')
     : ko('a source that falls back on something was not named as such', json_encode($fallbackCases));
+$checkOnly = new class implements PepperSource {
+    public function mac(string $usage, string $data): string
+    {
+        if ($usage === Pepper::USAGE_CHECK) {
+            throw new \Pierroons\SelfDataGuard\Pepper\PepperUnavailableException('down');
+        }
+        return hash_hmac('sha256', $data, 'a local fallback', true);
+    }
+};
+$checkOnlyCases = $failing(static fn (string $pepper, bool $down): PepperSource => $down ? $checkOnly : $holding($pepper));
+is_array($checkOnlyCases) && in_array('down: under selfdataguard/wrap-pwd, a source that cannot answer throws PepperUnavailableException', $checkOnlyCases, true)
+    && !in_array('down: under check, a source that cannot answer throws PepperUnavailableException', $checkOnlyCases, true)
+    ? ok('a source that throws under the check and falls back under another usage fails on that usage')
+    : ko('a source that falls back outside the check was taken for conformant', json_encode($checkOnlyCases));
+$zeroCases = $failing(static fn (string $pepper, bool $down): PepperSource => $down ? new LocalPepperFile("{$work}/no-such-pepper", '') : new ZeroCutSource($holding($pepper)));
+is_array($zeroCases) && in_array('pre-images that begin with a zero byte: lock input of wrap_pwd', $zeroCases, true)
+    ? ok('a source that cuts its data at the first zero byte fails on the vector that carries one')
+    : ko('a source that cuts its data at the first zero byte was taken for conformant', json_encode($zeroCases));
 
 $conformance = static function (string $factory): array {
     $process = proc_open([PHP_BINARY, __DIR__ . '/../bin/pepper-conformance.php', $factory], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
@@ -434,6 +561,28 @@ $rc === 0 && str_contains($out, 'Conforme.')
     : ko('pepper-conformance did not find LocalPepperFile conformant', "rc={$rc} {$out}");
 [$rc] = $conformance("{$work}/factory-none.php");
 $rc === 3 ? ok('pepper-conformance: 3 for a file that returns no factory') : ko('a file without a factory did not exit 3', "rc={$rc}");
+// The library as a host lays it out: src/ and bin/, without tests/.
+$deployed = "{$work}/deployed";
+foreach (['src', 'src/Pepper', 'bin'] as $dir) {
+    @mkdir("{$deployed}/{$dir}", 0o700, true);
+}
+$copy = static function (string $from, string $to) use (&$copy): void {
+    foreach (scandir($from) ?: [] as $entry) {
+        if ($entry === '.' || $entry === '..') {
+            continue;
+        }
+        is_dir("{$from}/{$entry}") ? (@mkdir("{$to}/{$entry}", 0o700) || true) && $copy("{$from}/{$entry}", "{$to}/{$entry}") : copy("{$from}/{$entry}", "{$to}/{$entry}");
+    }
+};
+$copy(__DIR__ . '/../src', "{$deployed}/src");
+copy(__DIR__ . '/../bin/pepper-conformance.php', "{$deployed}/bin/pepper-conformance.php");
+file_put_contents("{$work}/factory-deployed.php", str_replace($autoload, var_export("{$deployed}/src/autoload.php", true), (string) file_get_contents("{$work}/factory-local.php")));
+$process = proc_open([PHP_BINARY, "{$deployed}/bin/pepper-conformance.php", "{$work}/factory-deployed.php"], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+$out = stream_get_contents($pipes[1]) . stream_get_contents($pipes[2]);
+$rc  = proc_close($process);
+$rc === 0 && str_contains($out, 'Conforme.') && !is_dir("{$deployed}/tests")
+    ? ok('pepper-conformance in a tree laid out without tests/: 0 for LocalPepperFile')
+    : ko('pepper-conformance needs tests/ to judge a source', "rc={$rc} {$out}");
 
 // -----------------------------------------------------------------------------
 

@@ -584,6 +584,20 @@ foreach (['a text' => "'un'", 'a real' => '1.5', 'a blob' => "x'01'", 'the large
     }
 }
 $revPdo->exec("UPDATE selfdataguard_vaults SET revision = 0 WHERE user_id = 'user-rev-type'");
+foreach (['created_at', 'updated_at'] as $column) {
+    $revPdo->exec("UPDATE selfdataguard_vaults SET {$column} = 'pas une date' WHERE user_id = 'user-rev-type'");
+    try {
+        $revStore->loadVault('user-rev-type');
+        ko("a {$column} that is not a date was read");
+    } catch (RuntimeException $e) {
+        str_contains($e->getMessage(), "Corrupted {$column}")
+            ? ok("a {$column} that is not a date is refused at the read as a RuntimeException, which names it")
+            : ko("a {$column} that is not a date was refused for another reason", $e->getMessage());
+    } catch (Throwable $e) {
+        ko("a {$column} that is not a date escapes as " . get_class($e) . ', which no caller of the storage catches', $e->getMessage());
+    }
+    $revPdo->exec("UPDATE selfdataguard_vaults SET {$column} = '2026-01-01T00:00:00+00:00' WHERE user_id = 'user-rev-type'");
+}
 $revGen = $revStore->loadVault('user-rev-type')->generation();
 $revStore->createEscrow($revGen, new Pierroons\SelfDataGuard\Escrow\EscrowRecord(
     'user-rev-type',

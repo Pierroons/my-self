@@ -22,6 +22,7 @@ require_once __DIR__ . '/admin_fixture.php';
 require_once __DIR__ . '/storage_doubles.php';
 require_once __DIR__ . '/keeper_fixture.php';
 
+use Pierroons\SelfDataGuard\Crypto\Primitives;
 use Pierroons\SelfDataGuard\Pepper\PepperUnavailableException;
 use Pierroons\SelfDataGuard\Pepper\RemotePepperSource;
 use Pierroons\SelfDataGuard\SelfDataGuard;
@@ -285,6 +286,15 @@ $bareDg = new SelfDataGuard($bareStore, $key, benchPepper(), PepperForms::Layere
 $settles('a bare lock under LayeredOnly, given the right password: refused as a wrong secret',
     fn () => $bareDg->loginWithPassword('carol', PWD), UnlayeredLockException::class,
     'admit login-password carol | settle login-password carol Refused');
+
+// An envelope under the password that holds more than a master key — a row planted by whoever writes the database.
+$planted    = (new UserVault())->register('dora', PWD, $mot)['record'];
+$plantedKey = UserVault::keyFor(Lock::Password, PWD, $planted->userSalt, $planted->kdfOpslimit, $planted->kdfMemlimit);
+$planted    = $planted->withWrapPwd(Primitives::encrypt(random_bytes(33), $plantedKey, UserVault::wrapAadFor('dora')), $planted->updatedAt);
+$bareStore->saveVault($planted->withProfileSeal(ProfileSeal::of(ProfileSeal::key($key), $planted, $planted->kdfOpslimit, $planted->kdfMemlimit)));
+$settles('an envelope under the password that holds more than a master key: refused as a wrong secret, not as a pepper out of reach',
+    fn () => $bareDg->loginWithPassword('dora', PWD), WrongSecretException::class,
+    'admit login-password dora | settle login-password dora Refused');
 
 $downDg = new SelfDataGuard($store, $key, new DownPepper(), PepperForms::LayeredOnly, $throttle);
 $settles('the pepper out of reach: nothing told of the secret', fn () => $downDg->loginWithPassword('bob', PWD), PepperUnavailableException::class,

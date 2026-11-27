@@ -138,7 +138,12 @@ final class LockPepper
             if ($wrap === null) {
                 throw new MissingEnvelopeException($wrongSecret);
             }
-            if ($inner === null && $this->forms === PepperForms::LayeredOnly && !self::holdsAnEnvelope($wrap)) {
+            if ($inner === null && self::holdsAnEnvelope($wrap)) {
+                // A layer that does not peel — of a pepper declared lost, or a row planted by whoever writes the
+                // database — never opens as a bare envelope: the wrong secret, once the derivation is paid.
+                throw new WrongSecretException($wrongSecret);
+            }
+            if ($inner === null && $this->forms === PepperForms::LayeredOnly) {
                 throw new UnlayeredLockException($wrongSecret);
             }
             if ($native) {
@@ -167,7 +172,7 @@ final class LockPepper
         // The envelope without the pepper did not open: the diagnosis runs out
         // of the try above, so that what it throws reaches the caller as it is.
         $wrong = new WrongSecretException($wrongSecret, previous: $failure);
-        if ($onWrong !== null && ($inner !== null || !self::holdsAnEnvelope($wrap))) {
+        if ($onWrong !== null) {
             $onWrong($bare, $wrong);
         }
         throw $wrong;

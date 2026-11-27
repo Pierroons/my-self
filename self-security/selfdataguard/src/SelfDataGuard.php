@@ -111,6 +111,9 @@ final class SelfDataGuard
 
     private readonly string $sealKey;
 
+    /** The key of the salt an unknown account or archive is derived under (vainSalt()). */
+    private readonly string $vainKey;
+
     /** @var array{sign: string, box: string}|null the public keys of the keeper this façade seals escrows to, once checked */
     private ?array $keeperKeys = null;
 
@@ -131,6 +134,7 @@ final class SelfDataGuard
     public const SETTING_PEPPER_PASS    = 'selfdataguard.pepper-pass';
     public const SETTING_PEPPER_LOST    = 'selfdataguard.pepper-lost';
     public const SETTING_LAYERED_ONLY   = 'selfdataguard.pepper-layered-only';
+    public const SETTING_PEPPER_PASS_LEFT = 'selfdataguard.pepper-pass-left';
 
     /**
      * The first façade opened on an empty database records there which
@@ -152,8 +156,10 @@ final class SelfDataGuard
      * @param PepperForms $forms AcceptBare during an upgrade from 0.9.x,
      *        LayeredOnly once it is declared over, and from the start on a new
      *        installation: see PepperForms. The first façade under LayeredOnly
-     *        records the end of the upgrade in the database: the operator's
-     *        pass lays nothing more after it.
+     *        whose pepper is checked records the end of the upgrade in the
+     *        database, once the operator's pass left nothing bare behind it
+     *        and no inverse pass ran since: the pass lays nothing more after
+     *        it.
      * @param Throttle $throttle the host's brake on the doors where a secret
      *        from outside costs an Argon2id — loginWithPassword(),
      *        loginWithMemorized(), recover(), openArchive(),
@@ -255,10 +261,8 @@ final class SelfDataGuard
         if (!$pepper instanceof RemotePepperSource) {
             $this->assertPepper();
         }
-        if ($forms === PepperForms::LayeredOnly && $storage->loadSetting(self::SETTING_LAYERED_ONLY) === null) {
-            $storage->claimSetting(self::SETTING_LAYERED_ONLY, gmdate('Y-m-d\TH:i:s\Z'));
-        }
         $this->sealKey = ProfileSeal::key($blindKey);
+        $this->vainKey = hash_hkdf('sha256', $blindKey, 32, 'selfdataguard/vain-salt');
         $this->vault   = new UserVault(pepper: $this->pepper);
         $this->escrow  = new EscrowVault();
     }
@@ -942,7 +946,7 @@ final class SelfDataGuard
             $this->currentRecord($current);
             // An archive that does not exist costs the derivation of a wrong secret: the time does not tell it.
             $archive = $this->orInVain(fn (): ArchivedVault => $this->storage->loadArchive($current->userId, $archiveId)
-                ?? throw new VaultNotFoundException("No archive '{$archiveId}' for this account"), $current->userId, $lock, $oldSecret);
+                ?? throw new VaultNotFoundException("No archive '{$archiveId}' for this account"), $current->userId, $lock, $oldSecret, $archiveId);
             $this->assertSameUser($current->userId, $archive->record->userId);
             [$opslimit, $memlimit] = [$archive->kdfOpslimit, $archive->kdfMemlimit];
             if ($archive->record->profileSeal !== null || ProfileSeal::expected($archive->record)) {
@@ -2539,7 +2543,10 @@ final class SelfDataGuard
      */
     /**
      * The pepper given is the one the database recorded — recorded here on a
-     * database that holds no vault yet. Once per façade.
+     * database that holds no vault yet. Once per façade. Under LayeredOnly, the
+     * end of the upgrade is recorded here, after the check, when the operator's
+     * pass left nothing behind it (SETTING_PEPPER_PASS_LEFT): a remote source
+     * records nothing before it is checked.
      */
     private function assertPepper(): void
     {
@@ -2556,12 +2563,18 @@ final class SelfDataGuard
                 );
             }
             $held = $this->storage->claimSetting(self::SETTING_PEPPER, $check);
+            $this->storage->claimSetting(self::SETTING_PEPPER_PASS_LEFT, '[]');
         }
         if (!hash_equals($held, $check)) {
             throw new InvalidArgumentException(
                 "This pepper is not the one this database recorded (recorded {$held}, given {$check}): every lock "
                 . 'it covers was sealed under the recorded one'
             );
+        }
+        if ($this->pepper->forms === PepperForms::LayeredOnly
+            && $this->storage->loadSetting(self::SETTING_LAYERED_ONLY) === null
+            && $this->storage->loadSetting(self::SETTING_PEPPER_PASS_LEFT) === '[]') {
+            $this->storage->claimSetting(self::SETTING_LAYERED_ONLY, gmdate('Y-m-d\TH:i:s\Z'));
         }
         $this->pepperChecked = true;
     }
@@ -2604,26 +2617,31 @@ final class SelfDataGuard
      *
      * The pass records which pepper it runs under before it writes: a pass
      * under another pepper is refused. Over layers of a wrong pepper, a second
-     * layer would close every lock it covered. Once a façade has served under
-     * LayeredOnly, a bare lock is a row put back from a copy: it is named, and
-     * never laid over. A lost lock — a layer of a pepper declared lost — is
-     * named, and left.
+     * layer would close every lock it covered. Once the end of the upgrade is
+     * recorded — or declared by the operator ($declaredOver), which holds even
+     * where whoever writes the database removed the record —, a bare lock is a
+     * row put back from a copy: it is named, and never laid over. A lost lock
+     * — a layer of a pepper declared lost — is named, and left. What the pass
+     * leaves behind (frozen, refused, unread) is recorded: the end of the
+     * upgrade waits until a pass leaves nothing.
      *
      * @return array{vaults: int, archives: int, frozen: list<string>, refused: list<string>, unread: list<string>, lost: list<string>}
      *         how many live vaults and archives were laid over; the userIds left out, the rows not read, the locks lost
      * @throws InvalidArgumentException when the blind-index key or the pepper is not the one the database recorded
      */
-    public static function adoptPepper(StorageInterface $storage, #[\SensitiveParameter] string $blindKey, PepperSource $source): array
+    public static function adoptPepper(StorageInterface $storage, #[\SensitiveParameter] string $blindKey, PepperSource $source, bool $declaredOver = false): array
     {
         [$layers, $sealKey] = self::passOver($storage, $blindKey, $source);
         $check = $layers->check();
         $pass  = $storage->loadSetting(self::SETTING_PEPPER_PASS) ?? $storage->claimSetting(self::SETTING_PEPPER_PASS, $check);
         if (!hash_equals($pass, $check)) {
             throw new InvalidArgumentException(
-                "A pass under another pepper ({$pass}) was run on this database: nothing is laid over under {$check}"
+                "A pass under another pepper ({$pass}) was run on this database: nothing is laid over under {$check}. "
+                . "If that pepper is lost: bin/pepper.php replace <new file> --perdu {$pass}"
             );
         }
-        $over   = $storage->loadSetting(self::SETTING_LAYERED_ONLY);
+        $recordedOver = $storage->loadSetting(self::SETTING_LAYERED_ONLY);
+        $over   = $recordedOver !== null ? "recorded {$recordedOver}" : ($declaredOver ? 'declared by the operator' : null);
         $report = self::passReport();
         self::eachLockSet($storage, $sealKey, static function (VaultRecord $record, string $where) use ($layers, $over, &$report): ?VaultRecord {
             $laid = $record;
@@ -2638,7 +2656,7 @@ final class SelfDataGuard
                 }
                 if ($over !== null) {
                     throw new RuntimeException(
-                        "{$lock->value}: bare after the end of the upgrade, recorded {$over} — a row put back from a copy? "
+                        "{$lock->value}: bare after the end of the upgrade, {$over} — a row put back from a copy? "
                         . 'Nothing is laid over it'
                     );
                 }
@@ -2651,13 +2669,33 @@ final class SelfDataGuard
         if (!hash_equals($recorded, $check)) {
             throw new InvalidArgumentException("This database recorded the pepper {$recorded}: the pass ran under {$check}");
         }
+        self::recordPassLeft($storage, [...$report['frozen'], ...$report['refused'], ...$report['unread']]);
         return $report;
     }
 
     /**
+     * What the last pass left behind, which holds the end of the upgrade back
+     * until a pass leaves nothing.
+     *
+     * @param list<string> $left
+     */
+    private static function recordPassLeft(StorageInterface $storage, array $left): void
+    {
+        $value = json_encode(array_values($left), JSON_THROW_ON_ERROR);
+        $held  = $storage->loadSetting(self::SETTING_PEPPER_PASS_LEFT);
+        $done  = $held === null
+            ? $storage->claimSetting(self::SETTING_PEPPER_PASS_LEFT, $value) === $value
+            : $storage->replaceSetting(self::SETTING_PEPPER_PASS_LEFT, $held, $value);
+        if (!$done) {
+            throw new RuntimeException('Another pass ran meanwhile: run it again');
+        }
+    }
+
+    /**
      * The inverse pass, for a return to 0.9.x before the upgrade is declared
-     * over: every layer of this pepper taken off, the bare envelope under it
-     * put back. A native envelope has no bare one under it: its vault is
+     * over — refused once its end is recorded: every layer of this pepper taken
+     * off, the bare envelope under it put back. It holds the end of the upgrade
+     * back until the pass runs again. A native envelope has no bare one under it: its vault is
      * named, and stays. A frozen vault is left as it is and named: run it
      * again once the window has closed — until then, 0.9.x does not open it.
      * The check of the pepper stays recorded.
@@ -2672,6 +2710,14 @@ final class SelfDataGuard
     public static function unlayPepper(StorageInterface $storage, #[\SensitiveParameter] string $blindKey, PepperSource $source): array
     {
         [$layers, $sealKey] = self::passOver($storage, $blindKey, $source);
+        $over = $storage->loadSetting(self::SETTING_LAYERED_ONLY);
+        if ($over !== null) {
+            throw new InvalidArgumentException(
+                "The end of the upgrade was recorded {$over}: a native lock may stand beside the layers, and no inverse "
+                . 'pass takes the database back to 0.9.x'
+            );
+        }
+        self::recordPassLeft($storage, ['an inverse pass']);
         $report = self::passReport();
         self::eachLockSet($storage, $sealKey, static function (VaultRecord $record, string $where) use ($layers, &$report): ?VaultRecord {
             $bare = $record;
@@ -2739,7 +2785,10 @@ final class SelfDataGuard
      *
      * Run with the blind-index key the database recorded, and the check it
      * recorded for the pepper lost: a façade given another pepper names it.
-     * Cut short, run it again with the same arguments: it finishes.
+     * Cut short, run it again with the same arguments: it finishes. On a
+     * database whose pass was cut short before it recorded its pepper, the
+     * check lost is the one of the pass: the new pepper becomes the pepper of
+     * the pass, and the pass run again under it records it.
      *
      * @return array{lost: string, check: string} the check declared lost, and the one now recorded
      * @throws InvalidArgumentException when the blind-index key is not the one recorded, when $lostCheck is not the
@@ -2749,8 +2798,10 @@ final class SelfDataGuard
     {
         self::assertBlindKeyRecorded($storage, $blindKey);
         $check    = Pepper::check($source);
-        $recorded = $storage->loadSetting(self::SETTING_PEPPER)
-            ?? throw new InvalidArgumentException('This database never recorded a pepper: there is none to replace');
+        $recorded = $storage->loadSetting(self::SETTING_PEPPER);
+        $passOnly = $recorded === null;
+        $recorded ??= $storage->loadSetting(self::SETTING_PEPPER_PASS)
+            ?? throw new InvalidArgumentException('This database never recorded a pepper, and no pass ran under one: there is none to replace');
         $lost     = self::lostPeppers($storage);
         $declared = in_array($lostCheck, array_column($lost, 'check'), true);
         if (hash_equals($recorded, $check) && $declared) {
@@ -2784,7 +2835,7 @@ final class SelfDataGuard
         if ($pass !== null && !hash_equals($pass, $check) && !$storage->replaceSetting(self::SETTING_PEPPER_PASS, $pass, $check)) {
             throw new RuntimeException('The pepper of the pass changed meanwhile: run it again');
         }
-        if (!$storage->replaceSetting(self::SETTING_PEPPER, $recorded, $check)) {
+        if (!$passOnly && !$storage->replaceSetting(self::SETTING_PEPPER, $recorded, $check)) {
             throw new RuntimeException('The pepper recorded changed meanwhile: run it again');
         }
         return ['lost' => $lostCheck, 'check' => $check];
@@ -2830,7 +2881,8 @@ final class SelfDataGuard
         $pass = $storage->loadSetting(self::SETTING_PEPPER_PASS);
         if ($pass !== null && !hash_equals($pass, $layers->check())) {
             throw new InvalidArgumentException(
-                "A pass under another pepper ({$pass}) was run on this database, and this one was given {$layers->check()}"
+                "A pass under another pepper ({$pass}) was run on this database, and this one was given {$layers->check()}. "
+                . "If that pepper is lost: bin/pepper.php replace <new file> --perdu {$pass}"
             );
         }
         return [$layers, ProfileSeal::key($blindKey)];
@@ -3000,14 +3052,26 @@ final class SelfDataGuard
      * @param callable(): T $load
      * @return T
      */
-    private function orInVain(callable $load, string $userId, Lock $lock, #[\SensitiveParameter] string $secret): mixed
+    private function orInVain(callable $load, string $userId, Lock $lock, #[\SensitiveParameter] string $secret, ?string $archiveId = null): mixed
     {
         try {
             return $load();
         } catch (VaultNotFoundException $e) {
-            $this->vault->deriveInVain($userId, $lock, $secret);
+            $this->vault->deriveInVain($userId, $lock, $secret, $this->vainSalt($userId, $archiveId));
             throw $e;
         }
+    }
+
+    /**
+     * The salt an unknown account — or an unknown archive of it — is derived
+     * under: the same at every try for the same name, and another for another
+     * name, as the salt of an account is. Never a salt of the database.
+     */
+    private function vainSalt(string $userId, ?string $archiveId): string
+    {
+        $what = pack('N', strlen($userId)) . $userId
+            . ($archiveId === null ? "\x00" : "\x01" . pack('N', strlen($archiveId)) . $archiveId);
+        return substr(hash_hmac('sha256', $what, $this->vainKey, true), 0, Primitives::SALT_LEN);
     }
 
     /**
@@ -3020,7 +3084,7 @@ final class SelfDataGuard
     private function openForEscrow(Door $door, string $userId, ?string $archiveId, Lock $lock, #[\SensitiveParameter] string $secret): array
     {
         return $this->throttled($door, $userId, function () use ($userId, $archiveId, $lock, $secret): array {
-            [$record, $profiles, $escrow] = $this->orInVain(fn (): array => $this->forObjection($userId, $archiveId), $userId, $lock, $secret);
+            [$record, $profiles, $escrow] = $this->orInVain(fn (): array => $this->forObjection($userId, $archiveId), $userId, $lock, $secret, $archiveId);
             return [$this->unlockUnderAny($record, $lock, $secret, $profiles), $escrow];
         });
     }
@@ -3306,6 +3370,6 @@ final class SelfDataGuard
     /** Keep the blind-index key and the seal key out of var_dump() and print_r(). */
     public function __debugInfo(): array
     {
-        return ['blindKey' => '[redacted]', 'sealKey' => '[redacted]', 'pepper' => '[redacted]'];
+        return ['blindKey' => '[redacted]', 'sealKey' => '[redacted]', 'vainKey' => '[redacted]', 'pepper' => '[redacted]'];
     }
 }
