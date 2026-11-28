@@ -45,9 +45,26 @@ AUDIT="${AUDIT_SOUS_TEST:-$RACINE/scripts/audit-opsec.sh}"
 # 0 rougissent en accusant un périmètre qui n'a rien fait. Sans `gh`, le verdict
 # devient « sans objet » et les assertions de sortie changent de sens. Refuser de
 # conclure vaut mieux qu'un rouge qui envoie chercher au mauvais endroit.
-for outil in gitleaks exiftool gh; do
-  command -v "$outil" >/dev/null 2>&1 \
-    || { echo "outil absent : $outil — ce banc ne peut pas conclure" >&2; exit 1; }
+#
+# 🔑 Chaque outil se LANCE, il ne se cherche pas. `command -v` ne mesure que la
+# présence du fichier, et un binaire présent peut refuser de démarrer : mesuré le
+# 28/11/2026, sous un `ulimit -v` de 4 Go — le plafond mémoire que nos propres
+# règles demandent de mettre devant un banc — `gitleaks` ne démarre pas, parce
+# qu'un binaire Go réserve un grand espace d'adressage virtuel. La garde en
+# `command -v` laissait alors passer, et **quatre cas rougissaient à tort, dont
+# un témoin** : le banc accusait l'audit d'un défaut qu'il n'avait pas. Un faux
+# rouge tue une sonde aussi sûrement qu'un faux vert.
+for essai in "gitleaks version" "exiftool -ver" "gh --version"; do
+  outil="${essai%% *}"
+  if ! command -v "$outil" >/dev/null 2>&1; then
+    echo "outil absent : $outil — ce banc ne peut pas conclure" >&2; exit 1
+  fi
+  if ! $essai >/dev/null 2>&1; then
+    echo "outil présent mais il ne démarre pas : $essai — ce banc ne peut pas" >&2
+    echo "conclure. Cause la plus fréquente : un plafond mémoire (ulimit -v) trop" >&2
+    echo "bas pour un binaire Go. Relancer sans plafond, ou l'élargir." >&2
+    exit 1
+  fi
 done
 
 BAC=$(mktemp -d)
