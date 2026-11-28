@@ -9,8 +9,9 @@ namespace Pierroons\SelfDataGuard\Vault;
  * façade opens and seals. A configuration value, never read from the
  * database: whoever writes the database is whom the end of the upgrade
  * guards against, and would rewrite it. The first façade under LayeredOnly
- * records the end there all the same, for the operator's pass, which lays
- * nothing more after it.
+ * whose pepper is checked records the end there all the same, once the last
+ * pass left nothing behind it and no inverse pass ran since, for the
+ * operator's pass, which lays nothing more after it.
  *
  * - AcceptBare: during the upgrade. A lock without the pepper still opens; a
  *   new envelope is a layer over one without the pepper, which

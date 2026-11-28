@@ -39,15 +39,19 @@ declare(strict_types=1);
  *          couverte : l'hôte ferme sa route de récupération tant qu'il sert la 0.9.x.
  * replace  le poivre perdu remplacé par <fichier>, tiré par new. La base inscrit le nouveau,
  *          et garde, daté, le témoin de l'ancien, nommé par --perdu : celui que la base a
- *          inscrit, qu'une façade donnée d'un autre poivre affiche. Aucune ligne n'est
- *          réécrite : chaque serrure de l'ancien poivre reste fermée, et son titulaire rouvre
- *          par sa passphrase, qui re-scelle le mot de passe sous le nouveau. Un coffre sans
+ *          inscrit, qu'une façade donnée d'un autre poivre affiche, ou, sur une base dont la passe
+ *          a été coupée avant d'inscrire son poivre, celui de la passe, que nomme son refus.
+ *          Aucune ligne n'est réécrite : chaque serrure de l'ancien poivre reste fermée, et son
+ *          titulaire rouvre par sa passphrase, qui re-scelle le mot de passe sous le nouveau. Un coffre sans
  *          passphrase reste fermé. Un poivre déclaré perdu ne s'inscrit plus jamais. Coupée,
- *          elle se relance avec les mêmes arguments.
+ *          elle se relance avec les mêmes arguments. Elle répond à une perte, pas à une fuite :
+ *          aucune ligne n'étant réécrite, qui tient l'ancien poivre pèle encore ses couches sur
+ *          toute copie de la base qui les porte.
  *
  * adopt, status, unlayer et replace lisent DATAGUARD_DB (le fichier SQLite) et
  * DATAGUARD_BLINDKEY_PATH (la clé d'index que la base a inscrite) ; <fichier> est le poivre.
- * adopt lit aussi DATAGUARD_PEPPER_FORMS : layered-only, accept-bare, ou rien.
+ * Elles valident aussi DATAGUARD_PEPPER_FORMS : layered-only, accept-bare, ou rien (sinon
+ * sortie 3) ; adopt seule s'en sert.
  *
  * Sorties : 0 fait (status : plus rien de nu) · 2 refusé, ou ce qui reste à reprendre (status : des
  * serrures nues ; une ligne nommée) · 3 usage, configuration, base illisible, ou fichier impossible à écrire.

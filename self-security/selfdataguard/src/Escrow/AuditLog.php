@@ -28,6 +28,9 @@ use RuntimeException;
  * the archives too; the log still belongs outside any directory a web server
  * serves. Nothing is deleted: how long archives are kept is the host's — the
  * most recent one is read again by an anchor taken just before a rotation.
+ * An append walks back to the archive that holds the anchor it is given —
+ * the witness's last head, for a ceremony —, and verify() to the one that
+ * holds its anchor: a host keeps every archive from the older of the two.
  *
  * A new file opens with an entry of the log itself, chained on the archive's
  * last one: `{"_selfdataguard":"segment","previous":"<archive name>",

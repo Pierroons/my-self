@@ -16,8 +16,10 @@ use Throwable;
  * A source right under one usage and wrong under another — a cache keyed on
  * the data without the usage, a route that sends one usage elsewhere — seals
  * locks that nothing opens, without a sound at the time of writing. The check
- * the database records covers every usage, and refuses such a source at its
- * first use; these cases name the usage it gets wrong, before any database.
+ * the database records covers every usage: it refuses such a source at its
+ * first use on a database that recorded the right check, and records the
+ * source's own on an empty one. These cases name the usage it gets wrong,
+ * before any database.
  *
  * It takes a factory, `$make(string $pepper, bool $down): PepperSource`: the
  * host's source holding $pepper — the 32 bytes of a vector, never a pepper

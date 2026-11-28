@@ -1731,9 +1731,6 @@ final class SqliteAdapter implements StorageInterface, ErasesArchives, TracesLos
     }
 
     /**
-     * @param array<string, mixed> $row
-     */
-    /**
      * A date read from a row, or the corruption named: a column that is not a
      * date makes a row the storage cannot read, as a salt that is not base64
      * does — a RuntimeException, which the passes name and go on past.
@@ -1747,6 +1744,9 @@ final class SqliteAdapter implements StorageInterface, ErasesArchives, TracesLos
         }
     }
 
+    /**
+     * @param array<string, mixed> $row
+     */
     private function rowToVault(array $row): VaultRecord
     {
         $salt = base64_decode((string) $row['user_salt'], true);

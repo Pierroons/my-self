@@ -679,6 +679,8 @@ final class SelfDataGuard
      * on the secret it verified.
      *
      * $newPassphrase null keeps the passphrase wrap as it is.
+     *
+     * @throws VaultFrozenException when the vault is frozen — after the opening, which the throttle counts as a successful one
      */
     public function recover(
         string $userId,
@@ -721,6 +723,8 @@ final class SelfDataGuard
      * @param UnlockedVault         $session  Active session
      * @param array<string, string> $fields   field_name => plaintext
      * @param array<string>         $indexed  Subset of $fields names to also index for lookup
+     * @throws InvalidArgumentException when a field name or a value is not a string — a numeric name included —,
+     *         before anything is written
      */
     public function setFields(UnlockedVault $session, array $fields, array $indexed = []): void
     {
@@ -1430,6 +1434,8 @@ final class SelfDataGuard
      * contact_secours) — kept in a sub-key distinct from the private zone.
      *
      * @param array<string, string> $fields field_name => plaintext
+     * @throws InvalidArgumentException when a field name or a value is not a string — a numeric name included —,
+     *         before anything is written
      * @throws EscrowAdminException when the database recorded no administrator key, or another
      * @throws StaleEscrowException when other deposits kept landing between this one's read and its write
      * @throws VaultFrozenException when there is a former keeper and the vault is frozen
@@ -1735,6 +1741,12 @@ final class SelfDataGuard
      * `objection-partial` when others did, the message naming both —, or when
      * none holds it.
      *
+     * It takes any case reference an attestation can carry — UTF-8, not empty
+     * (CaseRef::assertObjectable()) —, whatever its length or its characters:
+     * InvalidArgumentException otherwise, before any keeper is asked. An
+     * objection to a case covers each of its comparisons, "‹case›#cmp-‹n›"
+     * (EscrowCeremony::COMPARISON).
+     *
      * An ObjectionKey is taken in place of a session, of the live vault or of
      * an archive (openForObjection()).
      */
@@ -1757,7 +1769,7 @@ final class SelfDataGuard
      * old locks: an archive's read waits the delay like any other, and its
      * objection key derives from the archived vault's own master key — an
      * escrow the archive keeps and that does not parse is objected to all the
-     * same, at every keeper.
+     * same, at every keeper. It takes the same case references.
      */
     public function objectToArchiveEscrowRead(UnlockedArchive $opened, string $caseRef): void
     {
@@ -1790,9 +1802,9 @@ final class SelfDataGuard
      * row — absent, unreadable, not-keeper-sealed (the administrator opens it
      * alone: no keeper asks for a consent), not-pinned (the operator's pass
      * sealed it to the keeper, and the holder's next deposit pins it), or
-     * escrow-replaced. Its reach: this case only, every box deposited since
-     * under this escrow, with no due date; it follows the escrow into an
-     * archive. Listing the archives opens nothing, and asks for no consent.
+     * escrow-replaced. Its reach: this case and its comparisons, at the keeper
+     * the consent names, whatever box of this escrow is read, with no due
+     * date; it follows the escrow into an archive. Listing the archives opens nothing, and asks for no consent.
      */
     public function consentToEscrowRead(UnlockedVault $session, string $caseRef): void
     {

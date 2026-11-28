@@ -55,7 +55,8 @@ use Throwable;
  * comparison (compareEscrow()) answers, field by field, whether a declared
  * value matches the escrow's under a named normalization, and hands no field
  * out: it is a read all the same — same arbiter, same log, same keeper, same
- * delay, same objection, the same release in the holder's view.
+ * objection, the same release in the holder's view —, under a delay of its
+ * own (COMPARISON).
  *
  * ⚠️ Without a keeper, this holds nothing against the administrator alone:
  * whoever has the sealed key file and its passphrase opens wrap_admin outside
@@ -68,6 +69,9 @@ final class EscrowCeremony
     /**
      * A comparison of case X is announced at the keeper as "X#cmp-n": each
      * one waits a delay of its own, and its holder sees and objects to each.
+     * It answers only when the keeper attests its release as the one release
+     * of its announcement (comparison-raced otherwise). Once X itself is
+     * announced, an objection to X covers each of its comparisons (objected).
      * The suffix is reserved: no case given to the ceremony carries it.
      */
     public const COMPARISON = '#cmp-';
@@ -139,6 +143,8 @@ final class EscrowCeremony
      *         field the escrow does not hold, or one that does not open
      * @throws InvalidArgumentException when $declared is empty or holds a value that is not a string, or when the
      *         case runs over CaseRef::MAX_BYTES less the room of its suffix — before anything is logged
+     * @throws EscrowKeeperException objected — the holder objected to the case —, or comparison-raced — the keeper
+     *         does not attest the release as the one release of its announcement —, among the reasons of a read
      */
     public function compareEscrow(
         string $userId,
@@ -194,6 +200,7 @@ final class EscrowCeremony
      * @throws InvalidArgumentException when $declared is empty or holds a value that is not a string — before
      *         anything is logged
      * @throws UnreadableEscrowException when the archive keeps an escrow that does not parse
+     * @throws EscrowKeeperException objected or comparison-raced, as compareEscrow()
      */
     public function compareArchiveEscrow(
         string $userId,
@@ -234,8 +241,8 @@ final class EscrowCeremony
      * The operator's pass: every escrow of $userId — live, and in each archive —
      * that the administrator alone still opens, sealed again to this
      * ceremony's keeper. No secret is in hand: the keeper's public key is all
-     * it takes, and the box inside is the wrap_admin as it was. Logged once per
-     * account, with what it sealed. A frozen live vault refuses the write, and
+     * it takes, and the box inside is the wrap_admin as it was. Logged for each
+     * account: the intention before any write, then what it sealed. A frozen live vault refuses the write, and
      * is reported, not sealed.
      *
      * The escrow sealed here carries no objection key — only the holder's
@@ -319,8 +326,8 @@ final class EscrowCeremony
      * opens alone is sealed again to the key the database now records, and
      * labelled with it. The escrow key stays, and the fields with it; no field
      * is read. The old key is proven and unsealed once for the whole pass, and
-     * wiped after it. Logged once per account: what it re-sealed, and what it
-     * left with the reason.
+     * wiped after it. Logged for each account: the intention before any write,
+     * then what it re-sealed, and what it left with the reason.
      *
      * Left: an escrow sealed to a keeper (keeper-sealed: its box opens only by a
      * release — the holder's next deposit re-seals the live one to the new key),

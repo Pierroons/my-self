@@ -29,6 +29,8 @@ Then open **<http://127.0.0.1:8081>** in your browser.
 
 To use a different port: `PORT=9000 ./run.sh`.
 
+`run.sh` serves the demo through a router (`run-router.php`): the root, the pages, scripts and style sheet of the first level, and the routes of `api/`. Anything else — `storage/` (the blind key and the visitors' databases), `api/_bootstrap.php`, `tests/` — gets 404.
+
 ### Member area — "Mon coffre" (escrow module)
 
 **<http://127.0.0.1:8081/coffre.html>** is the profile module demonstrating the

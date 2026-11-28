@@ -18,7 +18,8 @@ Untrusted input enters at nine places:
 1. **The user's secrets** — password, memorized word, passphrase. Arbitrary byte strings, no upper
    bound on length, supplied by the application's forms.
 2. **Field names and field values.** A name reaches a database column and the blind-index
-   derivation; `escrow` is reserved and refused. A value is arbitrary bytes of arbitrary length.
+   derivation; `escrow` is reserved and refused. A value is arbitrary bytes of arbitrary length. A name or a
+   value that is not a string — a numeric name included — is refused before anything is written.
 3. **Everything the storage returns.** Blobs, Argon2id profiles, vault generations, blind indexes,
    profile seals, escrow rows, archive packages. The library verifies what the format lets it verify —
    the AAD binds a blob to its context, the profile seal fixes the Argon2id cost, the generation names
@@ -39,7 +40,8 @@ Untrusted input enters at nine places:
    announces, and the attestation a holder's session verifies. The attestation is checked under the key the holder's
    own deposit named, for the escrowId the session computes from the master key — not the one the row names — and
    the nonce of the request, and it says whether the escrow is retired; the inner box is opened as any `wrap_admin` is,
-   and must name its account. A keeper that hands back another box opens nothing; one that does not answer leaves
+   and must name its account. After the release of a comparison, the attestation is read again: unless it lists that
+   release as the one release of the comparison's announcement, the box handed back is not opened. A keeper that hands back another box opens nothing; one that does not answer leaves
    the releases "not established", and one whose public keys do not come leaves the vaults open and takes no deposit.
    The ceremony and every façade refuse a keeper other than the one the database recorded, and an unreadable record of
    former keepers. The ceremony refuses a former keeper the database does not record; a façade asks every former
@@ -55,7 +57,8 @@ Untrusted input enters at nine places:
    the web server's document root, readable by others or writable by its group, malformed, or holding fewer than 16
    distinct bytes; or what a remote `PepperSource` returns, with no fallback when it does not answer; such a source
    is played before it serves by `bin/pepper-conformance.php`. The database records a check of the pepper over every usage it serves, and
-   a façade given another is refused; a remote source is asked the same computations at every door, for every
+   a façade given another is refused; a source that answers two usages alike is refused on any database, and on an
+   empty one the check recorded is that of the source given, right or not; a remote source is asked the same computations at every door, for every
    account and every lock.
 
 ## Components that matter most, and least
@@ -90,9 +93,11 @@ self-contained and exits non-zero on the first failure.
 
 | what | how |
 |---|---|
-| the library, suite by suite | `php self-security/selfdataguard/tests/sanity_<name>.php` — the vault, the fields, the keys, the escrow, the archive, the audit log, the ceremony, the storage, the façade, the primitives, the migrations, the conformance suite, the frozen vectors, the pepper, the upgrade from 0.9.x, the throttle and the witness conformance suite. The README states the current count; `scripts/check-portes.sh` replays every suite and checks each total still matches the count the CI workflow asserts |
+| the library, suite by suite | `php self-security/selfdataguard/tests/sanity_<name>.php` — the vault, the fields, the keys, the escrow, the keeper, the archive, the audit log, the ceremony, the storage, the façade, the primitives, the migrations, the conformance suite, the frozen vectors, the pepper, the upgrade from 0.9.x, the throttle and the witness conformance suite. The README states the current count; `scripts/check-portes.sh` replays every suite and checks each total still matches the count the CI workflow asserts |
 | frozen test vectors | `tests/vecteurs-argon2.json`, recomputed in CI by a second implementation (argon2-cffi) through `tests/vecteurs_argon2.py`, and `src/Pepper/vecteurs-poivre.json`, the pepper's form, recomputed by `tests/vecteurs_poivre.py`. The three lock keys are pinned: a derivation that drifts locks out every existing vault, and no other check would see it |
-| **your own head witness** | `php bin/witness-conformance.php <factory.php>`: a forged head, a store reset and a head that goes back must each be refused. A store that takes a head from anyone who can write to it lets a single forged head close every ceremony |
+| **your own head witness** | `php bin/witness-conformance.php <factory.php>`: a forged head, a store reset and a head that goes back must each be refused. A store that takes a head from anyone who can write to it lets a single forged head close every ceremony. The suite presents an older head again 1 000 times: a store that keeps only its last lines, more than 1 000 of them, passes, and may still let the head it returns go back |
+| **your own keeper** | `php bin/keeper-conformance.php <factory.php>`: the contract of `EscrowKeeper` — the delay, the objection, the release recorded and attested, the retirement, the consent. Some cases prove a bound, not the duty: twelve objections on one escrow, an objection held past fifty other cases |
+| **your own pepper source** | `php bin/pepper-conformance.php <source.php>`: the vectors of `src/Pepper/vecteurs-poivre.json`, usage by usage, and a source that cannot answer, which must throw |
 | **your own storage** | `php bin/storage-conformance.php` against an implementation of `StorageInterface`. It is the contract made executable: generation checks inside the write's own transaction, the unique blind index, the archive swap, a frozen vault refusing writes, concurrent swaps. `tests/storage_doubles.php` carries deliberately broken storages, each of which must make it go red |
 | the ceremony, end to end | `php bin/escrow-ceremony.php`, with `verify-log` and `verify-log --ancre seq:hmac`. Without an anchor, verification cannot see that the end of the log was cut off — that is the limit the anchor closes, and it is checked as such |
 | the guards themselves | `scripts/check-canaris.sh` plants, in the code, the very defect each CI guard claims to catch and requires it to go red. ⚠️ It mutates files of the repository and restores them: run it on a clean tree, and on one tree at a time |
@@ -157,7 +162,7 @@ promise instead.
 - **The passphrase lock is not under the pepper.** Drawn by SelfRecover, a passphrase holds about 77.5
   bits; chosen by its holder, what a password holds.
 - **The pepper is a single point of loss for every vault without a passphrase lock**: lost, they close
-  for good, and every other vault reopens by its passphrase once `bin/pepper.php replace` records a new pepper; the tool rewrites no row. Keep a copy off the server, and out of the database's backups. A pepper file written by
+  for good, and every other vault reopens by its passphrase once `bin/pepper.php replace` records a new pepper; the tool rewrites no row. It answers a loss, not a leak: whoever holds the old pepper still peels its layers on any copy of the database that carries them. Keep a copy off the server, and out of the database's backups. A pepper file written by
   hand rather than drawn by `bin/pepper.php new` is forced from the database alone, at one HMAC per
   candidate, against the database's check and against each layer.
 - **A copy of the database and a secret its holder has replaced since open the vault as the copy holds
@@ -172,10 +177,13 @@ promise instead.
   whoever writes the database, not against whoever changes the code it serves; under a keeper, a read
   still waits the keeper's delay, announced to the holder.
 - **A retention that removes the archive of the witness's last head closes every ceremony.** `verify-log` names
-  that archive, and the guard against a witness that lost its
-  store outlives the archives a retention removes.
+  that archive, judging the witness's head by its number and its HMAC; without `--ancre` it exits 0 on a retention
+  below that head, and `verify-log --ancre` exits 1 when the archive of the anchor it is given was removed. The guard against a
+  witness that lost its store outlives the archives a retention removes.
 - **A comparison is an oracle**: a series of them guesses a short value. Under a keeper, each one waits a delay of
-  its own and is announced to the holder, who can object; without a keeper, only the arbiter holds them.
+  its own, answers only when the keeper attests its release as the one release of its announcement, and is announced to the holder, who can object to it —
+  or, once the case itself is announced, to the case, which stops each of its comparisons; without a keeper, only the
+  arbiter holds them.
 - **The blind-index key is a single point of loss.** Lose it and nothing opens until it is back; keep
   it with the database's backups, and know that a backup holding both makes enumerable indexed values
   findable by dictionary across every account.

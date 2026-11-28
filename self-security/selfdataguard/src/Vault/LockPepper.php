@@ -106,8 +106,10 @@ final class LockPepper
      *        before the wrong secret is thrown: a diagnosis of its own, which
      *        may throw instead. Never called for a native envelope, nor for a
      *        layer of another pepper.
-     * @throws WrongSecretException          the secret does not open it, or the lock is absent
-     *                                       (MissingEnvelopeException)
+     * @throws WrongSecretException          the secret does not open it, the lock is absent
+     *                                       (MissingEnvelopeException), or it is a layer that does not
+     *                                       peel under this pepper — of a pepper lost, or written into
+     *                                       the row
      * @throws UnlayeredLockException        a bare envelope under LayeredOnly
      * @throws LegacyCipherUnavailableException a bare AES envelope this machine cannot decrypt
      */

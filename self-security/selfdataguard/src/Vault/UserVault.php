@@ -175,7 +175,10 @@ final class UserVault
      *
      * @throws WrongSecretException     if the secret does not open the envelope — or
      *                                  the vault was never sealed for $lock
-     *                                  (MissingEnvelopeException, same message)
+     *                                  (MissingEnvelopeException, same message), the
+     *                                  envelope is a layer that does not peel under
+     *                                  the pepper, or a bare one once the upgrade is
+     *                                  over (UnlayeredLockException, same message)
      * @throws VaultTamperedException   if the profile is out of bounds — before any derivation
      * @throws LegacyCipherUnavailableException if the envelope is an AES blob
      *         this machine cannot decrypt — the secret may well be right

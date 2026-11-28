@@ -57,8 +57,10 @@ declare(strict_types=1);
  * sa passphrase) est re-scellé à la nouvelle ; sans compte nommé, tous ceux de la base. Elle
  * rend ce qu'elle laisse et pourquoi — un séquestre scellé à un gardien ne s'ouvre que par une
  * remise, et se re-scelle au prochain dépôt de son titulaire — et sort en 5 s'il reste
- * quelque chose : garder l'ancienne clé jusque-là. Changer de clé sert un changement de
- * détenteur ; cela ne répare aucune fuite, une copie de la base d'avant s'ouvrant toujours
+ * quelque chose : garder l'ancienne clé jusque-là. Pour chaque compte, elle inscrit son
+ * intention au journal avant d'écrire ; interrompue, elle le dit et sort en 2, chaque compte
+ * fait étant journalisé ; un journal rompu l'arrête, et elle sort en 1. Changer de clé sert un
+ * changement de détenteur ; cela ne répare aucune fuite, une copie de la base d'avant s'ouvrant toujours
  * avec l'ancienne.
  *
  * Sous un gardien, une lecture peut être annoncée plutôt que faite : le gardien
@@ -68,8 +70,9 @@ declare(strict_types=1);
  * — vivant, dormant, archivé — que l'administrateur seul ouvre encore est scellé au
  * gardien, sans aucun secret en main ; sans compte nommé, tous ceux de la base. La passe
  * scelle au gardien que la base a inscrit, et l'inscrit quand elle n'en a aucun ; donnée
- * un autre, elle ne scelle rien. Un compte en échec est nommé et journalisé, et la passe
- * continue : elle sort en 2 à la fin, avec la liste des comptes à relancer.
+ * un autre, elle ne scelle rien. Pour chaque compte, l'intention part au journal avant toute
+ * écriture ; un compte en échec est nommé et journalisé, et la passe continue : elle sort en 2
+ * à la fin, avec la liste des comptes à relancer.
  *
  * Une lecture nomme ses champs : aucune ne les prend tous par omission. `compare`
  * demande, pour chaque champ nommé, la valeur que le dossier déclare (saisie masquée,
@@ -80,8 +83,11 @@ declare(strict_types=1);
  * minuscules) — accents, tirets et formats de date restent tels quels, si bien qu'un
  * « ne concorde pas » ne dit jamais qui a déclaré la valeur. Une comparaison est une
  * lecture : même arbitre, même journal, même gardien, même objection ; sous un gardien,
- * chacune s'annonce sous « <dossier>#cmp-<n> » et attend son propre délai. Aucun dossier
- * ne porte « #cmp- » : la cérémonie le refuse.
+ * chacune s'annonce sous « <dossier>#cmp-<n> » et attend son propre délai ; elle ne répond
+ * que si le gardien atteste sa remise comme la seule de son annonce (sinon refus
+ * comparison-raced, sortie 2), et une objection au dossier, une fois celui-ci annoncé, arrête
+ * chacune de ses comparaisons (objected). Aucun dossier ne porte « #cmp- » : la cérémonie le
+ * refuse.
  *
  * Sorties : 0 fait (pour `compare`, chaque champ concorde) · 1 journal rompu · 2 refusé
  * · 3 usage, configuration, ou une base, un journal ou un fichier qui ne se lit pas · 4 lecture annoncée, à relancer après l'échéance · 5 comparaison
@@ -140,7 +146,7 @@ use Pierroons\SelfDataGuard\Storage\SqliteAdapter;
 use Pierroons\SelfDataGuard\Vault\WrongSecretException;
 
 // Ce que rien plus bas n'attrape sort ici, avec son message : un journal rompu en 1,
-// tout le reste en 3 — jamais en 255, qu'aucune ligne du tableau des sorties ne nomme.
+// tout le reste en 3. Une erreur fatale de PHP, qu'aucun gestionnaire ne voit, sort en 255.
 set_exception_handler(static function (Throwable $e): never {
     $rompu = $e instanceof AuditLogBrokenException || $e instanceof AuditAnchorException;
     fwrite(STDERR, ($rompu ? "⛔ journal d'audit rompu — " : '⛔ ') . $e->getMessage() . "\n");
@@ -242,7 +248,7 @@ function anciensGardiens(): array
 
 /**
  * L'ancre que portent les options, ou null sans option. Une option mal écrite
- * sort en 2 : elle ne doit pas rendre « intègre » sans ancre.
+ * sort en 3 : elle ne doit pas rendre « intègre » sans ancre.
  */
 function ancreDes(array $options, string $usage): ?string
 {

@@ -18,14 +18,14 @@ declare(strict_types=1);
  * — un cache rangé sans l'usage — est nommée par l'usage qu'elle manque. Une source distante se
  * joue contre une machine de test qui tient le poivre du vecteur, jamais contre celle qui sert.
  *
- * Sorties : 0 conforme · 1 au moins un cas en échec · 3 fichier qui ne rend pas une fabrique, ou
- * fabrique qui ne rend pas une PepperSource.
+ * Sorties : 0 conforme · 1 au moins un cas en échec · 3 fichier qui ne rend pas une fabrique,
+ * fabrique qui ne rend pas une PepperSource, ou ce que rien n'attrape.
  */
 
 require __DIR__ . '/../src/autoload.php';
 
 // Un fichier qui lève en se chargeant, ou ce que rien plus bas n'attrape, sort en 3 avec son
-// message — jamais en 255, qu'aucune ligne du tableau des sorties ne nomme.
+// message ; une erreur fatale de PHP, qu'aucun gestionnaire ne voit, sort en 255.
 set_exception_handler(static function (Throwable $e): never {
     fwrite(STDERR, '⛔ ' . get_class($e) . " : {$e->getMessage()}\n");
     exit(3);

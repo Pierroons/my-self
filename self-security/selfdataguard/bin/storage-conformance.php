@@ -77,13 +77,14 @@ declare(strict_types=1);
  * (« conformance-<hex>-… »), et les efface à la fin de chaque cas. Les cas de
  * course lancent plusieurs processus PHP qui chargent le même fichier.
  *
- * Code de sortie : 0 si tous les cas passent, 1 sinon, 3 sur une erreur d'usage.
+ * Code de sortie : 0 si tous les cas passent, 1 sinon, 3 sur une erreur d'usage ou sur ce que
+ * rien n'attrape.
  */
 
 require __DIR__ . '/../src/autoload.php';
 
 // Un fichier qui lève en se chargeant, ou ce que rien plus bas n'attrape, sort en 3 avec son
-// message — jamais en 255, qu'aucune ligne du tableau des sorties ne nomme.
+// message ; une erreur fatale de PHP, qu'aucun gestionnaire ne voit, sort en 255.
 set_exception_handler(static function (Throwable $e): never {
     fwrite(STDERR, '⛔ ' . get_class($e) . " : {$e->getMessage()}\n");
     exit(3);

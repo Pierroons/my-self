@@ -24,14 +24,14 @@ declare(strict_types=1);
  * À lancer avant que le témoin serve, jamais sur sa réserve de service.
  *
  * Sorties : 0 conforme · 1 au moins un cas en échec · 3 fichier qui ne rend pas une fabrique,
- * ou fabrique qui ne rend pas [HeadWitness, faussaire] · 4 rien à éprouver (NoHeadWitness,
- * qui ne prend aucune tête).
+ * fabrique qui ne rend pas [HeadWitness, faussaire], ou ce que rien n'attrape · 4 rien à
+ * éprouver (NoHeadWitness, qui ne prend aucune tête).
  */
 
 require __DIR__ . '/../src/autoload.php';
 
 // Un fichier qui lève en se chargeant, ou ce que rien plus bas n'attrape, sort en 3 avec son
-// message — jamais en 255, qu'aucune ligne du tableau des sorties ne nomme.
+// message ; une erreur fatale de PHP, qu'aucun gestionnaire ne voit, sort en 255.
 set_exception_handler(static function (Throwable $e): never {
     fwrite(STDERR, '⛔ ' . get_class($e) . " : {$e->getMessage()}\n");
     exit(3);

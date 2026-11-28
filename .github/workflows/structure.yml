@@ -1593,7 +1593,7 @@ jobs:
 
       # ⚠️ Les canaris de la suite de conformité tiennent trois étapes, et la raison est
       # mesurable : `check-canaris.sh` borne CHAQUE étape à 900 s, et une passe de
-      # `sanity_conformance.php` coûte ~100 s — ses sept cas `concurrent-*` lancent dix tours
+      # `sanity_conformance.php` coûte ~100 s — ses neuf cas `concurrent-*` lancent dix tours
       # de processus, chacun payant son Argon2id. Huit canaris dans une seule étape, et le
       # rejeu local ne finit plus : mesuré le 29/10/2026, l'étape atteignait ~940 s et
       # s'arrêtait en laissant un fichier planté. Les scinder ne retire aucun canari.

@@ -12,8 +12,9 @@ enum Outcome
 
     /**
      * The secret did not open it: a wrong secret, a lock the vault does not
-     * hold, an account or an archive that does not exist — the four answer
-     * alike, and after the same derivation.
+     * hold, a lock under a layer that does not peel or left bare once the
+     * upgrade is over, an account or an archive that does not exist — all
+     * answer alike, and after the same derivation.
      */
     case Refused;
 

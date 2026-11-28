@@ -19,9 +19,16 @@ use Throwable;
  * leaves the holder blind; one that takes a retirement or a consent meant for
  * another keeper lets a former keeper act at it in the holder's place, and one
  * that takes a consent it cannot verify, or lets a consent lift an objection,
- * reads the holder's silence as an agreement. These cases are what tells them
+ * reads the holder's silence as an agreement. One whose objection is narrower
+ * than its announcement shows the holder a read they cannot stop; one whose
+ * attestation leaves a release out gives the ceremony a false count of the
+ * comparisons of a case; one that cuts or folds a case reference lets a read
+ * ride the delay of another. These cases are what tells them
  * apart. They play one caller at a time: that each call is atomic
  * against the others is the contract's (EscrowKeeper), not played here.
+ * Some cases prove a bound, not the duty: objections-hold-each-case plays
+ * twelve objections on one escrow, holds-fifty-cases an objection past fifty
+ * other cases, and a keeper that forgets beyond passes.
  *
  * It takes a factory, `$make(int $delay, callable $clock): EscrowKeeper`: each
  * call returns a keeper on a store of its own, which the suite fills and
