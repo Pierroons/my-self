@@ -16,3 +16,5 @@ storage/.env
 storage/admin-recovery.*
 # Une base par visiteur (api/_bootstrap.php), effacée 30 minutes après sa dernière action.
 storage/sessions/
+# Le verrou des créations de bases (api/_bootstrap.php), hors de sessions/ que la purge vide.
+storage/.creations.lock

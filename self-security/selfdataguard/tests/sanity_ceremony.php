@@ -551,6 +551,14 @@ $r = run(['adopt-admin'], ADMIN_PASS . "\n", ['DATAGUARD_DB' => $n5] + $env);
 $r['code'] === 1 && (new SqliteAdapter("sqlite:{$n5}"))->loadSetting(SelfDataGuard::SETTING_ESCROW_ADMIN) === null
     ? ok('adopt-admin on a broken log: 1, and the key is not recorded — the intention is logged before the database is written')
     : ko('adopt-admin wrote the database while its log could not take the act', "{$r['code']} {$r['err']}");
+$n5c = "{$ws}/n5-change.sqlite";
+copy($db, $n5c);
+$n5cHeld = (new SqliteAdapter("sqlite:{$n5c}"))->loadSetting(SelfDataGuard::SETTING_ESCROW_ADMIN);
+$r = run(['change-admin'], "une autre passphrase admin du banc de cérémonie\n",
+    ['DATAGUARD_OLD_ADMIN_PUBKEY_FILE' => $pubFile, 'DATAGUARD_OLD_ADMIN_SEALED_FILE' => $sealFile, 'DATAGUARD_DB' => $n5c] + $autreEnv + $env);
+$r['code'] === 1 && (new SqliteAdapter("sqlite:{$n5c}"))->loadSetting(SelfDataGuard::SETTING_ESCROW_ADMIN) === $n5cHeld
+    ? ok('change-admin on a broken log: 1, and the key is not changed — the intention is logged before the database is written')
+    : ko('change-admin wrote the database while its log could not take the act', "{$r['code']} {$r['err']}");
 $missing = "{$ws}/no-such-base.sqlite";
 foreach ([['unlock', 'alice', 'L3-open', 'contact_secours'], ['seal-to-keeper'], ['adopt-admin']] as $args) {
     $r = run($args, ADMIN_PASS . "\n", ['DATAGUARD_DB' => $missing] + $env);

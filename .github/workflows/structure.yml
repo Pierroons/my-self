@@ -1136,14 +1136,15 @@ jobs:
 
       # Le banc des sessions lance deux serveurs `php -S`, qui survivent à leur parent. Ce canari
       # fait tomber le banc juste après le premier démarrage et compte les serveurs de la démo
-      # avant et après : un banc tombé ne doit en laisser aucun.
+      # avant et après, et ses dossiers temporaires : un banc tombé ne doit rien laisser.
 
       - name: Canari — le banc des sessions n'abandonne aucun serveur quand il tombe
         run: |
           # @plante
           B=demo/selfdataguard/tests/sanity_sessions.php
           compter() { pgrep -fc -- "-S 127\.0\.0\.1:[0-9]+ -t $(pwd)/demo/selfdataguard\$" || true; }
-          avant=$(compter)
+          dossiers() { ls -d "${TMPDIR:-/tmp}"/sanity-sdg-sessions-* 2>/dev/null | wc -l; }
+          avant=$(compter); avant_d=$(dossiers)
           cp "$B" /tmp/sessions.intact; md5=$(md5sum "$B" | cut -d" " -f1)
           python3 -c 'import sys; f=sys.argv[1]; s=open(f).read(); a="[$serveur, $port] = demarrer([]);"; sys.exit("motif trouvé %d fois" % s.count(a)) if s.count(a) != 1 else open(f, "w").write(s.replace(a, a + "\nthrow new RuntimeException(\"canari\");"))' "$B" \
             || { echo "::error::canari non planté"; exit 1; }
@@ -1155,7 +1156,8 @@ jobs:
           sleep 1
           apres=$(compter)
           [ "$apres" = "$avant" ] || { echo "::error::le banc tombé a laissé $((apres - avant)) serveur(s)"; exit 1; }
-          echo "✓ le banc tombé n'a laissé aucun serveur"
+          [ "$(dossiers)" = "$avant_d" ] || { echo "::error::le banc tombé a laissé son dossier temporaire"; exit 1; }
+          echo "✓ le banc tombé n'a laissé aucun serveur ni dossier"
 
       # Chaque correctif de SelfDataGuard a son cas dans un banc. Chaque canari
       # retire le correctif et exige que le banc rougisse sur ce cas-là.
@@ -1246,9 +1248,9 @@ jobs:
       - name: SelfDataGuard — sanity
         run: |
           declare -A total=(
-            [sanity_archive]=121 [sanity_audit]=70 [sanity_ceremony]=90 [sanity_conformance]=123 [sanity_escrow]=119
-            [sanity_facade]=216 [sanity_fields]=26 [sanity_keeper]=305 [sanity_keys]=30 [sanity_migration]=46 [sanity_primitives]=56
-            [sanity_storage]=79 [sanity_vault]=64 [sanity_vecteurs]=9 [sanity_witness]=22 [sanity_pepper]=100 [sanity_upgrade]=79 [sanity_throttle]=46
+            [sanity_archive]=121 [sanity_audit]=70 [sanity_ceremony]=91 [sanity_conformance]=123 [sanity_escrow]=119
+            [sanity_facade]=220 [sanity_fields]=26 [sanity_keeper]=305 [sanity_keys]=30 [sanity_migration]=46 [sanity_primitives]=56
+            [sanity_storage]=79 [sanity_vault]=64 [sanity_vecteurs]=9 [sanity_witness]=22 [sanity_pepper]=100 [sanity_upgrade]=81 [sanity_throttle]=46
           )
           rc=0
           for t in self-security/selfdataguard/tests/sanity_*.php; do
@@ -2782,6 +2784,79 @@ jobs:
                       throw new RuntimeException('This façade was given no keeper: nothing off this machine would verify the consent');" \
             $K '❌ a façade without keeper'
 
+      # SelfDataGuard 0.10.0 : le journal d'audit tourne quand on le lui demande. Le fichier
+      # courant garde son chemin, les archives se numérotent une fois (journal.1.log), un
+      # fichier neuf s'ouvre par une entrée chaînée sur la dernière de l'archive, le verrou
+      # vit dans un fichier à part, une rotation qui échoue fait échouer l'écriture, et une
+      # rotation coupée se finit à la suivante. verifyAll() lit tout.
+      - name: Canaris — le journal d'audit tourne sans perdre sa chaîne
+        run: |
+          # @plante
+          canari() {  # canari <fichier> <avant> <après> <banc> <ligne rouge attendue>
+            F="$1"; cp "$F" /tmp/canari.intact; avant=$(md5sum "$F" | cut -d" " -f1)
+            python3 -c 'import sys; f,a,b=sys.argv[1:4]; s=open(f).read(); n=s.count(a); sys.exit("motif trouvé %d fois" % n) if n != 1 else open(f,"w").write(s.replace(a,b))' "$F" "$2" "$3" \
+              || { echo "::error::canari non planté dans $F"; exit 1; }
+            if sortie=$(php -d memory_limit=256M "$4" 2>&1); then
+              cp /tmp/canari.intact "$F"; echo "$sortie"
+              echo "::error::$4 reste VERT sans la garde"; exit 1
+            fi
+            cp /tmp/canari.intact "$F"
+            echo "$sortie" | grep -qF "$5" || { echo "$sortie"; echo "::error::rouge, mais pas sur « $5 »"; exit 1; }
+            [ "$(md5sum "$F" | cut -d" " -f1)" = "$avant" ] || { echo "::error::$F non restauré"; exit 1; }
+            echo "✓ $(basename "$4") rougit sur « $5 »"
+          }
+          D=self-security/selfdataguard
+          FL=$D/src/Escrow/AuditLog.php
+          B=$D/bin/escrow-ceremony.php
+          A=$D/tests/sanity_audit.php
+          C=$D/tests/sanity_ceremony.php
+          canari $FL '        if ($this->rotateAfter !== null && $count >= $this->rotateAfter) {' '        if (false) {' \
+            $A '❌ the files of a rotating log are not the ones announced'
+          canari $FL '        $lockFile = $rotating ? $this->lockPath() : $this->path;' '        $lockFile = $this->path;' \
+            $A '❌ concurrent appends across rotations broke the chain or lost an act'
+          canari $FL "            if (\$nextOpening !== null && (\$seg['pending'] !== [] || !self::ends(\$seg, \$nextOpening))) {" '            if (false) {' \
+            $A '❌ swapped archives went unseen'
+          canari $FL '                    if (!in_array($archive, $walked, true) && $n > $missing) {' '                    if (false) {' \
+            $A '❌ a stray archive went unseen'
+          canari $FL '            if (!is_file($previous)) {' '            if (false) {' \
+            $A '❌ a deleted archive was not reported missing'
+          canari $FL '        $last  = $count === 0 ? $this->lastArchive() : null;' '        $last  = null;' \
+            $A '❌ a rotation cut short was not finished'
+          canari $FL '            $last = $this->lastArchive(false);' '            $last = null;' \
+            $A '❌ a rotation cut short read as something else'
+          canari $FL '                $this->write($out, false, $perms);' '' \
+            $A '❌ the quarantine did not stay in the file it covers'
+          canari $FL "self::opening(\$last, \$current['pending'])" 'self::opening($last, [])' \
+            $A '❌ a cut first write of a new file was not covered'
+          canari $FL "                \$kind === 'segment' && \$pending !== [] => self::coversLines(\$rec['event'], \$pending)," "                \$kind === 'segment' && \$pending !== [] => true," \
+            $A '❌ a change to the line an opening entry covers went unseen'
+          canari $FL '            $perms = $lines === [] && !$cutOff ? $this->mode : null;' '            $perms = null;' \
+            $A '❌ a file of the log did not take the mode given'
+          canari $FL '            $perms   = $this->mode ?? self::permsOf($this->path);' '            $perms   = $this->mode;' \
+            $A '❌ a new file did not take the mode of the one it follows'
+          canari $FL "'brokenAt' => \$chain !== [] ? \$next : (is_int(" "'brokenAt' => \$chain !== [] ? count(\$chain) : (is_int(" \
+            $A '❌ brokenAt is not in the seq of the whole log'
+          canari $FL "|| (\$downTo !== null && (int) \$first['seq'] <= \$downTo)) {" '|| $downTo !== null) {' \
+            $A '❌ an anchor in an archive was not found'
+          canari $FL '        if ($rotateAfter !== null && $rotateAfter < self::MIN_ROTATE_AFTER) {' '        if (false) {' \
+            $A '❌ a rotation or a mode that cannot work was taken'
+          canari $B '        $r = $ancre === null ? $auditLog->verifyAll() : $auditLog->verify($ancre);' '        $r = $ancre === null ? $auditLog->verifyUnanchored() : $auditLog->verify($ancre);' \
+            $C '❌ verify-log did not verify the whole rotated log'
+          canari $B "        entierEnv('DATAGUARD_AUDIT_ROTATE_AFTER', 10)," '        null,' \
+            $C '❌ DATAGUARD_AUDIT_ROTATE_AFTER=1 was taken'
+
+  selfdataguard-10:
+    needs: modules
+    if: needs.modules.outputs.selfdataguard == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    # Les dernières étapes de canaris de la 0.10.0 : un job à part, pour que chacun tienne sous son délai.
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+
+      - name: Préparer PHP et l'autoload du lab
+        uses: ./.github/actions/preparer-php
+
       # SelfDataGuard 0.10.0 : une référence de dossier est du texte (CaseRef). Une seule
       # référence qui n'est pas de l'UTF-8 dans les registres du gardien faisait échouer chaque
       # attestation du séquestre, et avec elle la vue et l'objection du titulaire.
@@ -3215,7 +3290,8 @@ jobs:
               demo_cookie();
           }" "demo_cookie();" \
             $BS '❌ une lecture sans cookie en a reçu un'
-          canari demo/selfdataguard/run-router.php "if (preg_match('#^/(storage|tests)/|\\.php\$|/\\.|\\.(md|sh|ya?ml|toml|lock|sql|ini|bak|example|sample)\$#', \$chemin) === 1) {" "if (false) {" \
+          canari demo/selfdataguard/run-router.php "http_response_code(404);
+          return true;" "return false;" \
             $BS '❌ run.sh sert ce que le vhost refuse'
           canari demo/selfdataguard/coffre.html "(chiffrée au repos)</span></h3>" "(chiffrée de bout en bout)</span></h3>" \
             $BS '❌ une page de la démo promet ce que le mode Lite ne fait pas'
@@ -3401,12 +3477,12 @@ jobs:
           " \
             $BFA '❌ a first deposit sealed its fields to the old key while the key changed'
 
-      # SelfDataGuard 0.10.0 : le journal d'audit tourne quand on le lui demande. Le fichier
-      # courant garde son chemin, les archives se numérotent une fois (journal.1.log), un
-      # fichier neuf s'ouvre par une entrée chaînée sur la dernière de l'archive, le verrou
-      # vit dans un fichier à part, une rotation qui échoue fait échouer l'écriture, et une
-      # rotation coupée se finit à la suivante. verifyAll() lit tout.
-      - name: Canaris — le journal d'audit tourne sans perdre sa chaîne
+      # SelfDataGuard 0.10.0 : la démo, relue. Le routeur de run.sh ne sert qu'une liste — la racine,
+      # les pages du premier niveau et les routes de api/ — et rend 404 au reste ; une adresse IPv4
+      # mappée compte pour elle-même ; le README ne promet plus un administrateur limité à un
+      # litige ; le verrou des créations vit hors du dossier que la purge vide ; le banc efface son
+      # dossier ; le vhost se juge dans l'ordre où nginx choisit ses blocs.
+      - name: Canaris — la démo rougit quand une garde de la relecture en sort
         run: |
           # @plante
           canari() {  # canari <fichier> <avant> <après> <banc> <ligne rouge attendue>
@@ -3422,45 +3498,79 @@ jobs:
             [ "$(md5sum "$F" | cut -d" " -f1)" = "$avant" ] || { echo "::error::$F non restauré"; exit 1; }
             echo "✓ $(basename "$4") rougit sur « $5 »"
           }
-          D=self-security/selfdataguard
-          FL=$D/src/Escrow/AuditLog.php
-          B=$D/bin/escrow-ceremony.php
-          A=$D/tests/sanity_audit.php
-          C=$D/tests/sanity_ceremony.php
-          canari $FL '        if ($this->rotateAfter !== null && $count >= $this->rotateAfter) {' '        if (false) {' \
-            $A '❌ the files of a rotating log are not the ones announced'
-          canari $FL '        $lockFile = $rotating ? $this->lockPath() : $this->path;' '        $lockFile = $this->path;' \
-            $A '❌ concurrent appends across rotations broke the chain or lost an act'
-          canari $FL "            if (\$nextOpening !== null && (\$seg['pending'] !== [] || !self::ends(\$seg, \$nextOpening))) {" '            if (false) {' \
-            $A '❌ swapped archives went unseen'
-          canari $FL '                    if (!in_array($archive, $walked, true) && $n > $missing) {' '                    if (false) {' \
-            $A '❌ a stray archive went unseen'
-          canari $FL '            if (!is_file($previous)) {' '            if (false) {' \
-            $A '❌ a deleted archive was not reported missing'
-          canari $FL '        $last  = $count === 0 ? $this->lastArchive() : null;' '        $last  = null;' \
-            $A '❌ a rotation cut short was not finished'
-          canari $FL '            $last = $this->lastArchive(false);' '            $last = null;' \
-            $A '❌ a rotation cut short read as something else'
-          canari $FL '                $this->write($out, false, $perms);' '' \
-            $A '❌ the quarantine did not stay in the file it covers'
-          canari $FL "self::opening(\$last, \$current['pending'])" 'self::opening($last, [])' \
-            $A '❌ a cut first write of a new file was not covered'
-          canari $FL "                \$kind === 'segment' && \$pending !== [] => self::coversLines(\$rec['event'], \$pending)," "                \$kind === 'segment' && \$pending !== [] => true," \
-            $A '❌ a change to the line an opening entry covers went unseen'
-          canari $FL '            $perms = $lines === [] && !$cutOff ? $this->mode : null;' '            $perms = null;' \
-            $A '❌ a file of the log did not take the mode given'
-          canari $FL '            $perms   = $this->mode ?? self::permsOf($this->path);' '            $perms   = $this->mode;' \
-            $A '❌ a new file did not take the mode of the one it follows'
-          canari $FL "'brokenAt' => \$chain !== [] ? \$next : (is_int(" "'brokenAt' => \$chain !== [] ? count(\$chain) : (is_int(" \
-            $A '❌ brokenAt is not in the seq of the whole log'
-          canari $FL "|| (\$downTo !== null && (int) \$first['seq'] <= \$downTo)) {" '|| $downTo !== null) {' \
-            $A '❌ an anchor in an archive was not found'
-          canari $FL '        if ($rotateAfter !== null && $rotateAfter < self::MIN_ROTATE_AFTER) {' '        if (false) {' \
-            $A '❌ a rotation or a mode that cannot work was taken'
-          canari $B '        $r = $ancre === null ? $auditLog->verifyAll() : $auditLog->verify($ancre);' '        $r = $ancre === null ? $auditLog->verifyUnanchored() : $auditLog->verify($ancre);' \
-            $C '❌ verify-log did not verify the whole rotated log'
-          canari $B "        entierEnv('DATAGUARD_AUDIT_ROTATE_AFTER', 10)," '        null,' \
-            $C '❌ DATAGUARD_AUDIT_ROTATE_AFTER=1 was taken'
+          BS=demo/selfdataguard/tests/sanity_sessions.php
+          canari demo/selfdataguard/run-router.php "'#\\A/api/(change_password|coffre_open|delete|escrow_set|find_user|inspect_db|login|register)\\.php\\z#'" "'#\\A/api/[a-z_]+\\.php\\z#'" \
+            $BS '❌ run.sh sert ce que le vhost refuse'
+          canari demo/selfdataguard/api/_adresse.php "    if (\$octets !== false && strlen(\$octets) === 16 && str_starts_with(\$octets, str_repeat(\"\\0\", 10) . \"\\xff\\xff\")) {" "    if (false) {" \
+            $BS '❌ les adresses IPv4 mappées partagent un même quota'
+          canari demo/selfdataguard/README.md "This demo has no keeper: its administrator can read it alone." "This demo has no keeper: an administrator reads it only after a litige." \
+            $BS '❌ le README de la démo promet un administrateur limité à un litige'
+          canari demo/selfdataguard/api/_bootstrap.php "    \$verrou = @fopen(\$repertoireInstance . '/.creations.lock', 'c');" "    \$verrou = @fopen(\$repertoireBases . '/.creations.lock', 'c');" \
+            $BS '❌ le verrou des créations vit dans le dossier que la purge vide'
+          canari demo/selfdataguard/tests/sanity_sessions.php "effacer(\$etat);
+          !file_exists(\$etat)" "@rmdir(\$etat);
+          !file_exists(\$etat)" \
+            $BS '❌ le banc laisse son dossier temporaire'
+          canari deploy/selfdataguard/nginx-dataguard.conf "    location ~ \"^/api/(change_password|coffre_open|delete|escrow_set|find_user|inspect_db|login|register)\\.php\$\" {" "    location ~ \\.php\$ { include snippets/fastcgi-php.conf; fastcgi_pass unix:/x.sock; }
+              location ~ \"^/api/(change_password|coffre_open|delete|escrow_set|find_user|inspect_db|login|register)\\.php\$\" {" \
+            $BS "❌ dans l'ordre des blocs du vhost, un chemin hors des routes atteint PHP"
+
+      # SelfDataGuard 0.10.0 : les gardes qui n'avaient pas de banc. setFields() et setEscrowFields()
+      # refusent un nom ou une valeur qui n'est pas une chaîne, avant d'écrire ; replace refuse le
+      # poivre que la base a inscrit et une passe sous un troisième poivre ; change-admin journalise
+      # son intention avant la base ; les fermetures des serrures du poivre sont marquées.
+      - name: Canaris — la façade, le poivre et la cérémonie rougissent quand une garde sans banc en sort
+        run: |
+          # @plante
+          canari() {  # canari <fichier> <avant> <après> <banc> <ligne rouge attendue>
+            F="$1"; cp "$F" /tmp/canari.intact; avant=$(md5sum "$F" | cut -d" " -f1)
+            python3 -c 'import sys; f,a,b=sys.argv[1:4]; s=open(f).read(); n=s.count(a); sys.exit("motif trouvé %d fois" % n) if n != 1 else open(f,"w").write(s.replace(a,b))' "$F" "$2" "$3" \
+              || { echo "::error::canari non planté dans $F"; exit 1; }
+            if sortie=$(php -d memory_limit=256M "$4" 2>&1); then
+              cp /tmp/canari.intact "$F"; echo "$sortie"
+              echo "::error::$4 reste VERT sans la garde"; exit 1
+            fi
+            cp /tmp/canari.intact "$F"
+            echo "$sortie" | grep -qF "$5" || { echo "$sortie"; echo "::error::rouge, mais pas sur « $5 »"; exit 1; }
+            [ "$(md5sum "$F" | cut -d" " -f1)" = "$avant" ] || { echo "::error::$F non restauré"; exit 1; }
+            echo "✓ $(basename "$4") rougit sur « $5 »"
+          }
+          BU=self-security/selfdataguard/tests/sanity_upgrade.php
+          BC=self-security/selfdataguard/tests/sanity_ceremony.php
+          BFA=self-security/selfdataguard/tests/sanity_facade.php
+          canari self-security/selfdataguard/src/SelfDataGuard.php "    public function setFields(UnlockedVault \$session, array \$fields, array \$indexed = []): void
+              {
+                  if (\$fields === []) {
+                      return;
+                  }
+                  self::assertFieldMap(\$fields);" "    public function setFields(UnlockedVault \$session, array \$fields, array \$indexed = []): void
+              {
+                  if (\$fields === []) {
+                      return;
+                  }" \
+            $BFA '❌ setFields() under a numeric field name'
+          canari self-security/selfdataguard/src/SelfDataGuard.php "    public function setEscrowFields(UnlockedVault \$session, string \$adminPublicKey, array \$fields): void
+              {
+                  if (\$fields === []) {
+                      return;
+                  }
+                  self::assertFieldMap(\$fields);" "    public function setEscrowFields(UnlockedVault \$session, string \$adminPublicKey, array \$fields): void
+              {
+                  if (\$fields === []) {
+                      return;
+                  }" \
+            $BFA '❌ setEscrowFields() under a numeric field name'
+          canari self-security/selfdataguard/src/SelfDataGuard.php "            if (!is_string(\$name) || !is_string(\$value)) {" "            if (!is_string(\$name)) {" \
+            $BFA '❌ setFields() of a value that is not a string'
+          canari self-security/selfdataguard/src/SelfDataGuard.php "        if (hash_equals(\$recorded, \$check)) {" "        if (false) {" \
+            $BU '❌ replace took the pepper the database recorded for a pepper lost'
+          canari self-security/selfdataguard/src/SelfDataGuard.php "        if (\$pass !== null && !hash_equals(\$pass, \$lostCheck) && !hash_equals(\$pass, \$check)) {" "        if (false) {" \
+            $BU '❌ replace went on over a pass under a third pepper'
+          canari self-security/selfdataguard/bin/escrow-ceremony.php "    \$auditLog->append(['action' => 'change-admin-intent', 'operator' => \$qui]);
+          " "" \
+            $BC '❌ change-admin wrote the database while its log could not take the act'
+          canari self-security/selfdataguard/src/Vault/LockPepper.php "        #[\\SensitiveParameter] ?callable \$onWrong = null" "        ?callable \$onWrong = null" \
+            $BFA '❌ a callable that may close over a secret is not marked'
 
   selfrecover-1:
     needs: modules
@@ -6906,6 +7016,7 @@ jobs:
       - selfdataguard-7
       - selfdataguard-8
       - selfdataguard-9
+      - selfdataguard-10
       - selfrecover-1
       - selfrecover-2
       - selfrecover-3

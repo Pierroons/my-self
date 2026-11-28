@@ -572,6 +572,22 @@ final class SelfDataGuard
      *
      * @param array<mixed> $sharedIndexes
      */
+    /**
+     * Field names and values are strings: an array key "5" is an integer to
+     * PHP, and a host that passes a form as it came would reach the cipher
+     * with one — refused here, before anything is written.
+     *
+     * @param array<mixed, mixed> $fields
+     */
+    private static function assertFieldMap(array $fields): void
+    {
+        foreach ($fields as $name => $value) {
+            if (!is_string($name) || !is_string($value)) {
+                throw new InvalidArgumentException('Field names and values are strings: a numeric name or a value of another type is refused');
+            }
+        }
+    }
+
     private static function sharedList(array $sharedIndexes): string
     {
         foreach ($sharedIndexes as $fieldName) {
@@ -711,6 +727,7 @@ final class SelfDataGuard
         if ($fields === []) {
             return;
         }
+        self::assertFieldMap($fields);
         $this->currentRecord($session);
         $indexed = array_flip($indexed);
         $payload = [];
@@ -1431,6 +1448,7 @@ final class SelfDataGuard
         if ($fields === []) {
             return;
         }
+        self::assertFieldMap($fields);
         $this->currentRecord($session);
         $this->deposit($session, $adminPublicKey, $fields);
     }

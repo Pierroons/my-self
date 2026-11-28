@@ -591,6 +591,25 @@ verdict('the end declared by the operator holds without its setting: a row put b
 
 // -----------------------------------------------------------------------------
 
+section('replace refuses what is not a pepper lost, and writes nothing');
+
+$same = oldStore("{$work}/replace-same.sqlite", $key, ['q1']);
+SelfDataGuard::adoptPepper($same, $key, benchPepper());
+verdict('replace by the pepper the database recorded is refused: it is not lost, and nothing is declared',
+    'replace took the pepper the database recorded for a pepper lost',
+    fn () => thrown(fn () => SelfDataGuard::replaceLostPepper($same, $key, benchPepper(), Pepper::check(benchPepper()))) === InvalidArgumentException::class
+        && SelfDataGuard::lostPeppers($same) === []);
+$third = oldStore("{$work}/replace-third.sqlite", $key, ['q2']);
+SelfDataGuard::adoptPepper($third, $key, benchPepper());
+(new PDO('sqlite:' . "{$work}/replace-third.sqlite"))->exec("UPDATE selfdataguard_settings SET value = '"
+    . Pepper::check(otherPepper($work, 'third-pass')) . "' WHERE name = '" . SelfDataGuard::SETTING_PEPPER_PASS . "'");
+verdict('replace on a database whose pass ran under a third pepper is refused, and writes nothing',
+    'replace went on over a pass under a third pepper',
+    fn () => thrown(fn () => SelfDataGuard::replaceLostPepper($third, $key, otherPepper($work, 'third-new'), Pepper::check(benchPepper()))) === InvalidArgumentException::class
+        && $third->loadSetting(SelfDataGuard::SETTING_PEPPER) === Pepper::check(benchPepper()) && SelfDataGuard::lostPeppers($third) === []);
+
+// -----------------------------------------------------------------------------
+
 section('bin/pepper.php adopt, status and unlayer');
 
 $pepperFile = "{$work}/bin-pepper";

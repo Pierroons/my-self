@@ -217,8 +217,9 @@ if (!$baseExiste && in_array(basename((string) ($_SERVER['SCRIPT_FILENAME'] ?? '
  */
 function demo_base_neuve(): SelfDataGuard
 {
-    global $repertoireBases, $baseVisiteur, $blindKey, $maintenant;
-    $verrou = @fopen($repertoireBases . '/.creations.lock', 'c');
+    global $repertoireInstance, $repertoireBases, $baseVisiteur, $blindKey, $maintenant;
+    // Hors de sessions/, que la purge vide : un verrou effacé là pendant qu'il est tenu en laisserait prendre un second.
+    $verrou = @fopen($repertoireInstance . '/.creations.lock', 'c');
     if ($verrou === false || !flock($verrou, LOCK_EX)) {
         fail('The demo cannot take a new database now — come back in a few minutes', 503);
     }

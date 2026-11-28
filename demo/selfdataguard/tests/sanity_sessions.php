@@ -21,6 +21,21 @@ $echecs = 0;
 function ok(string $l): void { global $passes; $passes++; echo "  ✅ {$l}\n"; }
 function ko(string $l, string $d = ''): void { global $echecs; $echecs++; echo "  ❌ {$l}" . ($d !== '' ? " — {$d}" : '') . "\n"; }
 
+/** $chemin et ce qu'il contient, fichiers cachés et liens compris. */
+function effacer(string $chemin): void
+{
+    if (is_dir($chemin) && !is_link($chemin)) {
+        foreach (scandir($chemin) ?: [] as $entree) {
+            if ($entree !== '.' && $entree !== '..') {
+                effacer($chemin . '/' . $entree);
+            }
+        }
+        @rmdir($chemin);
+        return;
+    }
+    @unlink($chemin);
+}
+
 $demo  = dirname(__DIR__);
 $etat  = sys_get_temp_dir() . '/sanity-sdg-sessions-' . getmypid();
 $bases = $etat . '/sessions';
@@ -31,13 +46,15 @@ $bases = $etat . '/sessions';
 // Un signal ne déclenche pas les fonctions d'arrêt : sans pcntl, il reste hors de portée.
 $serveurs = [];
 register_shutdown_function(static function (): void {
-    global $serveurs;
+    global $serveurs, $etat;
     foreach ($serveurs as $p) {
         if (is_resource($p)) {
             proc_terminate($p);
             proc_close($p);
         }
     }
+    // Après les serveurs, qu'aucun ne réécrive derrière.
+    effacer($etat);
 });
 if (function_exists('pcntl_async_signals')) {
     pcntl_async_signals(true);
@@ -121,10 +138,17 @@ $court = appel($port, $NOM, 'register.php', ['userId' => 'alice', 'password' => 
 $get['code'] === 405 && $court['code'] === 400 && nbBases() === 0 && $court['valeur'] === null
     ? ok('un GET et un mot de passe trop court sur register.php ne créent aucune base, et ne posent aucun cookie')
     : ko('une inscription refusée a créé une base', "{$get['code']} {$court['code']} bases=" . nbBases());
+$numerique = appel($port, $NOM, 'register.php', ['userId' => 'zoe', 'password' => 'mot-de-passe-zoe-01', 'fields' => [5 => 'x']], null);
+$numerique['code'] === 400 && nbBases() === 0 && $numerique['valeur'] === null
+    ? ok('un champ au nom numérique est refusé en 400 : aucune base, aucun cookie, rien du quota')
+    : ko('un champ au nom numérique a laissé une base', "{$numerique['code']} bases=" . nbBases());
 
 echo "\n→ Deux visiteurs, deux bases\n";
 $r = appel($port, $NOM, 'register.php', $INSCRIPTION, null);
 $cookieA = $r['valeur'];
+is_file($etat . '/.creations.lock') && !file_exists($bases . '/.creations.lock')
+    ? ok('le verrou des créations vit dans le dossier de l\'instance, hors du dossier que la purge vide')
+    : ko('le verrou des créations vit dans le dossier que la purge vide');
 $r['code'] === 200 && nbBases() === 1 && $cookieA !== null && preg_match('/^[a-f0-9]{32}\z/', $cookieA) === 1
     ? ok('l\'inscription crée la base du premier visiteur, et lui pose un cookie __Host- de 128 bits')
     : ko('inscription du premier visiteur', $r['code'] . ' ' . json_encode($r['json']) . ' ' . (string) $r['ligne']);
@@ -372,6 +396,53 @@ $routes !== [] && $routes === $fichiers && str_contains($vhost, 'location ^~ /te
     && preg_match('#location ~ \\\\\.php\$ \{ return 404; \}#', $vhost) === 1
     ? ok('le vhost n\'exécute que les routes de api/, chacune nommée, refuse tests/ et rend 404 à tout autre .php')
     : ko('le vhost exécute autre chose que les routes de api/', json_encode(['liste' => $routes, 'fichiers' => $fichiers]));
+/**
+ * Le bloc location du gabarit qui prend $uri, choisi comme nginx le choisit : « = » d'abord, puis le plus long
+ * préfixe, qui s'arrête là sous « ^~ », sinon la première expression régulière dans l'ordre du fichier, sinon ce
+ * préfixe. Un bloc posé avant celui de api/ change ce choix sans changer le texte que lit le contrôle d'au-dessus.
+ */
+$blocDe = static function (string $vhost, string $uri): ?string {
+    preg_match_all('/^\s*location\s+(=|\^~|~\*?|)\s*("[^"]+"|\S+)\s*\{/m', $vhost, $trouves, PREG_OFFSET_CAPTURE | PREG_SET_ORDER);
+    $blocs = [];
+    foreach ($trouves as $t) {
+        $profondeur = 0;
+        $fin        = strlen($vhost) - 1;
+        for ($k = strpos($vhost, '{', $t[0][1]); $k < strlen($vhost); $k++) {
+            $profondeur += $vhost[$k] === '{' ? 1 : ($vhost[$k] === '}' ? -1 : 0);
+            if ($profondeur === 0) {
+                $fin = $k;
+                break;
+            }
+        }
+        $blocs[] = ['mod' => $t[1][0], 'motif' => trim($t[2][0], '"'), 'corps' => substr($vhost, $t[0][1], $fin - $t[0][1] + 1)];
+    }
+    foreach ($blocs as $b) {
+        if ($b['mod'] === '=' && $b['motif'] === $uri) {
+            return $b['corps'];
+        }
+    }
+    $prefixe = null;
+    foreach ($blocs as $b) {
+        if (($b['mod'] === '' || $b['mod'] === '^~') && str_starts_with($uri, $b['motif'])
+            && ($prefixe === null || strlen($b['motif']) > strlen($prefixe['motif']))) {
+            $prefixe = $b;
+        }
+    }
+    if ($prefixe !== null && $prefixe['mod'] === '^~') {
+        return $prefixe['corps'];
+    }
+    foreach ($blocs as $b) {
+        if (str_starts_with($b['mod'], '~') && preg_match('#' . str_replace('#', '\#', $b['motif']) . '#' . ($b['mod'] === '~*' ? 'i' : ''), $uri) === 1) {
+            return $b['corps'];
+        }
+    }
+    return $prefixe['corps'] ?? null;
+};
+$executes = static fn (string $uri): bool => str_contains((string) $blocDe($vhost, $uri), 'fastcgi_pass');
+$hors     = array_values(array_filter(['/api/_bootstrap.php', '/run-router.php', '/tests/sanity_sessions.php', '/x.php', '/storage/blindkey.bin'], $executes));
+$executes('/api/login.php') && $hors === []
+    ? ok('dans l\'ordre où nginx choisit ses blocs, seule une route de api/ atteint PHP : ni un inclus, ni un banc, ni un autre .php')
+    : ko('dans l\'ordre des blocs du vhost, un chemin hors des routes atteint PHP', json_encode($hors));
 $promesses = [];
 foreach (['coffre.html', 'README.md', 'index.html'] as $page) {
     foreach (['/bout en bout/u', '/\bE2E\b/', '/pas même un administrateur/u', '/end-to-end/i'] as $promesse) {
@@ -388,6 +459,12 @@ demo_adresse('2001:db8::1') === demo_adresse('2001:db8::2') && demo_adresse('200
     && demo_adresse('203.0.113.5') === '203.0.113.5'
     ? ok('le quota compte une adresse IPv6 par son /64, une adresse IPv4 entière')
     : ko('le quota compte chaque adresse IPv6 à part', demo_adresse('2001:db8::1') . ' ' . demo_adresse('2001:db8::2'));
+demo_adresse('::ffff:203.0.113.5') === '203.0.113.5' && demo_adresse('::ffff:203.0.113.5') !== demo_adresse('::ffff:203.0.113.6')
+    ? ok('une adresse IPv4 sous sa forme IPv6 mappée compte pour elle-même, et non pour un /64 que toutes partageraient')
+    : ko('les adresses IPv4 mappées partagent un même quota', demo_adresse('::ffff:203.0.113.5'));
+preg_match('/only (after|during) a (recovery )?litige/i', (string) file_get_contents($demo . '/README.md')) !== 1
+    ? ok('le README de la démo ne dit plus l\'administrateur limité à un litige : sans gardien, il lit seul')
+    : ko('le README de la démo promet un administrateur limité à un litige');
 [$serveurQuota, $portQuota] = demarrer([]);
 oublierQuotas();
 $refusees = 0;
@@ -427,19 +504,34 @@ $serveurs[] = $routeur;
 for ($i = 0; $i < 50 && !($c = @fsockopen('127.0.0.1', $portRouteur, $e1, $e2, 0.2)); $i++) {
     usleep(100000);
 }
+// La ligne de requête part telle quelle — un client HTTP normaliserait « // » et « %xx ».
 $code = static function (string $chemin) use ($portRouteur): int {
-    @file_get_contents("http://127.0.0.1:{$portRouteur}{$chemin}", false, stream_context_create(['http' => ['ignore_errors' => true, 'timeout' => 30]]));
-    return preg_match('#^HTTP/\S+ (\d{3})#', $http_response_header[0] ?? '', $m) === 1 ? (int) $m[1] : 0;
+    $s = @fsockopen('127.0.0.1', $portRouteur, $e1, $e2, 5);
+    if ($s === false) {
+        return 0;
+    }
+    stream_set_timeout($s, 30);
+    fwrite($s, "GET {$chemin} HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n");
+    $ligne = (string) fgets($s);
+    fclose($s);
+    return preg_match('#^HTTP/\S+ (\d{3})#', $ligne, $m) === 1 ? (int) $m[1] : 0;
 };
 // Des cibles qui ne font rien si le routeur les laisse passer : un banc servi
 // s'exécuterait, et relancerait ses serveurs à chaque requête.
-$vus = ['/storage/.gitkeep' => $code('/storage/.gitkeep'), '/tests/sanity_mot.js' => $code('/tests/sanity_mot.js'),
-        '/api/_adresse.php' => $code('/api/_adresse.php'), '/README.md' => $code('/README.md'),
-        '/index.html' => $code('/index.html'), '/api/inspect_db.php' => $code('/api/inspect_db.php')];
+$attendus = [
+    '/' => 200, '/index.html' => 200, '/api/inspect_db.php' => 200,
+    '/storage/.gitkeep' => 404, '/tests/sanity_mot.js' => 404, '/api/_adresse.php' => 404, '/README.md' => 404,
+    '/%73torage/%2Egitkeep' => 404, '//storage/%2Egitkeep' => 404, '/%74ests/sanity_mot.js' => 404, '//tests/sanity_mot.js' => 404,
+    '/api/_adresse.ph%70' => 404, '/api/_adresse.php/x' => 404, '/README.m%64' => 404,
+];
+$vus = [];
+foreach (array_keys($attendus) as $chemin) {
+    $vus[$chemin] = $code($chemin);
+}
 proc_terminate($routeur);
 proc_close($routeur);
-$vus === ['/storage/.gitkeep' => 404, '/tests/sanity_mot.js' => 404, '/api/_adresse.php' => 404, '/README.md' => 404, '/index.html' => 200, '/api/inspect_db.php' => 200]
-    ? ok('le routeur de run.sh sert les pages et les routes de api/, et refuse storage/, tests/, les inclus de api/ et le reste')
+$vus === $attendus
+    ? ok('le routeur de run.sh sert les pages et les routes de api/, et refuse storage/, tests/, les inclus de api/ et le reste, encodés ou non')
     : ko('run.sh sert ce que le vhost refuse', json_encode($vus));
 
 // ── Comme avec run.sh, en clair ─────────────────────────────────────────────
@@ -452,9 +544,10 @@ $c['valeur'] !== null && !str_contains(strtolower((string) $c['ligne']), '; secu
 proc_terminate($serveur);
 proc_close($serveur);
 
-foreach (array_merge(glob($bases . '/*') ?: [], glob($etat . '/*') ?: []) as $p) { is_file($p) && @unlink($p); }
-@rmdir($bases);
-@rmdir($etat);
+effacer($etat);
+!file_exists($etat)
+    ? ok('le banc ne laisse rien de son dossier temporaire, fichiers cachés compris')
+    : ko('le banc laisse son dossier temporaire', implode(', ', array_map('basename', glob($etat . '/{,.}*', GLOB_BRACE) ?: [])));
 
 echo "\n  Sessions de la démo SelfDataGuard — {$passes} passés, {$echecs} échoués\n\n";
 exit($echecs === 0 ? 0 : 1);

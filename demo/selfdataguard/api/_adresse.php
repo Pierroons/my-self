@@ -10,5 +10,9 @@ declare(strict_types=1);
 function demo_adresse(string $adresse): string
 {
     $octets = @inet_pton($adresse);
+    // Une adresse IPv4 qu'un frontal à double pile présente mappée (::ffff:a.b.c.d) compte pour elle-même.
+    if ($octets !== false && strlen($octets) === 16 && str_starts_with($octets, str_repeat("\0", 10) . "\xff\xff")) {
+        return (string) inet_ntop(substr($octets, 12));
+    }
     return $octets !== false && strlen($octets) === 16 ? bin2hex(substr($octets, 0, 8)) . '::/64' : $adresse;
 }

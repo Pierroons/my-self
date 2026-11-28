@@ -813,6 +813,23 @@ try {
 $dg->findUserByField('email', 'owner@example.org') === 'user-owner'
     ? ok('the value still names its holder')
     : ko('the refused write moved the value');
+foreach ([
+    'setFields() under a numeric field name'       => fn () => $dg->setFields($squat, [5 => 'x']),
+    'setFields() of a value that is not a string'  => fn () => $dg->setFields($squat, ['note' => ['x']]),
+    'setEscrowFields() under a numeric field name' => fn () => $dg->setEscrowFields($squat, $admin['publicKey'], [5 => 'x']),
+] as $what => $call) {
+    try {
+        $call();
+        ko("{$what} was taken");
+    } catch (InvalidArgumentException) {
+        ok("{$what}: InvalidArgumentException, before anything is written");
+    } catch (Throwable $e) {
+        ko("{$what} escapes as " . get_class($e) . ', which a host that catches the library\'s refusals does not catch', $e->getMessage());
+    }
+}
+$dg->getFields($squat) === [] && $storage->loadEscrow('user-squat') === null
+    ? ok('the refused writes left no field and no escrow row')
+    : ko('a refused write left a field or an escrow row');
 
 // A field is shared or not for the whole database: the façade that shares
 // 'phone' opens a database of its own.
@@ -2177,7 +2194,7 @@ function fullTrace(Throwable $e): string
 // through. Every callable a method of the façade or of the ceremony takes is
 // marked, but those named here, which close over no secret.
 $unmarked = [];
-foreach ([SelfDataGuard::class, \Pierroons\SelfDataGuard\Escrow\EscrowCeremony::class] as $class) {
+foreach ([SelfDataGuard::class, \Pierroons\SelfDataGuard\Escrow\EscrowCeremony::class, \Pierroons\SelfDataGuard\Vault\LockPepper::class] as $class) {
     foreach ((new ReflectionClass($class))->getMethods() as $method) {
         foreach ($method->getParameters() as $param) {
             $type = (string) $param->getType();
@@ -2189,7 +2206,7 @@ foreach ([SelfDataGuard::class, \Pierroons\SelfDataGuard\Escrow\EscrowCeremony::
 }
 $unmarked = array_values(array_diff($unmarked, ['SelfDataGuard::eachLockSet($change)', 'SelfDataGuard::orInVain($load)']));
 $unmarked === []
-    ? ok('every callable the façade and the ceremony take is #[\\SensitiveParameter], but the two that close over no secret')
+    ? ok('every callable the façade, the ceremony and the pepper\'s locks take is #[\\SensitiveParameter], but the two that close over no secret')
     : ko('a callable that may close over a secret is not marked', implode(', ', $unmarked));
 
 if (PHP_VERSION_ID < 80200) {

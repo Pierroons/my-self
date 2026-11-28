@@ -35,11 +35,12 @@ To use a different port: `PORT=9000 ./run.sh`.
 **two-zone vault**: a private zone encrypted at rest under the user's secret — a
 stolen database yields nothing of it, and the server decrypts it during the session
 (Lite mode, below), so a modified server could read it then — and a consented
-**recovery-escrow** zone (an admin can recover it, but only after a litige).
+**recovery-escrow** zone: an administrator reads it through a ceremony its arbiter allows and its log records; under
+a keeper, not alone, and the holder sees each read. This demo has no keeper: its administrator can read it alone.
 
 - Open a coffre (a user you registered on the main demo), read the private zone.
 - Deposit escrow fields (`contact_secours`, `indice_recup`) — note the explicit
-  consent text: accessible to an admin **only** during a recovery litige.
+  consent text: an administrator reads them through a ceremony, and in this demo, without a keeper, alone.
 - The escrow is sealed to a demo admin recovery key generated on first run
   (`storage/admin-recovery.pub` + `.sealed`, demo passphrase
   `demo-admin-recovery-passphrase-2026`). Recover it from the CLI, on your own
