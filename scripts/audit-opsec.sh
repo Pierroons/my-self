@@ -1002,18 +1002,35 @@ if [ "$PAR_CIBLES" = "0" ]; then
     # code de retour, l'étage comptait « 13 lignes de texte libre » qui étaient
     # treize lignes de « Not Found » — un vert obtenu sur une erreur. Chaque
     # appel est donc gardé, et un seul échec rend l'étage sans objet.
+    # ⚠️ `--paginate`, et ce n'est pas du zèle : sans lui l'API rend sa PREMIÈRE
+    # page et rien ne le dit. Mesuré le 28/11/2026 sur ce dépôt — 30 releases
+    # rendues sur 64, donc 34 corps de release jamais lus, c'est-à-dire
+    # exactement la surface pour laquelle cet étage a été écrit. `per_page=100`
+    # borne le nombre de requêtes ; sur `repos/<dépôt>`, qui rend un objet seul
+    # et non une liste, les deux options sont sans effet et sans risque.
     LIBRE=""
     APPELS_OK=0
-    for req in "repos/$DEPOT/releases|.[] | .name, .body, (.assets[]?.name)" \
+    APPELS_TOTAL=0
+    for req in "repos/$DEPOT/releases?per_page=100|.[] | .name, .body, (.assets[]?.name)" \
                "repos/$DEPOT|.description, .homepage, (.topics[]?)" \
-               "repos/$DEPOT/issues?state=all|.[] | .title, .body"; do
+               "repos/$DEPOT/issues?state=all&per_page=100|.[] | .title, .body"; do
       chemin="${req%%|*}"; filtre="${req#*|}"
-      if out=$(gh api "$chemin" --jq "$filtre" 2>/dev/null); then
+      APPELS_TOTAL=$((APPELS_TOTAL + 1))
+      if out=$(gh api --paginate "$chemin" --jq "$filtre" 2>/dev/null); then
         LIBRE="${LIBRE}${out}"$'\n'
         APPELS_OK=$((APPELS_OK + 1))
       fi
     done
-    if [ "$APPELS_OK" = "0" ]; then LIBRE=""; fi
+    # La garde testait « aucun appel n'a réussi », là où le commentaire ci-dessus
+    # promet « un seul échec rend l'étage sans objet ». Avec deux réussites sur
+    # trois, l'étage rendait sa coche verte sans avoir lu la description, les
+    # sujets ou les tickets — et rien ne le disait. Le code suit sa promesse.
+    if [ "$APPELS_OK" = "0" ]; then
+      LIBRE=""
+    elif [ "$APPELS_OK" -lt "$APPELS_TOTAL" ]; then
+      note "$((APPELS_TOTAL - APPELS_OK)) interrogation(s) de la forge sur $APPELS_TOTAL en échec — surfaces partiellement lues"
+      SANS_OBJET=1
+    fi
     if [ -z "$LIBRE" ]; then
       note "aucun texte libre récupéré — vérifie l'accès réseau et gh auth"
       SANS_OBJET=1
