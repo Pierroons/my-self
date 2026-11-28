@@ -508,6 +508,14 @@ try {
 } catch (EscrowAnnouncedException) {
 }
 $slowDg->objectToArchiveEscrowRead($archive, 'LIT-C2#cmp-1');
+try {
+    $slowDg->objectToArchiveEscrowRead($archive, "\xFF");
+    ko('objectToArchiveEscrowRead() took bytes that are not UTF-8');
+} catch (InvalidArgumentException) {
+    ok('objectToArchiveEscrowRead() refuses bytes that are not UTF-8, as the live door does');
+} catch (Throwable $e) {
+    ko('objectToArchiveEscrowRead() did not refuse bytes that are not UTF-8 as such', get_class($e));
+}
 $slow->dueNow(bin2hex($carolEscrowId), 'LIT-C2#cmp-1');
 try {
     $slowCeremony->compareArchiveEscrow('carol', $l3['archiveId'], 'LIT-C2', $admin['sealedSecret'], ADMIN_PASS, $admin['publicKey'], $cDeclared, Normalization::Exact);
@@ -2747,6 +2755,55 @@ $long === 'InvalidArgumentException'
     ? ok('a case compared keeps room for its suffix: one of 120 bytes is refused before anything is logged')
     : ko('a case too long for its comparisons\' suffix went on', $long);
 
+// The holder objected to the case: none of its comparisons is announced, before or after any delay.
+$outcome(static fn () => $mCer->readEscrow('hana', 'OBJ', $admin['sealedSecret'], ADMIN_PASS, $admin['publicKey'], ['contact']));
+$mDg->objectToEscrowRead($hana, 'OBJ');
+$cmpObjected = $outcome(static fn () => $mCer->compareEscrow('hana', 'OBJ', $admin['sealedSecret'], ADMIN_PASS, $admin['publicKey'],
+    ['contact' => 'hana-secours@example.org'], \Pierroons\SelfDataGuard\Escrow\Normalization::Exact));
+str_ends_with($cmpObjected, 'EscrowKeeperException objected') && !$mKeeper->announced($hanaId, 'OBJ#cmp-1')
+    ? ok('a comparison of a case the holder objected to is refused, and nothing is announced under it')
+    : ko('a comparison of a case the holder objected to went on', $cmpObjected);
+
+/** A keeper, an account and a ceremony of their own, and the comparison of $case on it. */
+$cmpBench = static function (BenchKeeper $keeper, string $who) use ($blindKey, $admin): array {
+    $db = new SqliteAdapter('sqlite::memory:');
+    benchAdminRecorded($db, $admin['publicKey']);
+    $dg = new SelfDataGuard($db, $blindKey, keeper: $keeper, pepper: benchPepper(), forms: \Pierroons\SelfDataGuard\Vault\PepperForms::LayeredOnly, throttle: new \Pierroons\SelfDataGuard\Throttle\NoThrottle());
+    $vault = $dg->register($who, "motdepasse-{$who}-001");
+    $dg->setEscrowFields($vault, $admin['publicKey'], ['contact' => "{$who}-secours@example.org"]);
+    $cer = benchCeremony($db, keeper: $keeper);
+    $cmp = static fn () => $cer->compareEscrow($who, 'CASE', $admin['sealedSecret'], ADMIN_PASS, $admin['publicKey'],
+        ['contact' => "{$who}-secours@example.org"], \Pierroons\SelfDataGuard\Escrow\Normalization::Exact);
+    return [bin2hex($vault->escrowId()), $cmp];
+};
+$race = new ReentrantKeeper(delay: 3600);
+[$raceId, $raceCmp] = $cmpBench($race, 'ines');
+$outcome($raceCmp);
+$race->dueNow($raceId, 'CASE#cmp-1');
+$outcome($raceCmp);
+$outcome($raceCmp);
+$race->dueNow($raceId, 'CASE#cmp-2');
+$innerOutcome = '';
+$race->hook = static function () use (&$innerOutcome, $outcome, $raceCmp): void {
+    $innerOutcome = $outcome($raceCmp);
+};
+$outerOutcome = $outcome($raceCmp);
+(int) str_starts_with($innerOutcome, 'answered') + (int) str_starts_with($outerOutcome, 'answered') === 1
+    ? ok('two comparisons at once under one announcement: one answers, the other is refused')
+    : ko('two comparisons at once both answered under one announcement', "inner={$innerOutcome} outer={$outerOutcome}");
+
+$partial = new FirstTwoReleasesKeeper(delay: 3600);
+[$partId, $partCmp] = $cmpBench($partial, 'jade');
+foreach ([1, 2, 3] as $n) {
+    $outcome($partCmp);
+    $partial->dueNow($partId, "CASE#cmp-{$n}");
+    $outcome($partCmp);
+}
+$fourth = $outcome($partCmp);
+!str_starts_with($fourth, 'answered')
+    ? ok('under a keeper that attests some releases only, a comparison past them answers nothing without a delay of its own')
+    : ko('under a keeper that attests some releases only, a comparison answered under a release already made', $fourth);
+
 // -----------------------------------------------------------------------------
 
 section('A case reference is text: bytes that are not UTF-8 are refused at every door, and the keeper keeps attesting');
@@ -2822,6 +2879,34 @@ try {
     ko('the holder could not object after the refusals', get_class($e) . ': ' . $e->getMessage());
 }
 
+// A keeper of the host wider than the façade: the holder objects to what it shows pending, whatever the rule says.
+$lKeeper = new LooseCaseKeeper(delay: 3600);
+$lDb     = new SqliteAdapter('sqlite::memory:');
+benchAdminRecorded($lDb, $admin['publicKey']);
+$lDg     = new SelfDataGuard($lDb, $blindKey, keeper: $lKeeper, pepper: benchPepper(), forms: \Pierroons\SelfDataGuard\Vault\PepperForms::LayeredOnly, throttle: new \Pierroons\SelfDataGuard\Throttle\NoThrottle());
+$lisa    = $lDg->register('lisa', 'motdepasse-lisa-01');
+$lDg->setEscrowFields($lisa, $admin['publicKey'], ['contact' => 'lisa-secours@example.org']);
+$lId     = $lisa->escrowId();
+$lOuter  = KeeperSeal::outerOf($lDb->loadEscrow('lisa')->wrapAdmin);
+foreach (['137 bytes' => 'D-' . str_repeat('l', 135), 'a C1 control character' => "D-\u{85}-1"] as $what => $case) {
+    $lKeeper->announce($lId, $lOuter, 'lisa', $case, 1, 'h');
+    try {
+        $lDg->objectToEscrowRead($lisa, $case);
+        $lKeeper->dueNow(bin2hex($lId), $case);
+        try {
+            $lKeeper->release($lId, $lOuter, $case, 1, 'h');
+            $held = false;
+        } catch (RuntimeException) {
+            $held = true;
+        }
+        $lKeeper->objectedTo(bin2hex($lId), $case) && $held
+            ? ok("a read announced under {$what} by a keeper wider than the façade: the holder objects, and the box stays")
+            : ko("a read announced under {$what}: the objection did not hold");
+    } catch (Throwable $e) {
+        ko("a read announced under {$what} by a keeper wider than the façade could not be objected to", get_class($e) . ': ' . $e->getMessage());
+    }
+}
+
 section('The keeper conformance suite — the bench keeper passes, each broken one fails on its clause');
 
 $failedCases = static fn (array $results): array => array_column(
@@ -2834,6 +2919,15 @@ $failedOfBench === []
     : ko('the bench keeper fails the suite', json_encode($failedOfBench));
 foreach ([
     BadKeysKeeper::class            => 'public-keys',
+    LooseCaseKeeper::class                    => 'case-ref-is-text',
+    NarrowObjectionKeeper::class              => 'objection-as-wide-as-announcement',
+    FirstTwoReleasesKeeper::class             => 'attestation-lists-every-release',
+    ObjectionPerEscrowKeeper::class           => 'objections-hold-each-case',
+    OneObjectionKeeper::class                 => 'objections-hold-each-case',
+    ThreeObjectionsKeeper::class              => 'objections-hold-each-case',
+    HashFoldKeeper::class                     => 'case-differs-to-the-byte',
+    Truncate40Keeper::class                   => 'case-differs-to-the-byte',
+    CaseInsensitiveReleaseKeeper::class       => 'case-differs-to-the-byte',
     OpensAnyBoxKeeper::class                  => 'announce-reads-the-box',
     MovingDeadlineKeeper::class               => 'announce-is-idempotent',
     RestartingKeeper::class                   => 'announcement-holds-the-box',

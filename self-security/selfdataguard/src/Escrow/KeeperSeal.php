@@ -312,10 +312,9 @@ final class KeeperSeal
         return ['releases' => $releases, 'pending' => $pending, 'retired' => ($body['retired'] ?? false) === true, 'consents' => $consents];
     }
 
-    /** What an objection signs. */
+    /** What an objection signs: any case reference, its length before it — the keeper may show the holder any. */
     public static function objectionMessage(string $escrowId, string $caseRef): string
     {
-        CaseRef::assert($caseRef);
         return self::OBJECT_TAG . $escrowId . pack('N', strlen($caseRef)) . $caseRef;
     }
 

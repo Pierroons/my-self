@@ -55,6 +55,13 @@ declare(strict_types=1);
 
 require __DIR__ . '/../src/autoload.php';
 
+// Ce que rien plus bas n'attrape sort en 3 avec son message ; une erreur fatale de PHP, qu'aucun
+// gestionnaire ne voit, sort en 255.
+set_exception_handler(static function (Throwable $e): never {
+    fwrite(STDERR, '⛔ ' . get_class($e) . " : {$e->getMessage()}\n");
+    exit(3);
+});
+
 use Pierroons\SelfDataGuard\Pepper\LocalPepperFile;
 use Pierroons\SelfDataGuard\Pepper\Pepper;
 use Pierroons\SelfDataGuard\Pepper\PepperFileException;
@@ -105,9 +112,6 @@ if ($cmd !== 'new') {
     } catch (InvalidArgumentException $e) {
         fwrite(STDERR, "⛔ {$e->getMessage()}\n");
         exit(2);
-    } catch (Throwable $e) {
-        fwrite(STDERR, '⛔ ' . get_class($e) . " : {$e->getMessage()}\n");
-        exit(3);
     }
     if ($cmd === 'status') {
         echo "native {$r['native']} · couche {$r['layer']} · nue {$r['bare']} · perdue {$r['lost']} · illisible {$r['unreadable']}\n";

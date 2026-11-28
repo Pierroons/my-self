@@ -1246,9 +1246,9 @@ jobs:
       - name: SelfDataGuard — sanity
         run: |
           declare -A total=(
-            [sanity_archive]=121 [sanity_audit]=70 [sanity_ceremony]=84 [sanity_conformance]=123 [sanity_escrow]=119
-            [sanity_facade]=214 [sanity_fields]=26 [sanity_keeper]=290 [sanity_keys]=30 [sanity_migration]=46 [sanity_primitives]=56
-            [sanity_storage]=79 [sanity_vault]=64 [sanity_vecteurs]=9 [sanity_witness]=21 [sanity_pepper]=100 [sanity_upgrade]=79 [sanity_throttle]=46
+            [sanity_archive]=121 [sanity_audit]=70 [sanity_ceremony]=90 [sanity_conformance]=123 [sanity_escrow]=119
+            [sanity_facade]=216 [sanity_fields]=26 [sanity_keeper]=305 [sanity_keys]=30 [sanity_migration]=46 [sanity_primitives]=56
+            [sanity_storage]=79 [sanity_vault]=64 [sanity_vecteurs]=9 [sanity_witness]=22 [sanity_pepper]=100 [sanity_upgrade]=79 [sanity_throttle]=46
           )
           rc=0
           for t in self-security/selfdataguard/tests/sanity_*.php; do
@@ -1412,11 +1412,11 @@ jobs:
           canari $D/src/Escrow/EscrowCeremony.php 'if ($lastHead === null && !$this->witness instanceof NoHeadWitness && $this->witnessTookAHead()) {' \
             'if (false) {' \
             $D/tests/sanity_escrow.php 'a witness that took heads, then holds none, let a ceremony go on'
-          canari $D/src/Escrow/AuditLog.php "                && (\$event['witness'] ?? NoHeadWitness::class) !== NoHeadWitness::class" \
-            "                && false && (\$event['witness'] ?? NoHeadWitness::class) !== NoHeadWitness::class" \
+          canari $D/src/Escrow/AuditLog.php "                || (\$event['witness'] ?? NoHeadWitness::class) === NoHeadWitness::class) {" \
+            "                || true) {" \
             $D/tests/sanity_escrow.php 'a new witness of another class, holding no head, went on over a log another witness served'
-          canari $D/src/Escrow/AuditLog.php "                && (\$acts[\$i + 1]['reason'] ?? null)" \
-            "                && isset(\$acts[\$i + 1]) && (\$acts[\$i + 1]['reason'] ?? null)" \
+          canari $D/src/Escrow/AuditLog.php "            \$next    = \$acts[\$i + 1]['event'] ?? [];" \
+            "            \$next    = \$acts[\$i + 1]['event'] ?? ['reason' => 'witness-failed'];" \
             $D/tests/sanity_escrow.php 'a witness that took the head of the last line, then holds none, let a ceremony go on'
           canari $D/src/Escrow/EscrowCeremony.php "'witness' => get_class(\$this->witness)] + \$context, \$anchor);" \
             "'witness' => get_class(\$this->witness)] + \$context);" \
@@ -2876,7 +2876,7 @@ jobs:
             $U '❌ a pepper declared lost was recorded again'
           canari $D/src/Vault/LockPepper.php "        if (\$onWrong !== null) {" "        if (\$onWrong !== null && \$inner === null) {" \
             $U '❌ the right word on a layered lock from before 0.3.0 answered as a wrong one'
-          canari $D/bin/pepper.php "    } catch (Throwable \$e) {" "    } catch (\\ArithmeticError \$e) {" \
+          canari $D/bin/pepper.php "set_exception_handler(static function (Throwable \$e): never {" "if (false) set_exception_handler(static function (Throwable \$e): never {" \
             $U '❌ a file that is not a database did not exit 3 with a message'
 
       # SelfDataGuard 0.10.0 : le poivre distant. Chaque porte demande à la source les mêmes
@@ -3061,7 +3061,7 @@ jobs:
                       throw new EscrowKeeperException(\$row," "        if (false) {
                       throw new EscrowKeeperException(\$row," \
             $BG '❌ a consent was sent for an escrow that does not exist'
-          canari $D/src/Escrow/EscrowCeremony.php "                \$announced = \$comparison ? self::comparisonCase(\$keeper, \$escrowId, \$caseRef) : \$caseRef;" "                \$announced = \$caseRef;" \
+          canari $D/src/Escrow/EscrowCeremony.php "                [\$announced, \$objected] = \$comparison ? self::comparisonCase(\$keeper, \$escrowId, \$caseRef) : [\$caseRef, false];" "                [\$announced, \$objected] = [\$caseRef, false];" \
             $BG '❌ the comparison was announced, but not logged or shown as one'
           canari $D/src/Escrow/EscrowCeremony.php "                \$done = max(\$done, (int) \$n);
           " "" \
@@ -3157,8 +3157,8 @@ jobs:
             $BA '❌ a retention erased the trace that a witness took a head'
           canari $D/src/Escrow/AuditLog.php "                continue;
                       }
-                      \$acts[] = \$event;" "            }
-                      \$acts[] = \$event;" \
+                      \$acts[] = ['event' => \$event, 'seq' => (int) (\$entry['seq'] ?? 0)];" "            }
+                      \$acts[] = ['event' => \$event, 'seq' => (int) (\$entry['seq'] ?? 0)];" \
             $BA '❌ a rotation between an intention and its refusal reads as a head taken'
           canari $D/src/Escrow/AuditLog.php "                if (in_array(\$seq, array_map(static fn (array \$e): int => (int) \$e['seq'], \$segment['chain']), true)) {" "                if (false) {" \
             $BA '❌ fileHolding() does not name the file of an entry'
@@ -3166,12 +3166,12 @@ jobs:
             $BA '❌ past an archive missing, verifyAll() no longer looks for one outside the chain'
           canari $D/src/Escrow/EscrowCeremony.php "        return AuditLog::witnessedIn(\$this->log->readAll());" "        return false;" \
             $BF '❌ every archive removed, a witness that lost its store let a ceremony through'
-          canari $D/src/Escrow/EscrowCeremony.php "            \$this->log->append(['action' => 'seed-witness-denied', 'reason' => 'witness-failed'] + \$context);
+          canari $D/src/Escrow/EscrowCeremony.php "            \$this->log->append(['action' => 'seed-witness-denied', 'reason' => 'witness-failed', 'intent' => null] + \$context);
                       throw new RuntimeException('The head witness did not give back the last head it took: it is not seeded', previous: \$e);" "            throw new RuntimeException('The head witness did not give back the last head it took: it is not seeded', previous: \$e);" \
             $BF '❌ seed-witness on a witness that does not answer left nothing in the log'
-          canari $D/bin/escrow-ceremony.php "            if (\$tete !== null && \$fichier === null) {" "            if (false) {" \
+          canari $D/bin/escrow-ceremony.php "        if (!\$v['ok']) {" "        if (false) {" \
             $BC '❌ verify-log passed a log that no longer holds the witness head'
-          canari $D/bin/escrow-ceremony.php "            if (\$fichier !== null) {" "            if (false) {" \
+          canari $D/bin/escrow-ceremony.php "        if (\$fichier !== null) {" "        if (false) {" \
             $BC '❌ verify-log does not name the file of the witness head'
 
       # SelfDataGuard 0.10.0 : la démo. Le vhost n'exécute que les routes de api/ et refuse tests/ ;
@@ -3292,6 +3292,114 @@ jobs:
             $BST '❌ a created_at that is not a date escapes as'
           canari self-security/selfdataguard/src/Storage/SqliteAdapter.php "            throw new RuntimeException(\"Corrupted {\$column} in DB (not a date)\", 0, \$e);" "            throw \$e;" \
             $BU '❌ a date that is not one stopped the whole pass'
+
+      # SelfDataGuard 0.10.0 : le séquestre et le journal. L'objection prend tout dossier que le
+      # gardien montre ; une objection à un dossier couvre ses comparaisons ; une comparaison ne répond
+      # que comme la seule remise de son annonce ; la suite du gardien joue la largeur de l'objection,
+      # l'attestation entière, les dossiers distincts à l'octet et les objections nombreuses ; la suite
+      # du témoin rejoue mille fois ; un premier dépôt revérifie sa clé ; reseal-admin et seal-to-keeper
+      # journalisent avant d'écrire ; verify-log juge la tête par son hmac et accepte une rétention
+      # conforme ; un refus nomme l'intention qu'il refuse ; chaque outil sort en 3 sur l'imprévu.
+      - name: Canaris — le séquestre, le gardien et le journal rougissent quand une garde de la relecture en sort
+        run: |
+          # @plante
+          canari() {  # canari <fichier> <avant> <après> <banc> <ligne rouge attendue>
+            F="$1"; cp "$F" /tmp/canari.intact; avant=$(md5sum "$F" | cut -d" " -f1)
+            python3 -c 'import sys; f,a,b=sys.argv[1:4]; s=open(f).read(); n=s.count(a); sys.exit("motif trouvé %d fois" % n) if n != 1 else open(f,"w").write(s.replace(a,b))' "$F" "$2" "$3" \
+              || { echo "::error::canari non planté dans $F"; exit 1; }
+            if sortie=$(php -d memory_limit=256M "$4" 2>&1); then
+              cp /tmp/canari.intact "$F"; echo "$sortie"
+              echo "::error::$4 reste VERT sans la garde"; exit 1
+            fi
+            cp /tmp/canari.intact "$F"
+            echo "$sortie" | grep -qF "$5" || { echo "$sortie"; echo "::error::rouge, mais pas sur « $5 »"; exit 1; }
+            [ "$(md5sum "$F" | cut -d" " -f1)" = "$avant" ] || { echo "::error::$F non restauré"; exit 1; }
+            echo "✓ $(basename "$4") rougit sur « $5 »"
+          }
+          BK=self-security/selfdataguard/tests/sanity_keeper.php
+          BC=self-security/selfdataguard/tests/sanity_ceremony.php
+          BFA=self-security/selfdataguard/tests/sanity_facade.php
+          BW=self-security/selfdataguard/tests/sanity_witness.php
+          canari self-security/selfdataguard/src/SelfDataGuard.php "    public function objectToEscrowRead(UnlockedVault|ObjectionKey \$session, string \$caseRef): void
+              {
+                  CaseRef::assertObjectable(\$caseRef);" "    public function objectToEscrowRead(UnlockedVault|ObjectionKey \$session, string \$caseRef): void
+              {
+                  CaseRef::assert(\$caseRef);" \
+            $BK '❌ a read announced under 137 bytes by a keeper wider than the façade could not be objected to'
+          canari self-security/selfdataguard/src/SelfDataGuard.php "        CaseRef::assertObjectable(\$caseRef);
+                  \$escrowId = \$opened->escrowId();" "        \$escrowId = \$opened->escrowId();" \
+            $BK '❌ objectToArchiveEscrowRead() did not refuse bytes that are not UTF-8 as such'
+          canari self-security/selfdataguard/src/Escrow/KeeperSeal.php "    public static function objectionMessage(string \$escrowId, string \$caseRef): string
+              {
+                  return" "    public static function objectionMessage(string \$escrowId, string \$caseRef): string
+              {
+                  CaseRef::assert(\$caseRef);
+                  return" \
+            $BK '❌ a read announced under 137 bytes by a keeper wider than the façade could not be objected to'
+          canari self-security/selfdataguard/src/Escrow/KeeperConformance.php "            str_repeat('k', 129) => 'more than 128 bytes', \"K-\\u{85}\" => 'a C1 control character', \"K-\\x7F\" => 'the DEL character',
+          " "" \
+            $BK '❌ LooseCaseKeeper passed a case it breaks'
+          canari self-security/selfdataguard/src/Escrow/KeeperConformance.php "            'objection-as-wide-as-announcement'   => ['objectionAsWideAsAnnouncement', self::DELAY],
+          " "" \
+            $BK '❌ NarrowObjectionKeeper passed a case it breaks'
+          canari self-security/selfdataguard/src/Escrow/KeeperConformance.php "            'attestation-lists-every-release'     => ['attestationListsEveryRelease', self::DELAY],
+          " "" \
+            $BK '❌ FirstTwoReleasesKeeper passed a case it breaks'
+          canari self-security/selfdataguard/src/Escrow/KeeperConformance.php "            'case-differs-to-the-byte'            => ['caseDiffersToTheByte', self::DELAY],
+          " "" \
+            $BK '❌ HashFoldKeeper passed a case it breaks'
+          canari self-security/selfdataguard/src/Escrow/KeeperConformance.php "            'objections-hold-each-case'           => ['objectionsHoldEachCase', self::DELAY],
+          " "" \
+            $BK '❌ ObjectionPerEscrowKeeper passed a case it breaks'
+          canari self-security/selfdataguard/src/Escrow/EscrowCeremony.php "            \$objected = \$objected || (\$pending['case'] === \$caseRef && \$pending['objected']);" "            \$objected = false;" \
+            $BK '❌ a comparison of a case the holder objected to went on'
+          canari self-security/selfdataguard/src/Escrow/EscrowCeremony.php "            if (\$comparison) {
+                          self::assertSoleRelease(\$keeper, \$escrowId, \$announced, \$seq);
+                      }
+          " "" \
+            $BK '❌ two comparisons at once both answered under one announcement'
+          canari self-security/selfdataguard/src/Escrow/EscrowCeremony.php "        if (count(\$releases) !== 1 || \$releases[0]['seq'] !== \$seq || !\$listed) {" "        if (count(\$releases) > 1) {" \
+            $BK '❌ under a keeper that attests some releases only, a comparison answered under a release already made'
+          canari self-security/selfdataguard/src/Escrow/EscrowCeremony.php "        \$this->log->append(['action' => 'seal-to-keeper-intent', 'target' => \$userId, 'keeper' => \$print, 'operator' => \$this->operator]);
+          " "" \
+            $BC '❌ seal-to-keeper wrote the database while its log could not take the act'
+          canari self-security/selfdataguard/src/Escrow/EscrowCeremony.php "        \$this->log->append(['action' => 'reseal-admin-intent', 'target' => \$userId, 'admin' => \$new, 'former' => \$old,
+                      'operator' => \$this->operator]);
+          " "" \
+            $BC '❌ reseal-admin re-sealed an escrow while its log could not take the act'
+          canari self-security/selfdataguard/src/Escrow/EscrowCeremony.php "            throw new AuditAnchorException(
+                          \"The audit log no longer holds the head the witness took last ({\$lastHead}): it was {\$e->found}\"
+                          . ' — nothing is unsealed, the log is an incident to examine',
+                          \$e->found
+                      );" "            throw new RuntimeException('The audit log no longer holds the head the witness took last', previous: \$e);" \
+            $BC '❌ unlock behind a head the log no longer holds did not exit 1'
+          canari self-security/selfdataguard/bin/pepper.php "set_exception_handler(static function (Throwable \$e): never {
+              fwrite(STDERR, '⛔ ' . get_class(\$e) . \" : {\$e->getMessage()}\\n\");
+              exit(3);
+          });
+          " "" \
+            $BC '❌ a tool of bin/ has no exception handler'
+          canari self-security/selfdataguard/bin/escrow-ceremony.php "        \$v = \$auditLog->verify(\$tete);" "        \$v = ['ok' => true];" \
+            $BC '❌ verify-log judged the witness head by its seq alone'
+          canari self-security/selfdataguard/bin/escrow-ceremony.php "    if (\$r['reason'] === 'segment-missing' && \$ancre === null && \$fichier !== null" "    if (false && \$fichier !== null" \
+            $BC '❌ verify-log took a retention that keeps what the rule says for a missing archive'
+          canari self-security/selfdataguard/bin/escrow-ceremony.php "    fwrite(STDERR, \"❌ option inconnue : \" . implode(' ', \$options) . \" — usage : {\$usage}\\n\");
+              exit(3);" "    fwrite(STDERR, \"❌ option inconnue : \" . implode(' ', \$options) . \" — usage : {\$usage}\\n\");
+              exit(2);" \
+            $BC '❌ verify-log --ancre was accepted'
+          canari self-security/selfdataguard/src/Escrow/AuditLog.php "                && (!array_key_exists('intent', \$next) || \$next['intent'] === \$seq);" ";" \
+            $BFA '❌ an orphan intention, then another ceremony refused before its own: a witness that lost its store let a ceremony through'
+          canari self-security/selfdataguard/src/Escrow/EscrowCeremony.php "            \$this->log->append(['action' => \"{\$act}-denied\", 'reason' => 'witness-failed', 'intent' => null] + \$context);
+                      throw new RuntimeException(\"The head witness did not give back the last head it took: nothing is unsealed\"" "            \$this->log->append(['action' => \"{\$act}-denied\", 'reason' => 'witness-failed'] + \$context);
+                      throw new RuntimeException(\"The head witness did not give back the last head it took: nothing is unsealed\"" \
+            $BFA '❌ an orphan intention, then another ceremony refused before its own: a witness that lost its store let a ceremony through'
+          canari self-security/selfdataguard/src/Escrow/WitnessConformance.php "    public const REPLAYS = 1000;" "    public const REPLAYS = 10;" \
+            $BW '❌ ReserveWitness on ElevenLinesReserve passed a case it breaks'
+          canari self-security/selfdataguard/src/SelfDataGuard.php "                    ?? throw new RuntimeException(\"The escrow of '{\$session->userId}' was created, then is gone\");
+                          \$this->assertEscrowAdmin(\$adminPublicKey);
+          " "                    ?? throw new RuntimeException(\"The escrow of '{\$session->userId}' was created, then is gone\");
+          " \
+            $BFA '❌ a first deposit sealed its fields to the old key while the key changed'
 
       # SelfDataGuard 0.10.0 : le journal d'audit tourne quand on le lui demande. Le fichier
       # courant garde son chemin, les archives se numérotent une fois (journal.1.log), un

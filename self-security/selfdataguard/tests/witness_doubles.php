@@ -255,6 +255,23 @@ final class MaxStringWitness extends ReserveWitness
     }
 }
 
+/** A store that keeps its last eleven lines only: ten replays let it keep the head, more do not. */
+final class ElevenLinesReserve extends WitnessReserve
+{
+    /** @var list<string> */
+    private array $kept = [];
+
+    public function append(string $line): void
+    {
+        $this->kept = array_slice([...$this->kept, $line], -11);
+    }
+
+    public function lines(): array
+    {
+        return $this->kept;
+    }
+}
+
 /** A store that keeps its last eight lines only: a service with a retention, a bounded file. */
 final class BoundedReserve extends WitnessReserve
 {

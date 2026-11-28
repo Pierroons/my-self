@@ -270,6 +270,8 @@ final class EscrowCeremony
     {
         $keys  = KeeperSeal::checkKeys($this->keeper->publicKeys());
         $print = KeeperSeal::fingerprint($keys);
+        // The intention before any write: a log that does not take it stops the act, with nothing written.
+        $this->log->append(['action' => 'seal-to-keeper-intent', 'target' => $userId, 'keeper' => $print, 'operator' => $this->operator]);
         $held  = $this->storage->loadSetting(SelfDataGuard::SETTING_KEEPER)
             ?? $this->storage->claimSetting(SelfDataGuard::SETTING_KEEPER, $print);
         if (!hash_equals($held, $print)) {
@@ -377,6 +379,9 @@ final class EscrowCeremony
     /** @return array{live: bool, archives: list<string>, left: array<string, string>} */
     private function resealAccount(string $userId, #[\SensitiveParameter] string $sk, string $oldPub, string $old, string $newPub, string $new): array
     {
+        // The intention before any write: a log that does not take it stops the pass, with nothing written.
+        $this->log->append(['action' => 'reseal-admin-intent', 'target' => $userId, 'admin' => $new, 'former' => $old,
+            'operator' => $this->operator]);
         $done = ['live' => false, 'archives' => [], 'left' => []];
         try {
             $live = $this->storage->loadEscrow($userId);
@@ -508,7 +513,7 @@ final class EscrowCeremony
         try {
             $held = $this->witness->lastHead();
         } catch (Throwable $e) {
-            $this->log->append(['action' => 'seed-witness-denied', 'reason' => 'witness-failed'] + $context);
+            $this->log->append(['action' => 'seed-witness-denied', 'reason' => 'witness-failed', 'intent' => null] + $context);
             throw new RuntimeException('The head witness did not give back the last head it took: it is not seeded', previous: $e);
         }
         if ($held !== null) {
@@ -527,7 +532,7 @@ final class EscrowCeremony
         try {
             $this->witness->witness((int) $intent['seq'], (string) $intent['hmac']);
         } catch (Throwable $e) {
-            $this->log->append(['action' => 'seed-witness-denied', 'reason' => 'witness-failed'] + $context);
+            $this->log->append(['action' => 'seed-witness-denied', 'reason' => 'witness-failed', 'intent' => (int) $intent['seq']] + $context);
             throw new RuntimeException("The head witness did not take the log's head: it is not seeded", previous: $e);
         }
         $this->log->append(['action' => 'seed-witness'] + $context);
@@ -564,7 +569,7 @@ final class EscrowCeremony
         try {
             $lastHead = $this->witness->lastHead();
         } catch (Throwable $e) {
-            $this->log->append(['action' => "{$act}-denied", 'reason' => 'witness-failed'] + $context);
+            $this->log->append(['action' => "{$act}-denied", 'reason' => 'witness-failed', 'intent' => null] + $context);
             throw new RuntimeException("The head witness did not give back the last head it took: nothing is unsealed", previous: $e);
         }
         if ($lastHead === null && !$this->witness instanceof NoHeadWitness && $this->witnessTookAHead()) {
@@ -582,19 +587,19 @@ final class EscrowCeremony
         } catch (AuditAnchorException $e) {
             $this->log->append(['action' => "{$act}-denied", 'reason' => 'log-behind-witness',
                 'found' => $e->found, 'witnessHead' => $lastHead] + $context);
-            throw new RuntimeException(
+            throw new AuditAnchorException(
                 "The audit log no longer holds the head the witness took last ({$lastHead}): it was {$e->found}"
                 . ' — nothing is unsealed, the log is an incident to examine',
-                previous: $e
+                $e->found
             );
         } catch (InvalidArgumentException $e) {
-            $this->log->append(['action' => "{$act}-denied", 'reason' => 'witness-failed'] + $context);
+            $this->log->append(['action' => "{$act}-denied", 'reason' => 'witness-failed', 'intent' => null] + $context);
             throw new RuntimeException('The head witness gave back a head that is not one: nothing is unsealed', previous: $e);
         }
         try {
             $this->witness->witness((int) $intent['seq'], (string) $intent['hmac']);
         } catch (Throwable $e) {
-            $this->log->append(['action' => "{$act}-denied", 'reason' => 'witness-failed'] + $context);
+            $this->log->append(['action' => "{$act}-denied", 'reason' => 'witness-failed', 'intent' => (int) $intent['seq']] + $context);
             throw new RuntimeException("The head witness did not take the log's head: nothing is unsealed", previous: $e);
         }
         if ($verdict !== Verdict::Open && $verdict !== Verdict::OpenWithConsent) {
@@ -717,12 +722,18 @@ final class EscrowCeremony
         $failures = [];
         foreach ([$this->keeper, ...$this->recordedFormerKeepers()] as $i => $keeper) {
             try {
-                $announced = $comparison ? self::comparisonCase($keeper, $escrowId, $caseRef) : $caseRef;
-                $due = $keeper->announce($escrowId, $outer, $record->userId, $announced, $seq, $hmac);
+                [$announced, $objected] = $comparison ? self::comparisonCase($keeper, $escrowId, $caseRef) : [$caseRef, false];
+                $due = $objected ? 0 : $keeper->announce($escrowId, $outer, $record->userId, $announced, $seq, $hmac);
             } catch (Throwable $e) {
                 // A box sealed to another keeper does not open here: the next one may hold it.
                 $failures[] = [$i === 0 ? 'the keeper' : "former keeper {$i}", $e];
                 continue;
+            }
+            if ($objected) {
+                throw new EscrowKeeperException(
+                    'objected',
+                    "The holder objected to the read of case {$caseRef}: none of its comparisons is announced, and the escrow stays sealed"
+                );
             }
             if ($due > time()) {
                 throw new EscrowAnnouncedException($due, $record->userId, $announced);
@@ -734,6 +745,9 @@ final class EscrowCeremony
                 $inner = $keeper->release($escrowId, $outer, $announced, $seq, $hmac);
             } catch (Throwable $e) {
                 throw new EscrowKeeperException('keeper-failed', 'The keeper did not hand back the box: the escrow stays sealed', $e);
+            }
+            if ($comparison) {
+                self::assertSoleRelease($keeper, $escrowId, $announced, $seq);
             }
             return new EscrowRecord($record->userId, $record->wrapUser, $inner, $record->createdAt, $record->updatedAt, $record->revision, $record->adminKey);
         }
@@ -751,9 +765,12 @@ final class EscrowCeremony
      * keeper attests it handed back. One announced and not yet handed back
      * keeps its number, and its delay; the next one waits a delay of its own.
      * The keeper's attestation counts them, not the log of this machine,
-     * which its operator writes.
+     * which its operator writes. With it, whether the holder objected to
+     * $caseRef itself: an objection to a case covers its comparisons.
+     *
+     * @return array{0: string, 1: bool} the case to announce, and whether the holder objected to $caseRef
      */
-    private static function comparisonCase(EscrowKeeper $keeper, string $escrowId, string $caseRef): string
+    private static function comparisonCase(EscrowKeeper $keeper, string $escrowId, string $caseRef): array
     {
         $nonce  = random_bytes(16);
         $seen   = KeeperSeal::verifyAttestation(
@@ -770,7 +787,41 @@ final class EscrowCeremony
                 $done = max($done, (int) $n);
             }
         }
-        return $prefix . ($done + 1);
+        $objected = false;
+        foreach ($seen['pending'] as $pending) {
+            $objected = $objected || ($pending['case'] === $caseRef && $pending['objected']);
+        }
+        return [$prefix . ($done + 1), $objected];
+    }
+
+    /**
+     * After the release of comparison $announced: the keeper attests one
+     * release of it, at the head of this intention, and its announcement still
+     * listed. Two comparisons at once under one announcement, a keeper that
+     * attests some releases only, or one that files the comparison under
+     * another case, answer nothing — the box handed back is not opened.
+     */
+    private static function assertSoleRelease(EscrowKeeper $keeper, string $escrowId, string $announced, int $seq): void
+    {
+        $nonce = random_bytes(16);
+        try {
+            $seen = KeeperSeal::verifyAttestation(
+                $keeper->attest($escrowId, $nonce),
+                KeeperSeal::checkKeys($keeper->publicKeys())['sign'],
+                $escrowId,
+                $nonce
+            );
+        } catch (Throwable $e) {
+            throw new EscrowKeeperException('comparison-raced', "The keeper does not attest the release of {$announced}: the comparison answers nothing", $e);
+        }
+        $releases = array_values(array_filter($seen['releases'], static fn (array $r): bool => $r['case'] === $announced));
+        $listed   = in_array($announced, array_column($seen['pending'], 'case'), true);
+        if (count($releases) !== 1 || $releases[0]['seq'] !== $seq || !$listed) {
+            throw new EscrowKeeperException(
+                'comparison-raced',
+                'The keeper attests ' . count($releases) . " release(s) of {$announced}: a comparison answers only as the one release of its announcement"
+            );
+        }
     }
 
     /**

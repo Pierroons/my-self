@@ -34,11 +34,18 @@ namespace Pierroons\SelfDataGuard\Escrow;
  *
  * $caseRef is shown to the holder, and the keeper attests it to whoever names
  * the escrowId, which stands in clear in the database: a case reference is
- * never a secret, never the capability that opens a case. Every method that
- * takes one refuses it outside CaseRef::assert() — UTF-8 text, 1 to 128 bytes,
- * no control character —: one that is not UTF-8 among the keeper's records
- * would make every attestation of the escrow fail, and with it the holder's
- * view and objection (bin/keeper-conformance.php, case-ref-is-text).
+ * never a secret, never the capability that opens a case. announce(),
+ * release() and consent() refuse one outside CaseRef::assert() — UTF-8 text, 1
+ * to 128 bytes, no control character —: one that is not UTF-8 among the
+ * keeper's records would make every attestation of the escrow fail, and with
+ * it the holder's view and objection (bin/keeper-conformance.php,
+ * case-ref-is-text). object() takes any case it holds announced, whatever its
+ * form: the holder stops every read the keeper shows
+ * (objection-as-wide-as-announcement). Two case references are the same only
+ * when equal to the byte: a keeper never folds, cuts or normalizes one
+ * (case-differs-to-the-byte). Its attestation lists every release it made
+ * (attestation-lists-every-release), and every objection holds for its case,
+ * however many the escrow carries (objections-hold-each-case).
  *
  * Each call is atomic against the others: a release is recorded before the
  * box is handed back, an objection or a retirement before the call returns,

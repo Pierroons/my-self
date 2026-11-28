@@ -256,7 +256,7 @@ function ancreDes(array $options, string $usage): ?string
         return substr($options[0], strlen('--ancre='));
     }
     fwrite(STDERR, "❌ option inconnue : " . implode(' ', $options) . " — usage : {$usage}\n");
-    exit(2);
+    exit(3);
 }
 
 /** La base que nomme DATAGUARD_DB, qui doit exister : SQLite en créerait une vide, et l'outil y travaillerait. */
@@ -335,6 +335,20 @@ if ($cmd === 'verify-log') {
         fwrite(STDERR, "❌ ancre illisible : {$e->getMessage()}\n");
         exit(2);
     }
+    // La tête que le témoin a prise en dernier, jugée par son seq ET son hmac : la cérémonie suivante
+    // remonte jusqu'à elle, et une tête au bon numéro sous un autre hmac est un journal réécrit.
+    $tete = (string) getenv('DATAGUARD_WITNESS_FILE') !== '' ? objectFrom('DATAGUARD_WITNESS_FILE', HeadWitness::class)->lastHead() : null;
+    $fichier = null;
+    if ($tete !== null) {
+        $v = $auditLog->verify($tete);
+        if (!$v['ok']) {
+            fwrite(STDERR, $v['reason'] === 'rewritten'
+                ? "❌ la tête du témoin ({$tete}) n'a plus le hmac que porte le journal : il a été réécrit depuis, ou la tête est forgée\n"
+                : "❌ la tête du témoin ({$tete}) n'est dans aucun fichier du journal : l'archive qui la portait a été retirée, et aucune cérémonie ne passe plus\n");
+            exit(1);
+        }
+        $fichier = $auditLog->fileHolding((int) explode(':', $tete)[0]);
+    }
     if ($r['ok']) {
         echo "✅ journal d'audit intègre — {$r['count']} entrée(s) vérifiée(s) sur {$r['total']}, chaîne + signatures valides"
             . (($r['segments'] ?? 1) > 1 ? ", {$r['segments']} fichiers liés" : '')
@@ -346,18 +360,9 @@ if ($cmd === 'verify-log') {
         if ($ancre === null) {
             echo "   ⚠️ sans --ancre, une troncature de la fin du journal ne se voit pas.\n";
         }
-        // La rétention garde chaque archive depuis celle qui porte la dernière tête du témoin :
-        // la cérémonie suivante remonte jusqu'à elle.
-        if ((string) getenv('DATAGUARD_WITNESS_FILE') !== '') {
-            $tete = objectFrom('DATAGUARD_WITNESS_FILE', HeadWitness::class)->lastHead();
-            $fichier = $tete === null ? null : $auditLog->fileHolding((int) explode(':', $tete)[0]);
-            if ($tete !== null && $fichier === null) {
-                fwrite(STDERR, "❌ la tête du témoin ({$tete}) n'est dans aucun fichier du journal : l'archive qui la portait a été retirée, et aucune cérémonie ne passe plus\n");
-                exit(1);
-            }
-            if ($fichier !== null) {
-                echo "   tête du témoin : {$tete}, dans " . basename($fichier) . " — garde toutes les archives depuis celle-ci.\n";
-            }
+        // La rétention garde chaque archive depuis celle qui porte la dernière tête du témoin.
+        if ($fichier !== null) {
+            echo "   tête du témoin : {$tete}, dans " . basename($fichier) . " — garde toutes les archives depuis celle-ci.\n";
         }
         if ($r['quarantined'] > 0) {
             echo "   ⚠️ {$r['quarantined']} ligne(s) non signée(s) mise(s) en quarantaine par le journal : un incident d'écriture à examiner.\n";
@@ -375,6 +380,13 @@ if ($cmd === 'verify-log') {
             : "DÉSACCORDÉ : l'archive que l'entrée #{$r['brokenAt']} scelle ne finit plus comme elle le dit",
         default     => "ROMPU à l'entrée #{$r['brokenAt']}",
     };
+    // Une rétention conforme : les archives retirées sont toutes d'avant la tête vérifiée du témoin.
+    if ($r['reason'] === 'segment-missing' && $ancre === null && $fichier !== null && (int) explode(':', (string) $tete)[0] > (int) $r['brokenAt']) {
+        echo "✅ rétention : les entrées jusqu'à #{$r['brokenAt']} sont retirées, et la tête du témoin ({$tete}) est dans "
+            . basename($fichier) . " — ce qui suit est vérifié ({$r['count']} entrée(s)).\n"
+            . "   Garde chaque archive depuis celle-ci, et celle de l'ancre que tu as notée.\n";
+        exit(0);
+    }
     fwrite(STDERR, "❌ journal d'audit {$raison} ({$r['count']} entrée(s) vérifiée(s) sur {$r['total']})\n");
     exit(1);
 }
@@ -509,7 +521,7 @@ if ($cmd === 'reseal-admin') {
     } catch (AuditLogBrokenException | AuditAnchorException $e) {
         throw $e;
     } catch (\Throwable $e) {
-        fwrite(STDERR, "⛔ Passe refusée — {$e->getMessage()}\n");
+        fwrite(STDERR, "⛔ Passe interrompue — {$e->getMessage()} : chaque compte fait est journalisé, la relancer ne refait rien\n");
         exit(2);
     } finally {
         sodium_memzero($passphrase);

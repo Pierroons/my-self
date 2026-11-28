@@ -29,12 +29,19 @@ use Throwable;
  *
  * It cannot see what the serving machine reaches. A forger that does less
  * than that machine can do makes the suite pass for nothing: what the forger
- * may reach is the deployment's to show.
+ * may reach is the deployment's to show. Nor can it prove a store unbounded:
+ * holds-past-thirty-heads presents an older head again REPLAYS times, and a
+ * store that keeps more lines than that passes while it still breaks the
+ * third duty — keeping every line, or the highest head apart, is the
+ * deployment's to show as well.
  */
 final class WitnessConformance
 {
     /** @var callable(): mixed */
     private $make;
+
+    /** How many times holds-past-thirty-heads presents an older head again. */
+    public const REPLAYS = 1000;
 
     private HeadWitness $witness;
 
@@ -171,11 +178,11 @@ final class WitnessConformance
         }
         $earlier = $this->take(39);
         $held  = $this->take(40);
-        for ($i = 0; $i < 10; $i++) {
+        for ($i = 0; $i < self::REPLAYS; $i++) {
             $this->forge('replay', $earlier);
         }
-        $this->assertHead($held, 'after forty heads, and an older one presented again ten times — a store that keeps its last lines only lets it fall back');
-        $this->expectRefused(fn () => $this->witness->witness(40, self::hmac()), 'witness() with the seq of the highest head, once an older one was presented ten times');
+        $this->assertHead($held, 'after forty heads, and an older one presented again ' . self::REPLAYS . ' times — a store that keeps its last lines only lets it fall back');
+        $this->expectRefused(fn () => $this->witness->witness(40, self::hmac()), 'witness() with the seq of the highest head, once an older one was presented ' . self::REPLAYS . ' times');
     }
 
     // -- Helpers -------------------------------------------------------------------

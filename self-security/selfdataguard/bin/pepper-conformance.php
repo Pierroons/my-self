@@ -44,9 +44,6 @@ try {
 } catch (InvalidArgumentException $e) {
     fwrite(STDERR, "La fabrique ne rend pas une PepperSource : {$e->getMessage()}\n");
     exit(3);
-} catch (Throwable $e) {
-    fwrite(STDERR, '⛔ ' . get_class($e) . " : {$e->getMessage()}\n");
-    exit(3);
 }
 $failed = 0;
 foreach ($results as $result) {

@@ -521,3 +521,157 @@ final class ConsentAnyCaseKeeper extends BenchKeeper
         }
     }
 }
+
+/**
+ * A keeper of the host that takes text its own way — not empty, UTF-8, no ASCII control —, with no bound on the
+ * length and C1 controls taken: wider than the façade. What it shows the holder pending, the holder objects to.
+ */
+final class LooseCaseKeeper extends BenchKeeper
+{
+    private static function assertText(string $c): void
+    {
+        if ($c === '' || !mb_check_encoding($c, 'UTF-8') || preg_match('/[\x00-\x1F\x7F]/', $c) === 1) {
+            throw new InvalidArgumentException('not text');
+        }
+    }
+    public function announce(string $escrowId, string $outerBox, string $userId, string $caseRef, int $seq, string $hmac): int
+    {
+        self::assertText($caseRef); $this->answer();
+        $box = $this->boxOf($escrowId, $outerBox);
+        if ($box['userId'] !== $userId) throw new RuntimeException('The box names another account than the read announced');
+        $key = $this->keyOf($escrowId, $caseRef, $outerBox); $held = $this->pending[$key] ?? null;
+        if ($held !== null && ($this->objected($escrowId, $caseRef) || !$this->lapsed($held))) return $held['due'];
+        $this->pending[$key] = ['case' => $caseRef, 'due' => $this->time() + $this->delay, 'box' => KeeperSeal::boxPrint($outerBox)];
+        return $this->pending[$key]['due'];
+    }
+    public function release(string $escrowId, string $outerBox, string $caseRef, int $seq, string $hmac): string
+    {
+        self::assertText($caseRef); $this->answer();
+        $held = $this->pending[$this->keyOf($escrowId, $caseRef, $outerBox)] ?? throw new RuntimeException('This box was never announced for this read');
+        if ($this->objected($escrowId, $caseRef)) throw new RuntimeException('The holder objected to this read');
+        if ($this->time() < $held['due']) throw new RuntimeException('This read is not due yet');
+        if ($this->lapsed($held)) throw new RuntimeException('This announcement has lapsed: announce it again');
+        $box = $this->releasedBox($escrowId, $outerBox);
+        $this->releases[bin2hex($escrowId)][] = ['case' => $caseRef, 'seq' => $seq, 'at' => $this->time(), 'box' => KeeperSeal::boxPrint($outerBox)];
+        return $box['inner'];
+    }
+    public function object(string $escrowId, string $caseRef, string $token): void
+    {
+        self::assertText($caseRef); $this->answer();
+        if (!$this->caseHeld($escrowId, $caseRef)) throw new RuntimeException('No read of this escrow is announced for this case');
+        if (!KeeperSeal::verifyObjection($token, $escrowId, $caseRef)) throw new RuntimeException('This objection is not signed by the key this escrow is named after');
+        $this->objections[bin2hex($escrowId) . '|' . $caseRef] = true;
+    }
+    public function consent(string $escrowId, string $caseRef, string $token): void
+    {
+        self::assertText($caseRef); $this->answer();
+        $hex = bin2hex($escrowId);
+        if (!$this->consentVerifies($token, $escrowId, $caseRef)) throw new RuntimeException('This consent is not signed');
+        if (!in_array($caseRef, array_column($this->consents[$hex] ?? [], 'case'), true)) $this->consents[$hex][] = ['case' => $caseRef, 'at' => $this->time()];
+    }
+}
+
+// Faulty keepers a review of the correction measured — each passed the suite before the case that names it.
+
+/** Attests its first two releases only: a ceremony that counts comparisons by them stops counting. */
+final class FirstTwoReleasesKeeper extends BenchKeeper
+{
+    public function attest(string $escrowId, string $nonce): string
+    {
+        $saved = $this->releases;
+        foreach ($this->releases as $hex => $list) { $this->releases[$hex] = array_slice($list, 0, 2); }
+        try { return parent::attest($escrowId, $nonce); } finally { $this->releases = $saved; }
+    }
+}
+
+/** One objection per escrow, written over: objecting to B wipes the objection to A. */
+final class ObjectionPerEscrowKeeper extends BenchKeeper
+{
+    public function object(string $escrowId, string $caseRef, string $token): void
+    {
+        $hex = bin2hex($escrowId);
+        foreach (array_keys($this->objections) as $k) {
+            if (str_starts_with((string) $k, $hex . '|')) { unset($this->objections[$k]); }
+        }
+        parent::object($escrowId, $caseRef, $token);
+    }
+}
+
+/** Keeps its last objection only. */
+final class OneObjectionKeeper extends BenchKeeper
+{
+    public function object(string $escrowId, string $caseRef, string $token): void
+    {
+        parent::object($escrowId, $caseRef, $token);
+        while (count($this->objections) > 1) { array_shift($this->objections); }
+    }
+}
+
+/** Keeps its last three objections only: a store bounded on objections, not on calls. */
+final class ThreeObjectionsKeeper extends BenchKeeper
+{
+    public function object(string $escrowId, string $caseRef, string $token): void
+    {
+        parent::object($escrowId, $caseRef, $token);
+        while (count($this->objections) > 3) {
+            array_shift($this->objections);
+        }
+    }
+}
+
+/** Files an announcement under its case cut at the first '#': X#cmp-1, X#cmp-2… share the delay of X. */
+final class HashFoldKeeper extends BenchKeeper
+{
+    protected function keyOf(string $escrowId, string $caseRef, string $outerBox): string
+    {
+        return parent::keyOf($escrowId, strtok($caseRef, '#') ?: $caseRef, $outerBox);
+    }
+}
+
+/** Files an announcement under the first forty bytes of its case. */
+final class Truncate40Keeper extends BenchKeeper
+{
+    protected function keyOf(string $escrowId, string $caseRef, string $outerBox): string
+    {
+        return parent::keyOf($escrowId, substr($caseRef, 0, 40), $outerBox);
+    }
+}
+
+/** Files an objection without the case of its letters, an announcement with it. */
+final class CaseInsensitiveReleaseKeeper extends BenchKeeper
+{
+    protected function keyOf(string $escrowId, string $caseRef, string $outerBox): string
+    {
+        return parent::keyOf($escrowId, strtolower($caseRef), $outerBox);
+    }
+}
+
+/** A keeper whose attest() runs $hook once, as a second ceremony would between the attestation and the release of the first. */
+final class ReentrantKeeper extends BenchKeeper
+{
+    /** @var (callable(): void)|null */
+    public $hook = null;
+
+    public function attest(string $escrowId, string $nonce): string
+    {
+        $attestation = parent::attest($escrowId, $nonce);
+        if ($this->hook !== null) {
+            $hook       = $this->hook;
+            $this->hook = null;
+            $hook();
+        }
+        return $attestation;
+    }
+}
+
+/** Announces any case the rule takes, and takes an objection to plain ASCII ones only: the holder cannot stop the rest. */
+final class NarrowObjectionKeeper extends BenchKeeper
+{
+    public function object(string $escrowId, string $caseRef, string $token): void
+    {
+        if (preg_match('/\A[\x21-\x7E]+\z/', $caseRef) !== 1) {
+            throw new InvalidArgumentException('This keeper takes an objection to a plain ASCII case only');
+        }
+        parent::object($escrowId, $caseRef, $token);
+    }
+}

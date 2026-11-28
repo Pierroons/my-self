@@ -1722,7 +1722,7 @@ final class SelfDataGuard
      */
     public function objectToEscrowRead(UnlockedVault|ObjectionKey $session, string $caseRef): void
     {
-        CaseRef::assert($caseRef);
+        CaseRef::assertObjectable($caseRef);
         if ($session instanceof ObjectionKey) {
             [$pinned] = self::rowAtOpening($session);
             $this->objectAt($pinned, $session->escrowId(), $caseRef, $session->signEscrowObjection($caseRef));
@@ -1743,7 +1743,7 @@ final class SelfDataGuard
      */
     public function objectToArchiveEscrowRead(UnlockedArchive $opened, string $caseRef): void
     {
-        CaseRef::assert($caseRef);
+        CaseRef::assertObjectable($caseRef);
         $escrowId = $opened->escrowId();
         [$pinned] = $this->rowOf($this->archiveEscrow($opened->archive), fn (EscrowRecord $r): UnlockedEscrow => $opened->openEscrow($r), $escrowId);
         $this->objectAt($pinned, $escrowId, $caseRef, $opened->signEscrowObjection($caseRef));
@@ -1955,8 +1955,10 @@ final class SelfDataGuard
      * first deposit too, so that a rotation landing meanwhile is not written
      * over. Redone when another deposit landed between the read and the write.
      * The administrator key is checked against the one recorded at each
-     * attempt, after the read: a change of key and its pass landing meanwhile
-     * refuse the deposit instead of letting it seal to the old key.
+     * attempt, after the read, and again once a first escrow is created: a
+     * change of key and its pass landing meanwhile refuse the deposit instead
+     * of letting it seal to the old key — a pass that ran before the row was
+     * written did not see it.
      *
      * @param array<string, string> $fields field_name => plaintext
      */
@@ -1993,6 +1995,7 @@ final class SelfDataGuard
                 }
                 $read = $this->snapshot($session->userId)
                     ?? throw new RuntimeException("The escrow of '{$session->userId}' was created, then is gone");
+                $this->assertEscrowAdmin($adminPublicKey);
             }
             [$record, $ciphertexts] = $read;
             $kept = $this->openFields($session, $record, $ciphertexts);

@@ -114,7 +114,6 @@ class BenchKeeper implements EscrowKeeper
 
     public function object(string $escrowId, string $caseRef, string $token): void
     {
-        \Pierroons\SelfDataGuard\Escrow\CaseRef::assert($caseRef);
         $this->answer();
         if (!$this->caseHeld($escrowId, $caseRef)) {
             throw new RuntimeException('No read of this escrow is announced for this case');
@@ -327,7 +326,6 @@ final class FileBenchKeeper extends BenchKeeper
 
     public function object(string $escrowId, string $caseRef, string $token): void
     {
-        \Pierroons\SelfDataGuard\Escrow\CaseRef::assert($caseRef);
         $this->locked(fn () => parent::object($escrowId, $caseRef, $token));
     }
 

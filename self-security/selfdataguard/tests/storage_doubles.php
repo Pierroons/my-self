@@ -1219,6 +1219,18 @@ final class EscrowWriteHookStorage extends DelegatingStorage
     public $beforeRotation = null;
     /** @var (callable(): void)|null */
     public $afterReplace = null;
+    /** @var (callable(): void)|null */
+    public $beforeCreation = null;
+
+    public function createEscrow(VaultGeneration $g, EscrowRecord $r): void
+    {
+        if ($this->beforeCreation !== null) {
+            $hook = $this->beforeCreation;
+            $this->beforeCreation = null;
+            $hook();
+        }
+        $this->inner->createEscrow($g, $r);
+    }
 
     public function rotateEscrow(VaultGeneration $g, EscrowRecord $r, array $f): void
     {

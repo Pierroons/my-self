@@ -167,8 +167,8 @@ $r['code'] === 1 && str_contains($r['err'], 'TRONQUÉ')
     : ko('verify-log --ancre=… was not read as an anchor', $r['code'] . ' ' . trim($r['out'] . $r['err']));
 foreach ([['--anchor', '999:' . str_repeat('0', 64)], ['--ancre'], ['--ancre', 'x', 'y']] as $mal) {
     $r = run(array_merge(['verify-log'], $mal), '', $env);
-    $r['code'] === 2
-        ? ok('verify-log ' . implode(' ', $mal) . ' → exit 2, not a silent check without anchor')
+    $r['code'] === 3
+        ? ok('verify-log ' . implode(' ', $mal) . ' → exit 3, a usage error, not a silent check without anchor')
         : ko('verify-log ' . implode(' ', $mal) . ' was accepted', $r['code'] . ' ' . trim($r['out'] . $r['err']));
 }
 
@@ -360,6 +360,12 @@ $r = run(['unlock', 'alice', 'L3-open', 'contact_secours'], "une autre passphras
 $r['code'] === 2 && str_contains($r['err'], 'admin-mismatch')
     ? ok('before the pass, the new key is refused on an escrow the old one seals: its label says so')
     : ko('the new key read before the pass', $r['code'] . ' ' . trim($r['err']));
+$noLogRot   = ['DATAGUARD_AUDIT_LOG' => "{$ws}/no-such-dir/audit.log"] + $rotEnv;
+$aliceLabel = (new SqliteAdapter("sqlite:{$rotDb}"))->loadEscrow('alice')->adminKey;
+$r = run(['reseal-admin', 'alice'], ADMIN_PASS . "\n", $oldEnv + $autreEnv + $noLogRot);
+$r['code'] !== 0 && (new SqliteAdapter("sqlite:{$rotDb}"))->loadEscrow('alice')->adminKey === $aliceLabel
+    ? ok('reseal-admin on a log that does not write: it stops, and re-seals nothing — the intention is logged before the database is written')
+    : ko('reseal-admin re-sealed an escrow while its log could not take the act', $r['code'] . ' ' . trim($r['err']));
 $r = run(['reseal-admin'], ADMIN_PASS . "\n", $oldEnv + $autreEnv + $rotEnv);
 $r['code'] === 0 && str_contains($r['out'], 'alice : coffre vivant re-scellé à la nouvelle clé')
     && str_contains($r['out'], 'bob : coffre vivant sans changement, 1 archive(s) re-scellée(s)')
@@ -484,6 +490,12 @@ $r['code'] === 0 && str_contains($r['out'], 'erin-secours@example.org')
     ? ok('the same command, run again once due, reads: the keeper released the box')
     : ko('a due read did not go through the command', $r['code'] . ' ' . trim($r['err']));
 
+$keeperHeld = $kstore->loadSetting(SelfDataGuard::SETTING_KEEPER);
+$r = run(['seal-to-keeper'], '', ['DATAGUARD_AUDIT_LOG' => "{$ws}/no-such-dir/audit.log"] + $kenv);
+$r['code'] !== 0 && !Pierroons\SelfDataGuard\Escrow\EscrowVault::isKeeperSealed($kstore->loadEscrow('frank'))
+    && $kstore->loadSetting(SelfDataGuard::SETTING_KEEPER) === $keeperHeld
+    ? ok('seal-to-keeper on a log that does not write: it stops, and seals nothing — the intention is logged before the database is written')
+    : ko('seal-to-keeper wrote the database while its log could not take the act', $r['code'] . ' ' . trim($r['err']));
 $r = run(['seal-to-keeper'], '', $kenv);
 $r['code'] === 0 && str_contains($r['out'], 'frank : coffre vivant scellé au gardien')
     && Pierroons\SelfDataGuard\Escrow\EscrowVault::isKeeperSealed($kstore->loadEscrow('frank'))
@@ -603,6 +615,30 @@ $r = run(['verify-log'], '', ['DATAGUARD_AUDIT_LOG' => $vlLog, 'DATAGUARD_WITNES
 $r['code'] === 1 && str_contains($r['err'], 'aucun fichier')
     ? ok('a witness head no file of the log holds: 1 — the archive that held it was removed, and no ceremony goes through')
     : ko('verify-log passed a log that no longer holds the witness head', "{$r['code']} {$r['out']} {$r['err']}");
+$r = run(['verify-log'], '', ['DATAGUARD_AUDIT_LOG' => $vlLog, 'DATAGUARD_WITNESS_FILE' => $vlWitness("{$vlHead['seq']}:" . str_repeat('0', 64))] + $env);
+$r['code'] === 1 && str_contains($r['err'], 'hmac')
+    ? ok('a witness head at the right seq with another hmac: 1 — the log was rewritten since, or the head forged')
+    : ko('verify-log judged the witness head by its seq alone', "{$r['code']} {$r['out']} {$r['err']}");
+$retLog   = "{$ws}/retained.log";
+$retAudit = new AuditLog($retLog, $auditSecret, rotateAfter: 2);
+for ($i = 0; $i < 6; $i++) {
+    $retHead = $retAudit->append(['action' => "retained-{$i}"]);
+}
+$retArchives = glob("{$ws}/retained.*.log") ?: [];
+sort($retArchives, SORT_NATURAL);
+unlink($retArchives[0]);
+$r = run(['verify-log'], '', ['DATAGUARD_AUDIT_LOG' => $retLog, 'DATAGUARD_WITNESS_FILE' => $vlWitness("{$retHead['seq']}:{$retHead['hmac']}")] + $env);
+$r['code'] === 0 && str_contains($r['out'], 'rétention')
+    ? ok('a retention that keeps every archive from the witness head: verify-log says so, and exits 0')
+    : ko('verify-log took a retention that keeps what the rule says for a missing archive', "{$r['code']} {$r['out']} {$r['err']}");
+$r = run(['unlock', 'alice', 'L3-open', 'contact_secours'], ADMIN_PASS . "\n", ['DATAGUARD_AUDIT_LOG' => $vlLog, 'DATAGUARD_WITNESS_FILE' => $vlWitness('999:' . str_repeat('b', 64))] + $env);
+$r['code'] === 1
+    ? ok('unlock behind a witness head the log no longer holds: 1, a log to examine, as the table of exits says')
+    : ko('unlock behind a head the log no longer holds did not exit 1', "{$r['code']} {$r['err']}");
+$noHandler = array_values(array_filter(glob(__DIR__ . '/../bin/*.php') ?: [], static fn (string $f): bool => !str_contains((string) file_get_contents($f), 'set_exception_handler(')));
+$noHandler === []
+    ? ok('every tool of bin/ declares an exception handler: what nothing else catches exits 3, with its message')
+    : ko('a tool of bin/ has no exception handler: what nothing catches exits 255', implode(', ', array_map('basename', $noHandler)));
 
 // ── Cleanup ──────────────────────────────────────────────────────────────────
 array_map('unlink', glob("{$ws}/*") ?: []);

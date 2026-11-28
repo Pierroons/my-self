@@ -80,6 +80,7 @@ foreach ([
     [LastEntryWitness::class, WitnessReserve::class, 'no-rewind'],
     [MaxStringWitness::class, WitnessReserve::class, 'head-follows-the-number'],
     [ReserveWitness::class, BoundedReserve::class, 'holds-past-thirty-heads'],
+    [ReserveWitness::class, ElevenLinesReserve::class, 'holds-past-thirty-heads'],
 ] as [$class, $reserve, $case]) {
     $failed = $failedCases(WitnessConformance::run(reserveWitnessFactory($class, $reserve)));
     isset($failed[$case])

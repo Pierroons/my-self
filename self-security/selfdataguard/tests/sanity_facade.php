@@ -2054,6 +2054,22 @@ $hkPass = benchCeremony($hkStore)->resealToAdmin(['dora'], $k2['sealedSecret'], 
 ($hkPass['dora']['left']['live'] ?? null) === 'old-key' && $hkPass['dora']['live'] === false
     ? ok('a write under the old key landing after the re-seal: the pass reads the label again and names it old-key')
     : ko('the pass reported nothing left while the escrow is under the old key again', json_encode($hkPass));
+// A first deposit: the key changes between its check and the creation of the row — a pass that ran then saw no row.
+$k4   = SelfDataGuard::generateAdminRecoveryKey('fourth admin passphrase for the facade bench');
+$erin = $hkDg->register('erin', 'erin-password-0001');
+$hkStore->beforeCreation = static function () use ($hkInner, $k3, $k4): void {
+    SelfDataGuard::changeEscrowAdmin($hkInner, $k3['publicKey'], $k4['sealedSecret'], 'fourth admin passphrase for the facade bench', $k4['publicKey']);
+};
+$firstThrown = null;
+try {
+    $hkDg->setEscrowFields($erin, $k3['publicKey'], ['contact' => 'erin contact']);
+} catch (Throwable $e) {
+    $firstThrown = $e;
+}
+$firstThrown instanceof \Pierroons\SelfDataGuard\Escrow\EscrowAdminException && $firstThrown->reason === 'admin-mismatch'
+    && $hkInner->loadEscrowFields('erin') === []
+    ? ok('a first deposit begun under the old key, the key changed before its row was written: refused (admin-mismatch), no field sealed to the old key')
+    : ko('a first deposit sealed its fields to the old key while the key changed', $firstThrown === null ? 'no exception' : get_class($firstThrown));
 
 section('The witness guard outlives a retention, and a witness that fails at seed-witness is logged');
 
@@ -2111,6 +2127,25 @@ $throwing = new class implements \Pierroons\SelfDataGuard\Escrow\HeadWitness {
         throw new RuntimeException('the witness store does not answer');
     }
 };
+// An intention left orphan — the process stopped right after the witness took the head —, then another ceremony
+// refused before its own intention: that refusal is not the orphan's, and a witness that lost its store is refused.
+$orLog = new \Pierroons\SelfDataGuard\Escrow\AuditLog("{$wgDir}/orphan.log", str_repeat('o', 32));
+$orLog->append(['action' => 'escrow-unlock-intent', 'witness' => MemoryWitness::class, 'target' => 'wg-holder', 'operator' => 'bench']);
+$orCeremony = static fn (\Pierroons\SelfDataGuard\Escrow\HeadWitness $w) => new \Pierroons\SelfDataGuard\Escrow\EscrowCeremony(
+    $wgStore, $orLog, new FixedArbiter(\Pierroons\SelfDataGuard\Escrow\Verdict::Open), $w, new \Pierroons\SelfDataGuard\Escrow\NoKeeper(), 'bench'
+);
+try {
+    $orCeremony($throwing)->readEscrow('wg-holder', 'WG-3', $admin['sealedSecret'], 'admin passphrase for the facade bench', $admin['publicKey'], ['contact']);
+} catch (RuntimeException) {
+}
+try {
+    $orCeremony(new MemoryWitness())->readEscrow('wg-holder', 'WG-4', $admin['sealedSecret'], 'admin passphrase for the facade bench', $admin['publicKey'], ['contact']);
+    ko('an orphan intention, then another ceremony refused before its own: a witness that lost its store let a ceremony through');
+} catch (RuntimeException $e) {
+    str_contains($e->getMessage(), 'holds no head')
+        ? ok('an orphan intention, then another ceremony refused before its own: a witness that lost its store is refused (witness-forgot)')
+        : ko('the ceremony was refused, but not as a witness that forgot', $e->getMessage());
+}
 $seedLog = sys_get_temp_dir() . '/sdg-seed-' . bin2hex(random_bytes(4)) . '.log';
 register_shutdown_function(static fn () => @unlink($seedLog));
 try {

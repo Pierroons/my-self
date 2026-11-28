@@ -736,12 +736,19 @@ final class AuditLog
                 }
                 continue;
             }
-            $acts[] = $event;
+            $acts[] = ['event' => $event, 'seq' => (int) ($entry['seq'] ?? 0)];
         }
-        foreach ($acts as $i => $event) {
-            if (str_ends_with((string) ($event['action'] ?? ''), '-intent')
-                && ($event['witness'] ?? NoHeadWitness::class) !== NoHeadWitness::class
-                && ($acts[$i + 1]['reason'] ?? null) !== 'witness-failed') {
+        foreach ($acts as $i => ['event' => $event, 'seq' => $seq]) {
+            if (!str_ends_with((string) ($event['action'] ?? ''), '-intent')
+                || ($event['witness'] ?? NoHeadWitness::class) === NoHeadWitness::class) {
+                continue;
+            }
+            // A refusal names the intention it refuses; one written before its own intention names none. A log
+            // written before 0.10.0 names neither: the refusal right after an intention is that intention's.
+            $next    = $acts[$i + 1]['event'] ?? [];
+            $refused = ($next['reason'] ?? null) === 'witness-failed'
+                && (!array_key_exists('intent', $next) || $next['intent'] === $seq);
+            if (!$refused) {
                 return true;
             }
         }

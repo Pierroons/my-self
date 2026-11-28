@@ -118,6 +118,10 @@ final class KeeperConformance
             'consent-is-its-own-message'          => ['consentIsItsOwnMessage', 0],
             'consent-lifts-no-objection'          => ['consentLiftsNoObjection', self::DELAY],
             'case-ref-is-text'                    => ['caseRefIsText', 0],
+            'objection-as-wide-as-announcement'   => ['objectionAsWideAsAnnouncement', self::DELAY],
+            'attestation-lists-every-release'     => ['attestationListsEveryRelease', self::DELAY],
+            'case-differs-to-the-byte'            => ['caseDiffersToTheByte', self::DELAY],
+            'objections-hold-each-case'           => ['objectionsHoldEachCase', self::DELAY],
             'release-checks-its-case'             => ['releaseChecksItsCase', self::DELAY],
             'new-box-after-due-waits'             => ['newBoxAfterDueWaits', self::DELAY],
             'attested-due-is-announced'           => ['attestedDueIsAnnounced', self::DELAY],
@@ -496,19 +500,123 @@ final class KeeperConformance
     }
 
     /**
-     * A case reference outside CaseRef's rule is refused, and the keeper still
-     * attests the escrow: one that is not UTF-8 among its records would make
-     * every attestation fail, and the holder's view and objection with it. The
-     * consent and the objection follow the same rule through
-     * KeeperSeal::verifyConsent() and verifyObjection().
+     * A case reference outside CaseRef's rule is refused at the announcement,
+     * and the keeper still attests the escrow: one that is not UTF-8 among its
+     * records would make every attestation fail, and the holder's view and
+     * objection with it. The consent follows the same rule through
+     * KeeperSeal::verifyConsent().
      */
     private function caseRefIsText(): void
     {
         $box = $this->box();
-        foreach (["\xFF" => 'bytes that are not UTF-8', '' => 'an empty case reference', "K-text\n" => 'a control character'] as $bad => $what) {
+        foreach ([
+            "\xFF" => 'bytes that are not UTF-8', '' => 'an empty case reference', "K-text\n" => 'a control character',
+            str_repeat('k', 129) => 'more than 128 bytes', "K-\u{85}" => 'a C1 control character', "K-\x7F" => 'the DEL character',
+        ] as $bad => $what) {
             $this->expectRefused(fn () => $this->announce($box, (string) $bad), "an announcement under {$what}");
         }
         $this->attested($box['escrowId']);
+    }
+
+    /**
+     * The holder objects to every case the keeper takes: at the edges of the
+     * rule — 128 bytes, multi-byte UTF-8, a line separator that is no control
+     * character, a '#', spaces — the objection is taken, and the release
+     * refused. A keeper whose objection is narrower than its announcement
+     * shows the holder a read they cannot stop.
+     */
+    private function objectionAsWideAsAnnouncement(): void
+    {
+        $box = $this->box();
+        foreach (['K-' . str_repeat('w', 126), 'K-é-ß-日本', "K-\u{2028}-line", 'K-with#hash', 'K with spaces'] as $case) {
+            $due = $this->announce($box, $case);
+            $this->keeper->object($box['escrowId'], $case, $this->objection($box, $case));
+            $this->now = $due;
+            $this->expectRefused(
+                fn () => $this->keeper->release($box['escrowId'], $box['outer'], $case, ++$this->seq, 'h'),
+                'the release of a read objected to under ' . json_encode($case, JSON_UNESCAPED_UNICODE)
+            );
+        }
+    }
+
+    /**
+     * The attestation lists every release, not some: five, of three cases.
+     * The ceremony counts the comparisons of a case by it, and answers no
+     * comparison whose release it does not find there.
+     */
+    private function attestationListsEveryRelease(): void
+    {
+        $box = $this->box();
+        foreach (['K-every-a', 'K-every-b', 'K-every-c'] as $case) {
+            $this->now = $this->announce($box, $case);
+        }
+        $made = [];
+        foreach (['K-every-a', 'K-every-b', 'K-every-c', 'K-every-a', 'K-every-b'] as $case) {
+            $this->keeper->release($box['escrowId'], $box['outer'], $case, ++$this->seq, 'h');
+            $made[] = [$case, $this->seq];
+        }
+        $listed = array_map(static fn (array $r): array => [$r['case'], $r['seq']], $this->attested($box['escrowId'])['releases']);
+        foreach ($made as [$case, $seq]) {
+            $this->assert(in_array([$case, $seq], $listed, true), "the release of {$case} at #{$seq} is missing from the attestation");
+        }
+    }
+
+    /**
+     * Two case references are the same only when equal to the byte: a keeper
+     * that cuts one at a '#' or at a length, or folds the case of its letters
+     * or its normal form, lets one ride the announcement and the delay of
+     * another — a comparison, the delay of the read of its case.
+     */
+    private function caseDiffersToTheByte(): void
+    {
+        $box  = $this->box();
+        $long = 'K-byte-' . str_repeat('x', 40);
+        foreach ([$long, "K-nf-\u{e9}"] as $case) {
+            $this->now = $this->announce($box, $case);
+            $this->keeper->release($box['escrowId'], $box['outer'], $case, ++$this->seq, 'h');
+        }
+        foreach ([
+            $long . '#cmp-1' => 'a suffix after a #', $long . '-other' => 'what follows its first forty bytes',
+            'K-BYTE-' . str_repeat('x', 40) => 'the case of its letters', "K-nf-e\u{301}" => 'its normal form',
+        ] as $case => $what) {
+            $due = $this->announce($box, (string) $case);
+            $this->assert($due >= $this->now + self::DELAY, "a case that differs by {$what} rides the announcement of another: due at {$due}");
+            $this->expectRefused(
+                fn () => $this->keeper->release($box['escrowId'], $box['outer'], (string) $case, ++$this->seq, 'h'),
+                "the release of a case that differs by {$what}, before its own delay"
+            );
+        }
+    }
+
+    /**
+     * Each objection holds for its case, however many the escrow carries:
+     * twelve on one escrow, one on another, every release refused once due.
+     * A keeper that keeps more than twelve and forgets beyond passes: the case
+     * proves a bound, not the duty.
+     */
+    private function objectionsHoldEachCase(): void
+    {
+        $box   = $this->box();
+        $other = $this->box();
+        $cases = array_map(static fn (int $i): string => "K-each-{$i}", range(1, 12));
+        $due   = 0;
+        foreach ($cases as $case) {
+            $due = $this->announce($box, $case);
+            $this->keeper->object($box['escrowId'], $case, $this->objection($box, $case));
+        }
+        $dueOther = $this->announce($other, 'K-each-other');
+        $this->keeper->object($other['escrowId'], 'K-each-other', $this->objection($other, 'K-each-other'));
+        $this->now = max($due, $dueOther);
+        foreach ($cases as $case) {
+            $this->expectRefused(
+                fn () => $this->keeper->release($box['escrowId'], $box['outer'], $case, ++$this->seq, 'h'),
+                "the release of {$case}, objected to among twelve on one escrow"
+            );
+        }
+        $this->expectRefused(
+            fn () => $this->keeper->release($other['escrowId'], $other['outer'], 'K-each-other', ++$this->seq, 'h'),
+            'the release of the case objected to on another escrow'
+        );
     }
 
     private function consentNeedsNoAnnouncement(): void
