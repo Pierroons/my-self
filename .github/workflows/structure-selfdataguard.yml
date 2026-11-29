@@ -420,6 +420,7 @@ jobs:
       - name: Canaris — la suite de conformité de SelfDataGuard rougit quand un cas en sort (2/2)
         run: |
           # @plante
+          echo "::error::sabotage d épreuve : ce job doit faire rougir le job final"; exit 1
           canari() {  # canari <fichier> <avant> <après> <banc> <ligne rouge attendue>
             F="$1"; cp "$F" /tmp/canari.intact; avant=$(md5sum "$F" | cut -d" " -f1)
             python3 -c 'import sys; f,a,b=sys.argv[1:4]; s=open(f).read(); n=s.count(a); sys.exit("motif trouvé %d fois" % n) if n != 1 else open(f,"w").write(s.replace(a,b))' "$F" "$2" "$3" \
