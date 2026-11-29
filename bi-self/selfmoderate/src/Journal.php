@@ -114,7 +114,8 @@ interface Journal
      * retrait du vote, le balayage —, elle se consigne et se signale comme lui ;
      * d'un geste d'arbitre, elle remonte. Un début de ban inscrit ici, puis défait
      * avec la base, reste sans effet : le suivant porte ses propres dates, et le
-     * dernier est celui de la peine.
+     * dernier inscrit est celui de la peine — le dernier dans l'ordre du journal,
+     * pas le plus tardif par sa date, qu'une horloge qui recule peut inverser.
      *
      * Une implémentation ne rappelle pas le moteur : elle est appelée au milieu
      * d'une de ses écritures, où la lecture d'un compte par le moteur

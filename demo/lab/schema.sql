@@ -156,10 +156,11 @@ CREATE TABLE IF NOT EXISTS member_moderation (
     last_regen_at  INTEGER NOT NULL DEFAULT 0,
     vote_muted_until INTEGER NOT NULL DEFAULT 0, -- suspension du droit de vote, à échéance : séparée de
                                                  -- voting_rights, que la convalescence rendrait dès 5 points
-    chute_soldee_le INTEGER NOT NULL DEFAULT 0, -- dernière chute soldée (fin de ban, grâce, levée) : le
-                                                 -- quorum ne lit que les votes d'après
+    chute_soldee_le INTEGER NOT NULL DEFAULT 0, -- instant de la dernière chute soldée (fin de ban, grâce, levée)
+    chute_soldee_vote INTEGER NOT NULL DEFAULT 0, -- identifiant du dernier vote inscrit à ce solde : le quorum ne
+                                                  -- lit que les votes d'après, quelle que soit leur date
     soutien_lu_le  INTEGER NOT NULL DEFAULT 0,  -- dernière recherche du quorum tenu par des soutiens :
-                                                 -- une par tranche de balayage
+                                                 -- une par tranche de balayage, que le balayage refait
     updated_at     INTEGER NOT NULL,
     FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE
 );
@@ -211,16 +212,18 @@ CREATE TABLE IF NOT EXISTS mod_sweeps (
     slot INTEGER PRIMARY KEY   -- intdiv(heure du vote, balayagePeriodeSecondes)
 );
 
--- SelfModerate — les signaux OUVERTS à l'arbitre, une ligne par compte et par cause.
--- Un signal clos n'y est plus : un comportement, l'acte qui l'a classé le nomme au
--- journal ; un état tombe avec son état. Un tiers qui recommence sans fin fait monter
--- `occurrences`, il n'ajoute pas de ligne.
--- L'instant le plus avancé que le moteur a inscrit : son horloge ne redescend jamais
--- en dessous (`Moderate::maintenant()`). Une ligne, celle du site.
+-- SelfModerate — l'instant le plus avancé que les écritures du moteur ont inscrit :
+-- l'état du site dit quand l'horloge est en deçà (`horloge_en_retard`). Une ligne,
+-- celle du site.
 CREATE TABLE IF NOT EXISTS mod_horloge (
     id      INTEGER PRIMARY KEY CHECK (id = 1),
     instant INTEGER NOT NULL
 );
+
+-- SelfModerate — les signaux OUVERTS à l'arbitre, une ligne par compte et par cause.
+-- Un signal clos n'y est plus : un comportement, l'acte qui l'a classé le nomme au
+-- journal ; un état tombe avec son état. Un tiers qui recommence sans fin fait monter
+-- `occurrences`, il n'ajoute pas de ligne.
 CREATE TABLE IF NOT EXISTS mod_signaux (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,  -- jamais réutilisé : un geste nomme l'instance qu'il a vue
     account_id  INTEGER NOT NULL,

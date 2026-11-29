@@ -223,9 +223,9 @@ function datesDesVotants(PDO $pdo): void
 }
 
 /**
- * L'horloge du banc rendue au temps réel — ou à `$fn` —, et le plancher du moteur
- * oublié (`mod_horloge`) : un cas qui a avancé l'heure ne la laisse pas aux suivants,
- * et un cas qui la recule exprès le dit.
+ * L'horloge du banc rendue au temps réel — ou à `$fn` —, et l'instant inscrit oublié
+ * (`mod_horloge`) : un cas qui a avancé l'heure ne laisse pas aux suivants un état du
+ * site « horloge en retard ».
  */
 function horlogeRendue(PDO $pdo, ?callable $fn = null): void
 {
@@ -6805,8 +6805,8 @@ $classee194 === [true, false] && $plancher194 === [true, 0, false]
     : nok('⭐ une chute classée au seuil du vote se tait jusqu\'au plancher : ' . json_encode([$classee194, $plancher194]));
 
 // ── 195. ⭐ Au-delà de quorumRecherchesMax, seuls les votants liés à personne font des voix ─
-// Sous une borne de vingt-cinq recherches, une clique de quatre (six paires, chacune lue
-// dans ses deux sens) la dépasse. Sept critiques liés à personne bannissent quand même. Cinq critiques
+// Sous une borne de trente-deux recherches, une clique de quatre (six paires, chacune lue
+// dans ses deux sens, deux recherches par sens) la dépasse. Sept critiques liés à personne bannissent quand même. Cinq critiques
 // liés à personne et une paire de critiques liés entre eux — sept voix sur le graphe
 // entier — n'en font plus que cinq : la chute se dit indécise, et rien n'est sanctionné.
 [$cibleA195, $cibleB195] = [membre($pdo, 'cible-195-a'), membre($pdo, 'cible-195-b')];
@@ -6826,7 +6826,7 @@ echangePrive($pdo, $critiquesB195[5], $critiquesB195[6]);
 
     return [[bilan($pdo, $cibleA195), Moderate::compositionChute($pdo, $cibleA195, time())],
             [bilan($pdo, $cibleB195), Moderate::compositionChute($pdo, $cibleB195, time())]];
-}, quorumRecherchesMax: 25);
+}, quorumRecherchesMax: 32);
 $a195[0]['banni'] && $a195[1]['voix_sans_lien'] >= 7 && $a195[1]['paires_liees'] === null
     && $b195[0]['rep'] === 0 && !$b195[0]['banni'] && $b195[0]['vote'] && in_array('chute_sans_quorum', $b195[0]['causes'], true)
     && $b195[1]['voix_sans_lien'] === 5 && $b195[1]['indecis'] && $b195[1]['paires_liees'] === null
@@ -7763,7 +7763,7 @@ $c220[0] && $c220[1]['paires_liees'] === null && $c220[1]['voix_sans_lien'] === 
 // ── 221. ⭐ Un compte lu à moitié ne fait pas de voix ─────────────────────────────
 // Dix comptes de la cible liés deux à deux, six critiques liés par paires, dont la
 // dernière finit sur le plus grand identifiant : aucun votant n'est seul. Pour chaque
-// borne de 1 à 300, la lecture exacte compte quatre voix (la clique et les trois
+// borne de 1 à 450, la lecture exacte compte quatre voix (la clique et les trois
 // paires), et le repli n'en compte aucune — un compte dont la lecture s'épuise en plein
 // sens ne passe pas pour seul.
 $cible221 = membre($pdo, 'cible-221');
@@ -7777,7 +7777,7 @@ foreach ([0, 2, 4] as $k) {
 frapper($pdo, $cible221, [...$comptes221, ...$critiques221], 1, '221');
 $lus221 = ['repli' => 0, 'exacte' => 0];
 $fausses221 = [];
-for ($borne = 1; $borne <= 300; $borne++) {
+for ($borne = 1; $borne <= 450; $borne++) {
     $compo221 = sousQuorum(static fn (): array => Moderate::compositionChute($pdo, $cible221, time()), quorumRecherchesMax: $borne);
     $repli221 = $compo221['paires_liees'] === null;
     $lus221[$repli221 ? 'repli' : 'exacte']++;
@@ -7786,7 +7786,7 @@ for ($borne = 1; $borne <= 300; $borne++) {
     }
 }
 $fausses221 === [] && $lus221['repli'] > 100 && $lus221['exacte'] > 10
-    ? ok('⭐ de 1 à 300 recherches, aucun compte lu à moitié ne fait de voix : le repli n\'en lit aucune (' . $lus221['repli'] . ' bornes), la lecture exacte quatre (' . $lus221['exacte'] . ')')
+    ? ok('⭐ de 1 à 450 recherches, aucun compte lu à moitié ne fait de voix : le repli n\'en lit aucune (' . $lus221['repli'] . ' bornes), la lecture exacte quatre (' . $lus221['exacte'] . ')')
     : nok('⭐ un compte lu à moitié fait une voix, aux bornes : ' . json_encode([array_slice($fausses221, 0, 5, true), $lus221]));
 
 // ── 222. ⭐ La lecture paie les expéditeurs distincts, et le repli sa borne ───────
@@ -9180,19 +9180,25 @@ $lu253 === ['porte', false, 'plafond_votant', 'porte']
     : nok('⭐ des comptes neufs épuisent le plafond d\'un défenseur : ' . json_encode($lu253, JSON_UNESCAPED_UNICODE));
 
 // ── 254. ⭐ Une date de création aberrante ne vote pas, et l'arbitre la lit ──────
-// Un compte daté de 0, d'un instant négatif, en millisecondes ou de demain ne vote pas,
-// et le refus le dit ; l'état du site compte ces comptes. Un vote dont la date gardée
-// est nulle compte comme celui d'un compte récent.
+// Un compte daté de 0, d'un instant négatif, en millisecondes, de demain, en clair ou
+// d'un flottant ne vote pas, et le refus le dit ; l'état du site compte ces six comptes,
+// et le journal d'erreurs cite la date en clair. Un vote dont la date gardée est nulle
+// compte comme celui d'un compte récent.
 $aberrants254 = [];
+$compte254 = static fn (): int => (int) (array_values(array_filter(Moderate::etatDuSite($pdo), static fn (array $e): bool => $e['cause'] === 'dates_aberrantes'))[0]['comptes'] ?? 0);
+$journal254 = dirname((string) getenv('LAB_DB_PATH')) . '/erreurs-254.log';
+$journalAvant254 = ini_set('error_log', $journal254);
 try {
-    foreach (['zero' => 0, 'negatif' => -5, 'ms' => (time() - 3600) * 1000, 'futur' => time() + 86400] as $nom254 => $cree254) {
+    $avant254 = $compte254();
+    foreach (['zero' => 0, 'negatif' => -5, 'ms' => (time() - 3600) * 1000, 'futur' => time() + 86400,
+              'clair' => '2026-01-01 10:00:00', 'flottant' => time() - 86400 + 0.5] as $nom254 => $cree254) {
         $pdo->prepare('INSERT INTO accounts (username, pw_hash, pass_hash, recovery_hash, created_at) VALUES (?, ?, ?, ?, ?)')
             ->execute(["date-254-$nom254", 'x', 'x', 'x', $cree254]);
         $aberrants254[$nom254] = (int) $pdo->lastInsertId();
     }
     $cible254 = membre($pdo, 'cible-254');
     $refus254 = array_map(static fn (int $id): array => Moderate::applyVote($pdo, $id, 'member', $cible254, -1, motif()), $aberrants254);
-    $etat254 = array_values(array_filter(Moderate::etatDuSite($pdo), static fn (array $e): bool => $e['cause'] === 'dates_aberrantes'));
+    $comptes254 = $compte254() - $avant254;
     $visee254 = membre($pdo, 'visee-254');
     $pdo->prepare('INSERT INTO mod_votes (voter_id, target_type, target_id, target_author, value, reason, reason_code, effet, voter_created_at, created_at)
                    VALUES (?, ?, ?, ?, -1, ?, ?, -1, 0, ?)')
@@ -9200,19 +9206,21 @@ try {
     $refus254Attendu = ['ok' => false, 'message' => 'Date de création du compte illisible : le vote attend un horodatage en secondes.'];
     $lu254 = [
         array_values(array_unique(array_map(static fn (array $r): bool => $r === $refus254Attendu, $refus254))),
-        ($etat254[0]['comptes'] ?? 0) >= 4,
+        $comptes254,
         (int) $pdo->query('SELECT COUNT(*) FROM mod_votes WHERE voter_id IN (' . implode(',', $aberrants254) . ')')->fetchColumn(),
         Moderate::compositionChute($pdo, $visee254, time())['recents'],
+        str_contains((string) @file_get_contents($journal254), 'porte « 2026-01-01 10:00:00 »'),
     ];
 } catch (Throwable $t254e) {
     $lu254 = ['exception' => get_class($t254e) . ' : ' . $t254e->getMessage()];
 } finally {
+    ini_set('error_log', (string) $journalAvant254);
     if ($aberrants254 !== []) {
         $pdo->exec('DELETE FROM accounts WHERE id IN (' . implode(',', $aberrants254) . ')');
     }
 }
-$lu254 === [[true], true, 0, 1]
-    ? ok('⭐ une date de création nulle, négative, en millisecondes ou à venir ne vote pas, le refus le dit, l\'état du site les compte, et un vote à la date nulle compte comme récent')
+$lu254 === [[true], 6, 0, 1, true]
+    ? ok('⭐ une date de création nulle, négative, en millisecondes, à venir, en clair ou flottante ne vote pas, le refus le dit, l\'état du site les compte toutes, le journal cite la date en clair, et un vote à la date nulle compte comme récent')
     : nok('⭐ une date de création aberrante vote, ou se tait : ' . json_encode($lu254, JSON_UNESCAPED_UNICODE));
 
 // ── 255. ⭐ Une messagerie passée aux millisecondes ne cache pas un lien ─────────────
@@ -9241,27 +9249,39 @@ $lu255 === [false, 1, true, true]
     ? ok('⭐ un message en millisecondes derrière des dates en secondes rend le sens illisible : la chute est indécise, signalée, sans sanction')
     : nok('⭐ une messagerie passée aux millisecondes cache un lien, ou sanctionne : ' . json_encode($lu255, JSON_UNESCAPED_UNICODE));
 
-// ── 256. ⭐ L'instant du moteur ne redescend jamais ───────────────────────────────
-// Un ban de dix minutes posé, l'horloge recule de quarante jours : le ban ne reste pas
-// plus longtemps, un vote ne s'antidate pas, et l'état du site dit le retard.
-$t256 = time() + 1000;
-$haut256 = $t256;
+// ── 256. ⭐ Le moteur suit l'horloge de l'hôte, et l'état du site dit son retard ────
+// Une écriture sous une horloge en avance de quarante jours, puis l'horloge revient : un
+// ban de dix minutes posé alors dure dix minutes à l'heure de l'hôte, un vote se date à
+// cette heure, l'instant inscrit ne redescend pas, l'état du site dit l'écart, et une
+// autre base n'en sait rien.
+$bas256 = time();
+$t256 = $bas256 + 40 * 86400;
 horlogeRendue($pdo, static function () use (&$t256): int { return $t256; });
 $banni256 = null;
 try {
+    $cible256 = membre($pdo, 'cible-256');
+    Moderate::applyVote($pdo, membre($pdo, 'avance-256'), 'member', $cible256, 1, motif());
+    $t256 = $bas256;
     $banni256 = membre($pdo, 'banni-256');
     Moderate::adminBan($pdo, $banni256, idDe($pdo, 'arbitre-banc'), motif(), 600);
-    $t256 = time() - 40 * 86400;
-    Moderate::setHorloge(static function () use (&$t256): int { return $t256; });
-    $ban256 = array_values(array_filter(Moderate::bansEnCours($pdo), static fn (array $b): bool => $b['account_id'] === $banni256));
+    $jusqua256 = (int) etatBan($pdo, $banni256)['banned_until'];
     $votant256 = membre($pdo, 'votant-256');
-    Moderate::applyVote($pdo, $votant256, 'member', membre($pdo, 'cible-256'), -1, motif());
+    Moderate::applyVote($pdo, $votant256, 'member', $cible256, -1, motif());
     $quand256 = (int) $pdo->query("SELECT created_at FROM mod_votes WHERE voter_id = $votant256")->fetchColumn();
     $retard256 = array_values(array_filter(Moderate::etatDuSite($pdo), static fn (array $e): bool => $e['cause'] === 'horloge_en_retard'));
+    $autre256 = new PDO('sqlite:' . dirname((string) getenv('LAB_DB_PATH')) . '/autre-256.db');
+    $autre256->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $autre256->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
+    $autre256->exec((string) file_get_contents(__DIR__ . '/../schema.sql'));
+    $ailleurs256 = array_column(Moderate::etatDuSite($autre256), 'cause');
+    $autre256 = null;
+    $t256 = $jusqua256 + 1;
     $lu256 = [
-        ($ban256[0]['reste'] ?? -1) > 0 && ($ban256[0]['reste'] ?? 0) <= 600,
-        $quand256 >= $haut256,
-        ($retard256[0]['ecart'] ?? 0) >= 40 * 86400,
+        $jusqua256 > $bas256 && $jusqua256 <= $bas256 + 600,
+        $quand256 === $bas256,
+        ($retard256[0]['ecart'] ?? 0) === 40 * 86400,
+        (int) $pdo->query('SELECT instant FROM mod_horloge')->fetchColumn() === $bas256 + 40 * 86400,
+        !in_array('horloge_en_retard', $ailleurs256, true),
         Moderate::getReputation($pdo, $banni256)['banned'],
     ];
 } catch (Throwable $t256e) {
@@ -9272,9 +9292,9 @@ try {
         Moderate::adminLever($pdo, $banni256, idDe($pdo, 'arbitre-banc'), motif());
     }
 }
-$lu256 === [true, true, true, true]
-    ? ok('⭐ l\'horloge qui recule ne rallonge pas un ban ni n\'antidate un vote : le moteur reste à son instant, et l\'état du site dit le retard')
-    : nok('⭐ l\'instant du moteur redescend avec l\'horloge : ' . json_encode($lu256, JSON_UNESCAPED_UNICODE));
+$lu256 === [true, true, true, true, true, false]
+    ? ok('⭐ un ban posé sous une horloge en retard dure sa durée à l\'heure de l\'hôte, un vote se date à cette heure, et l\'état du site dit l\'écart, pour cette base seule')
+    : nok('⭐ le moteur ne suit pas l\'horloge de l\'hôte, ou tait son retard : ' . json_encode($lu256, JSON_UNESCAPED_UNICODE));
 
 // ── 257. ⭐ Des soutiens qui tiennent le score devant un quorum de critiques se signalent ─
 // En service : sept soutiens puis sept critiques sans lien ; le score reste au seuil du
@@ -9435,6 +9455,378 @@ try {
 $lu260 === [true, 2, 1, true, true]
     ? ok('⭐ un ban automatique défait au COMMIT laisse au journal un début sans effet ; le vote suivant en inscrit un second, celui de la peine')
     : nok('⭐ un début de ban défait se confond avec celui de la peine : ' . json_encode($lu260, JSON_UNESCAPED_UNICODE));
+
+// ── 261. ⭐ Une horloge qui recule ne déplace pas l'ordre des votes ────────────────
+// Sept critiques sans lien bannissent, la grâce solde la chute, puis l'horloge recule
+// d'une heure : une clique de sept amis fait retomber la cible, et les voix soldées,
+// datées après maintenant, ne reviennent pas porter la chute — une voix, aucune sanction.
+// Six critiques sans lien votent, l'horloge recule, un septième vote : les six votes
+// d'avant sont arrivés, quelle que soit leur date — sept voix, la sanction.
+$t261 = time() + 7200;
+horlogeRendue($pdo, static function () use (&$t261): int { return $t261; });
+$cible261 = membre($pdo, 'cible-261-soldee');
+poserReputation($pdo, $cible261, 20);
+$critiques261 = membres($pdo, 'critique-261', 7);
+$clique261 = membres($pdo, 'clique-261', 7);
+lierTous($pdo, $clique261);
+$fenetre261 = membre($pdo, 'cible-261-fenetre');
+poserReputation($pdo, $fenetre261, 20);
+$avant261 = membres($pdo, 'avant-261', 6);
+$apres261 = membre($pdo, 'apres-261');
+try {
+    $recul261 = sousQuorum(static function () use ($pdo, $cible261, $critiques261, $clique261, $fenetre261, $avant261, $apres261, &$t261): array {
+        frapper($pdo, $cible261, $critiques261, 3, '261-c');
+        $banni = Moderate::getReputation($pdo, $cible261)['banned'];
+        Moderate::adminPardon($pdo, $cible261, idDe($pdo, 'arbitre-banc'), motif());
+        $t261 -= 3600;
+        frapper($pdo, $cible261, $clique261, 3, '261-k');
+        $soldee = [$banni, bilan($pdo, $cible261), Moderate::compositionChute($pdo, $cible261, Moderate::maintenant())];
+        $t261 += 3600;
+        frapper($pdo, $fenetre261, $avant261, 3, '261-f');
+        $t261 -= 3600;
+        frapper($pdo, $fenetre261, [$apres261], 3, '261-g');
+
+        return [$soldee, bilan($pdo, $fenetre261), Moderate::compositionChute($pdo, $fenetre261, Moderate::maintenant())];
+    });
+} catch (Throwable $t261e) {
+    $recul261 = ['exception' => get_class($t261e) . ' : ' . $t261e->getMessage()];
+} finally {
+    horlogeRendue($pdo);
+}
+($recul261[0][0] ?? false) && $recul261[0][1]['rep'] === 0 && !$recul261[0][1]['banni']
+    && $recul261[0][2]['voix_sans_lien'] === 1 && $recul261[0][2]['votants'] === 7
+    && $recul261[1]['banni'] && $recul261[2]['voix_sans_lien'] === 7 && $recul261[2]['votants'] === 7
+    ? ok('⭐ sous une horloge qui a reculé, les voix d\'une chute soldée ne portent pas la suivante, et les votes d\'avant le recul font encore des voix')
+    : nok('⭐ un recul de l\'horloge remet une chute soldée en jeu, ou perd des voix : ' . json_encode($recul261, JSON_UNESCAPED_UNICODE));
+
+// ── 262. ⭐ L'ancre de la convalescence ne recule pas avec l'horloge ───────────────
+// Un compte en convalescence au-dessus du seuil du vote reçoit un vote de soutien
+// pendant un recul d'une heure : l'ancre reste où elle était, et un intervalle après
+// elle rend un point, pas ceux de l'heure reculée.
+$t262 = time() + 7200;
+$depart262 = $t262;
+horlogeRendue($pdo, static function () use (&$t262): int { return $t262; });
+try {
+    $cible262 = membre($pdo, 'cible-262');
+    Moderate::ensureRow($pdo, $cible262);
+    $seuil262 = Moderate::config()->perteDroitDeVoteSous;
+    $pdo->prepare('UPDATE member_moderation SET reputation = ?, convalescent = 1, last_regen_at = ? WHERE account_id = ?')
+        ->execute([$seuil262 + 1, $depart262, $cible262]);
+    $t262 -= 3600;
+    Moderate::applyVote($pdo, membre($pdo, 'soutien-262'), 'member', $cible262, 1, motif());
+    $ancre262 = (int) etatBan($pdo, $cible262)['last_regen_at'];
+    $t262 = $depart262 + Moderate::config()->intervalleConvalescenceSecondes;
+    $lu262 = [$ancre262 === $depart262, Moderate::getReputation($pdo, $cible262)['reputation'] - $seuil262];
+} catch (Throwable $t262e) {
+    $lu262 = ['exception' => get_class($t262e) . ' : ' . $t262e->getMessage()];
+} finally {
+    horlogeRendue($pdo);
+}
+$lu262 === [true, 3]
+    ? ok('⭐ une écriture sous une horloge qui a reculé laisse l\'ancre de la convalescence en place : l\'intervalle suivant rend un point')
+    : nok('⭐ l\'ancre de la convalescence recule avec l\'horloge : ' . json_encode($lu262, JSON_UNESCAPED_UNICODE));
+
+// ── 263. ⭐ Une salve classée ne revient pas par ses votes datés après maintenant ────
+// Trois votants à la même seconde : une salve, que l'arbitre classe. L'horloge recule
+// d'une heure et un quatrième compte vote : les trois votes d'avant, datés après
+// maintenant, ne refont pas la salve.
+$t263 = time() + 7200;
+horlogeRendue($pdo, static function () use (&$t263): int { return $t263; });
+try {
+    $cible263 = membre($pdo, 'cible-263');
+    $salve263 = membres($pdo, 'salve-263', 3);
+    $lu263 = sousJournal(static function () use ($pdo, $cible263, $salve263, &$t263): array {
+        frapper($pdo, $cible263, $salve263, 1, '263');
+        $vue = in_array('salve_rapide', causes($pdo, $cible263), true);
+        $classe = Moderate::adminClasser($pdo, $cible263, idDe($pdo, 'arbitre-banc'), motif());
+        $t263 -= 3600;
+        frapper($pdo, $cible263, [membre($pdo, 'tardif-263')], 1, '263-t');
+
+        return [$vue, $classe['ok'] ?? false, in_array('salve_rapide', causes($pdo, $cible263), true)];
+    });
+} catch (Throwable $t263e) {
+    $lu263 = ['exception' => get_class($t263e) . ' : ' . $t263e->getMessage()];
+} finally {
+    horlogeRendue($pdo);
+}
+$lu263 === [true, true, false]
+    ? ok('⭐ sous une horloge qui a reculé, un vote isolé ne refait pas la salve que l\'arbitre a classée')
+    : nok('⭐ une salve classée revient par ses votes datés après maintenant : ' . json_encode($lu263, JSON_UNESCAPED_UNICODE));
+
+// ── 264. ⭐ Un message illisible ne se cache pas derrière des messages lisibles ─────
+// Deux amis se sont écrit il y a cent jours, en secondes, puis hier à une date que le
+// moteur ne lit pas — en clair, en jour julien, sans date : le sens est illisible, la
+// chute indécise, signalée sans sanction, et le journal d'erreurs cite la date fautive,
+// pas l'ancienne. Des messages tous datés à venir font de même. Un message à venir
+// derrière un message d'hier laisse le sens daté d'hier : la paire est liée, une voix.
+$c264 = new PDO('sqlite:' . getenv('LAB_DB_PATH'));
+$c264->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+$c264->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
+$paire264 = membres($pdo, 'paire-264', 2);
+$hier264 = time() - 86400;
+$vieux264 = time() - 100 * 86400;
+$formes264 = [
+    'clair'             => [[$vieux264, $vieux264], [date('Y-m-d H:i:s', $hier264), date('Y-m-d H:i:s', $hier264)]],
+    'julien'            => [[$vieux264, $vieux264], [2440587.5 + $hier264 / 86400, 2440587.5 + $hier264 / 86400]],
+    'nulle'             => [[$vieux264, $vieux264], [null, null]],
+    'a_venir'           => [[time() + 3600, time() + 3600]],
+    'hier_puis_a_venir' => [[$hier264, $hier264], [time() + 3600, time() + 3600]],
+];
+$journal264 = dirname((string) getenv('LAB_DB_PATH')) . '/erreurs-264.log';
+$journalAvant264 = ini_set('error_log', $journal264);
+$lu264 = sousQuorum(static function () use ($c264, $pdo, $paire264, $formes264, $issue207): array {
+    $lu = [];
+    foreach ($formes264 as $forme => $messages) {
+        // NUMERIC garde à chaque date son type : `execute()` lie tout en texte.
+        $c264->exec("CREATE TEMP TABLE dm_264_$forme (de INTEGER, a INTEGER, quand NUMERIC)");
+        $c264->exec("CREATE INDEX temp.dm_264_{$forme}_paire ON dm_264_$forme(a, de, quand)");
+        $ecrire = $c264->prepare("INSERT INTO dm_264_$forme VALUES (?, ?, ?)");
+        foreach ($messages as [$aller, $retour]) {
+            $ecrire->execute([$paire264[0], $paire264[1], $aller]);
+            $ecrire->execute([$paire264[1], $paire264[0], $retour]);
+        }
+        $cible = membre($pdo, "cible-264-$forme");
+        poserReputation($pdo, $cible, 6);
+        $c264->exec("CREATE TEMP VIEW dm AS SELECT de AS sender_id, a AS recipient_id, quand AS created_at FROM dm_264_$forme");
+        try {
+            frapper($c264, $cible, $paire264, 1, "264-$forme");
+            $lu[$forme] = [$issue207($c264, $cible), Moderate::compositionChute($c264, $cible, time())['voix_sans_lien']];
+        } catch (Throwable $e) {
+            $lu[$forme] = [get_class($e) . ' : ' . $e->getMessage(), null];
+        }
+        $c264->exec('DROP VIEW temp.dm');
+    }
+
+    return $lu;
+});
+ini_set('error_log', (string) $journalAvant264);
+$c264 = null;
+$cite264 = (string) @file_get_contents($journal264);
+array_column($lu264, 0) === ['indécise, signalée, réputation 4', 'indécise, signalée, réputation 4', 'indécise, signalée, réputation 4',
+                             'indécise, signalée, réputation 4', 'lue, signalée, réputation 4']
+    && $lu264['hier_puis_a_venir'][1] === 1
+    && str_contains($cite264, 'porte « ' . date('Y-m-d', $hier264)) && !str_contains($cite264, "porte « $vieux264 »")
+    ? ok('⭐ un message d\'hier en clair, en jour julien ou sans date derrière des messages en secondes rend le sens illisible et la chute indécise, comme des messages tous à venir ; le journal cite la date fautive ; un message à venir derrière un message d\'hier laisse la paire liée')
+    : nok('⭐ un message illisible se cache derrière des messages lisibles, ou le journal cite la mauvaise date : ' . json_encode([$lu264, mb_substr($cite264, 0, 400)], JSON_UNESCAPED_UNICODE));
+
+// ── 265. ⭐ `quorum_tenu` ne se tait ni devant une date illisible, ni après sa tranche ─
+// En service. Sept soutiens, sept critiques sans lien, un sens daté en millisecondes
+// entre deux critiques : le signal se pose, et la composition dit le sens illisible. Sept
+// critiques qui ont aussi voté pour ne sont pas des soutiens : ni signal, ni point rendu.
+// Sept critiques dont deux liés : six voix, pas de signal ; un huitième vote dans la
+// tranche, sans recherche ; le balayage de la tranche suivante pose le signal. Soixante
+// et un jours plus tard, le balayage le fait tomber : plus aucun critique n'est lu.
+$t265 = time() + 120;
+horlogeRendue($pdo, static function () use (&$t265): int { return $t265; });
+$journal265 = dirname((string) getenv('LAB_DB_PATH')) . '/erreurs-265.log';
+$journalAvant265 = ini_set('error_log', $journal265);
+$ms265 = [];
+try {
+    $lu265 = sousConfig(configService(), static function () use ($pdo, &$t265, &$ms265): array {
+        $tenu = static fn (int $id): bool => in_array('quorum_tenu', causes($pdo, $id), true);
+        $soutenir = static function (int $cible, string $nom, int $combien) use ($pdo): void {
+            foreach (membres($pdo, $nom, $combien) as $s) {
+                Moderate::applyVote($pdo, $s, 'member', $cible, 1);
+            }
+        };
+        $critiquer = static function (int $cible, array $critiques) use ($pdo): void {
+            foreach ($critiques as $c) {
+                Moderate::applyVote($pdo, $c, 'member', $cible, -1, motif(), 'agressif');
+            }
+        };
+        // D'autres cas ont déjà balayé des tranches à venir : celle du vote est rendue.
+        $ailleurs = static function (string $nom) use ($pdo): void {
+            $pdo->exec('DELETE FROM mod_sweeps');
+            Moderate::applyVote($pdo, membre($pdo, "balai-265-$nom"), 'member', membre($pdo, "ailleurs-265-$nom"), -1, motif(), 'agressif');
+        };
+
+        $illisible = membre($pdo, 'cible-265-illisible');
+        poserReputation($pdo, $illisible, 5);
+        $soutenir($illisible, 'soutien-265-i', 7);
+        $critiques = membres($pdo, 'critique-265-i', 7);
+        $ms265 = [$critiques[0], $critiques[1]];
+        $pdo->prepare('INSERT INTO dm (sender_id, recipient_id, ciphertext, created_at) VALUES (?, ?, ?, ?)')
+            ->execute([$critiques[0], $critiques[1], 'chiffre', ($t265 - 3600) * 1000]);
+        $critiquer($illisible, $critiques);
+        $luIllisible = [$tenu($illisible), Moderate::compositionChute($pdo, $illisible, $t265)['illisibles']];
+
+        $versatiles = membre($pdo, 'cible-265-versatiles');
+        poserReputation($pdo, $versatiles, 12);
+        $critiques = membres($pdo, 'critique-265-v', 7);
+        frapper($pdo, $versatiles, $critiques, 1, '265-v-pour', 1);
+        frapper($pdo, $versatiles, $critiques, 2, '265-v-contre');
+        $camp = Moderate::compositionSoutiens($pdo, $versatiles, $t265);
+        $luVersatiles = [reputation($pdo, $versatiles), $tenu($versatiles), $camp['votants'], $camp['rendu']];
+
+        $tardif = membre($pdo, 'cible-265-tardif');
+        poserReputation($pdo, $tardif, 5);
+        $soutenir($tardif, 'soutien-265-t', 7);
+        $critiques = membres($pdo, 'critique-265-t', 7);
+        echangePrive($pdo, $critiques[0], $critiques[1]);
+        $critiquer($tardif, $critiques);
+        $sixVoix = $tenu($tardif);
+        $soutenir($tardif, 'soutien-265-u', 1);
+        $critiquer($tardif, [membre($pdo, 'critique-265-huitieme')]);
+        $dansLaTranche = $tenu($tardif);
+        $t265 += Moderate::config()->balayagePeriodeSecondes + 1;
+        $ailleurs('a');
+        $auBalayage = $tenu($tardif);
+        $t265 += 61 * 86400;
+        $ailleurs('b');
+
+        return ['illisible' => $luIllisible, 'versatiles' => $luVersatiles,
+                'tardif' => [$sixVoix, $dansLaTranche, $auBalayage], 'perime' => $tenu($tardif)];
+    });
+} catch (Throwable $t265e) {
+    $lu265 = ['exception' => get_class($t265e) . ' : ' . $t265e->getMessage()];
+} finally {
+    ini_set('error_log', (string) $journalAvant265);
+    if ($ms265 !== []) {
+        $pdo->exec("DELETE FROM dm WHERE sender_id = {$ms265[0]} AND recipient_id = {$ms265[1]}");
+    }
+    horlogeRendue($pdo);
+}
+$lu265 === ['illisible' => [true, 1], 'versatiles' => [5, false, 0, 0], 'tardif' => [false, false, true], 'perime' => false]
+    ? ok('⭐ quorum_tenu se pose devant un sens illisible, ne prend pas pour soutiens des critiques qui ont aussi voté pour, se pose au balayage quand le quorum est atteint après la recherche de sa tranche, et tombe au balayage quand plus aucun critique n\'est lu')
+    : nok('⭐ quorum_tenu se tait devant une date illisible ou après sa tranche, compte mal ses soutiens, ou survit à ses critiques : ' . json_encode($lu265, JSON_UNESCAPED_UNICODE));
+
+// ── 266. ⭐ Un vote posé sur un compte neuf ne dispense pas du plafond de cibles ────
+// Un défenseur vote contre un compte neuf, puis contre dix membres établis : son plafond
+// est atteint. Le compte neuf devenu établi, un vote de plus contre lui tombe — il n'a
+// jamais compté au plafond —, quand un vote de plus contre un des dix porte. Dix cibles
+// à la date de création flottante n'entament pas le plafond d'un autre défenseur.
+$t266 = time() + 120;
+horlogeRendue($pdo, static function () use (&$t266): int { return $t266; });
+$flottants266 = [];
+try {
+    $compte266 = static function (string $nom, int|float $cree) use ($pdo): int {
+        $pdo->prepare('INSERT INTO accounts (username, pw_hash, pass_hash, recovery_hash, created_at) VALUES (?, ?, ?, ?, ?)')
+            ->execute([$nom, 'x', 'x', 'x', $cree]);
+
+        return (int) $pdo->lastInsertId();
+    };
+    $defenseur266 = membre($pdo, 'defenseur-266');
+    $appat266 = $compte266('appat-266', time() - 600);
+    Moderate::applyVote($pdo, $defenseur266, 'member', $appat266, -1, motif());
+    $etablis266 = membres($pdo, 'etabli-266', Moderate::config()->ciblesParVotantMax);
+    foreach ($etablis266 as $e266) {
+        Moderate::applyVote($pdo, $defenseur266, 'member', $e266, -1, motif());
+    }
+    $t266 += 2 * Moderate::config()->ageEtabliSecondes;
+    $appatEtabli266 = sortDuVote($pdo, Moderate::applyVote($pdo, $defenseur266, 'post', message($pdo, $appat266, 'fil 266 a'), -1, motif()));
+    $dejaCompte266 = sortDuVote($pdo, Moderate::applyVote($pdo, $defenseur266, 'post', message($pdo, $etablis266[0], 'fil 266 b'), -1, motif()));
+    $autre266 = membre($pdo, 'defenseur-266-b');
+    for ($k266 = 0; $k266 < Moderate::config()->ciblesParVotantMax; $k266++) {
+        $flottants266[] = $compte266("flottant-266-$k266", time() - 40 * 86400 + 0.5);
+        Moderate::applyVote($pdo, $autre266, 'member', end($flottants266), -1, motif());
+    }
+    $apresFlottants266 = sortDuVote($pdo, Moderate::applyVote($pdo, $autre266, 'member', membre($pdo, 'etabli-266-plus'), -1, motif()));
+    $lu266 = [$appatEtabli266, $dejaCompte266, $apresFlottants266];
+} catch (Throwable $t266e) {
+    $lu266 = ['exception' => get_class($t266e) . ' : ' . $t266e->getMessage()];
+} finally {
+    if ($flottants266 !== []) {
+        $pdo->exec('UPDATE accounts SET created_at = CAST(created_at AS INTEGER) WHERE id IN (' . implode(',', $flottants266) . ')');
+    }
+    horlogeRendue($pdo);
+}
+$lu266 === ['plafond_votant', 'porte', 'porte']
+    ? ok('⭐ un vote posé sur un compte neuf ne dispense pas du plafond quand il est établi, un membre qui y compte déjà reste dispensé, et des cibles à la date flottante ne l\'entament pas')
+    : nok('⭐ le plafond de cibles se contourne par un vote posé sur un compte neuf, ou compte une date aberrante : ' . json_encode($lu266, JSON_UNESCAPED_UNICODE));
+
+// ── 267. ⭐ Un critique dont le compte n'existe plus ne fait pas de voix ───────────
+// Sur un hôte sans clés étrangères, où les votes survivent au compte et où ses messages
+// partent avec lui. Sept amis font tomber une cible : une voix, aucune sanction. Six
+// suppriment leur compte, un huitième critique vote : leurs liens ne se lisent plus, et
+// leurs votes ne font pas six voix sans lien — deux votants, aucune sanction.
+$fk267 = (int) $pdo->query('PRAGMA foreign_keys')->fetchColumn();
+$cible267 = membre($pdo, 'cible-267');
+poserReputation($pdo, $cible267, 20);
+$clique267 = membres($pdo, 'clique-267', 7);
+lierTous($pdo, $clique267);
+$partis267 = implode(',', array_slice($clique267, 0, 6));
+try {
+    $lu267 = sousQuorum(static function () use ($pdo, $cible267, $clique267, $partis267): array {
+        frapper($pdo, $cible267, $clique267, 3, '267-k');
+        $avant = bilan($pdo, $cible267);
+        $pdo->exec('PRAGMA foreign_keys = OFF');
+        $pdo->exec("DELETE FROM dm WHERE sender_id IN ($partis267) OR recipient_id IN ($partis267)");
+        $pdo->exec("DELETE FROM accounts WHERE id IN ($partis267)");
+        frapper($pdo, $cible267, [membre($pdo, 'huitieme-267')], 1, '267-h');
+
+        return [$avant['rep'], $avant['banni'], bilan($pdo, $cible267)['banni'], Moderate::compositionChute($pdo, $cible267, Moderate::maintenant())['votants']];
+    });
+} catch (Throwable $t267e) {
+    $lu267 = ['exception' => get_class($t267e) . ' : ' . $t267e->getMessage()];
+} finally {
+    $pdo->exec("DELETE FROM mod_votes WHERE voter_id IN ($partis267)");
+    $pdo->exec("DELETE FROM member_moderation WHERE account_id IN ($partis267)");
+    $pdo->exec('PRAGMA foreign_keys = ' . ($fk267 === 1 ? 'ON' : 'OFF'));
+}
+$lu267 === [0, false, false, 2]
+    ? ok('⭐ six critiques liés qui suppriment leur compte ne deviennent pas six voix sans lien : la chute ne compte que les votants dont le compte existe')
+    : nok('⭐ un critique qui supprime son compte devient une voix sans lien : ' . json_encode($lu267, JSON_UNESCAPED_UNICODE));
+
+// ── 268. ⭐ Des bannis en convalescence n'occupent pas le balayage ─────────────────
+// Une base à part : six bannis d'arbitre en convalescence, vote retiré, remontés au-dessus
+// du seuil du vote, et un compte libre dans le même état. Une passe de cinq rend son vote
+// au compte libre ; les bannis gardent le leur retiré, que la fin du ban rendra.
+$b268 = new PDO('sqlite:' . dirname((string) getenv('LAB_DB_PATH')) . '/balayage-268.db');
+$b268->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+$b268->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
+$b268->exec((string) file_get_contents(__DIR__ . '/../schema.sql'));
+try {
+    $lu268 = sousJournal(static function () use ($b268): array {
+        $t = Moderate::maintenant();
+        $bannis = membres($b268, 'banni-268', 6);
+        $libre = membre($b268, 'libre-268');
+        $du = $b268->prepare('UPDATE member_moderation SET reputation = ?, voting_rights = 0, convalescent = 1, last_regen_at = ? WHERE account_id = ?');
+        foreach ([...$bannis, $libre] as $id) {
+            Moderate::ensureRow($b268, $id);
+            $du->execute([Moderate::config()->perteDroitDeVoteSous + 1, $t, $id]);
+        }
+        $b268->exec('UPDATE member_moderation SET banned_until = ' . ($t + 86400) . ', ban_debut = ' . $t . ", ban_origine = 'admin', ban_motif = 'banc'
+                      WHERE account_id IN (" . implode(',', $bannis) . ')');
+        Moderate::migrerBans($b268);
+        Moderate::balayerBansEchus($b268, 5);
+
+        return [(int) etatBan($b268, $libre)['voting_rights'],
+                array_sum(array_map(static fn (int $b): int => (int) etatBan($b268, $b)['voting_rights'], $bannis))];
+    });
+} catch (Throwable $t268e) {
+    $lu268 = ['exception' => get_class($t268e) . ' : ' . $t268e->getMessage()];
+}
+$b268 = null;
+$lu268 === [1, 0]
+    ? ok('⭐ une passe du balayage ne reprend pas les bannis en convalescence pour leur droit de vote : le compte libre retrouve le sien')
+    : nok('⭐ des bannis en convalescence occupent le balayage : ' . json_encode($lu268, JSON_UNESCAPED_UNICODE));
+
+// ── 269. ⭐ Un croisement n'efface pas la récidive ─────────────────────────────────
+// Le vote de A fait tomber B au plancher : ban automatique, premier épisode. Le ban fini,
+// B vote contre A dans la fenêtre du croisement : les deux votes tombent, et l'épisode de
+// B reste compté.
+$t269 = time() + 120;
+horlogeRendue($pdo, static function () use (&$t269): int { return $t269; });
+try {
+    $lu269 = sousJournal(static function () use ($pdo, &$t269): array {
+        $a = membre($pdo, 'a-269');
+        $b = membre($pdo, 'b-269');
+        poserReputation($pdo, $b, Moderate::config()->banA + 1);
+        Moderate::applyVote($pdo, $a, 'member', $b, -1, motif());
+        $banni = Moderate::getReputation($pdo, $b)['banned'];
+        $t269 += Moderate::config()->dureesBan[0] + Moderate::config()->arrondiFinBanSecondes + 1;
+        $riposte = sortDuVote($pdo, Moderate::applyVote($pdo, $b, 'member', $a, -1, motif()));
+
+        return [$banni, $riposte, (int) etatBan($pdo, $b)['strikes']];
+    });
+} catch (Throwable $t269e) {
+    $lu269 = ['exception' => get_class($t269e) . ' : ' . $t269e->getMessage()];
+} finally {
+    horlogeRendue($pdo);
+}
+$lu269 === [true, 'riposte', 1]
+    ? ok('⭐ un banni revenu qui riposte contre son critique voit les deux votes tomber, et son épisode reste compté')
+    : nok('⭐ un croisement efface la récidive : ' . json_encode($lu269, JSON_UNESCAPED_UNICODE));
 
 // ── Fin 1. ⭐ En fin de banc : un état et son signal vont ensemble, la case dit la table ─
 // Une transition qui oublierait de lever son signal le laisserait orphelin ; un

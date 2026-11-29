@@ -3737,8 +3737,8 @@ jobs:
         run: |
           sortie=$(php demo/lab/tests/sanity_moderate.php 2>&1) || { echo "$sortie"; exit 1; }
           echo "$sortie"
-          grep -qx '✅ 304/304 contrôles passés' <<< "$sortie" \
-            || { echo "::error::le banc de modération n'a pas joué ses 304 contrôles"; exit 1; }
+          grep -qx '✅ 313/313 contrôles passés' <<< "$sortie" \
+            || { echo "::error::le banc de modération n'a pas joué ses 313 contrôles"; exit 1; }
 
       - name: Canari — SelfModerate, le socle de la 0.9.0 — l'horloge, l'historique des peines, l'arbitre devenu compte
         run: |
@@ -3749,9 +3749,9 @@ jobs:
           sortie=$(php demo/lab/tests/sanity_moderate.php 2>&1) && rc=0 || rc=$?
           # Recherches par here-string : sous `pipefail`, un `grep -q` qui sort tôt tue
           # l'`echo` d'une sortie de plus de 64 Ko, et le tube dirait « absent ».
-          grep -qx '✅ 304/304 contrôles passés' <<< "$sortie" \
+          grep -qx '✅ 313/313 contrôles passés' <<< "$sortie" \
             || { grep -m 5 -e '✗' <<< "$sortie" || true; tail -2 <<< "$sortie"
-                 echo "::error::le banc de modération intact ne joue pas ses 304 contrôles (rc=$rc) : ce canari ne prouverait rien"; exit 1; }
+                 echo "::error::le banc de modération intact ne joue pas ses 313 contrôles (rc=$rc) : ce canari ne prouverait rien"; exit 1; }
           # Des défauts plantés un à un — le moteur, la console, la route de balayage, la
           # règle du lab et sa migration —,
           # chaque fichier restauré avant le suivant ; chaque plantation est jugée, même
@@ -3909,9 +3909,9 @@ jobs:
           # @plante
           # Témoin d'abord : le banc intact doit jouer tous ses contrôles.
           sortie=$(php demo/lab/tests/sanity_moderate.php 2>&1) && rc=0 || rc=$?
-          grep -qx '✅ 304/304 contrôles passés' <<< "$sortie" \
+          grep -qx '✅ 313/313 contrôles passés' <<< "$sortie" \
             || { grep -m 5 -e '✗' <<< "$sortie" || true; tail -2 <<< "$sortie"
-                 echo "::error::le banc de modération intact ne joue pas ses 304 contrôles (rc=$rc) : ce canari ne prouverait rien"; exit 1; }
+                 echo "::error::le banc de modération intact ne joue pas ses 313 contrôles (rc=$rc) : ce canari ne prouverait rien"; exit 1; }
           # Le croisement, sa trêve, ses plafonds, la convalescence, les motifs, la salve, les raisons qu'une page publique tait et la fin réelle
           # d'un ban dans le moteur ; la route de vote, la page
           # publique, les votes reçus, les fins de ban et le blocage dans le lab. Qu'un
@@ -3996,8 +3996,8 @@ jobs:
               'profil_save_fin': (LP, "            Moderate::finDeBan($etat)\n", "            date('d/m/Y H:i', (int) $etat['banned_until'])\n", REFUS),
               'riposte_raison': (M, "        return 'riposte';\n    }\n", "        return 'vote_croise';\n    }\n", CROISE),
               'treve_ancre':  (M, "              WHERE blocked_reason = 'riposte' AND created_at >= ?\n", "              WHERE blocked_reason = 'vote_croise' AND created_at >= ?\n", TREVE),
-              'salve_croisee': (M, "             WHERE value = -1 AND \" . self::VOTE_AU_PLAFOND . \" AND created_at >= ?$surCible\n",
-                                  "             WHERE value = -1 AND blocked = 0 AND created_at >= ?$surCible\n", "✗ ⭐ un vote croisé sort de la salve"),
+              'salve_croisee': (M, "             WHERE value = -1 AND \" . self::VOTE_AU_PLAFOND . \" AND created_at BETWEEN ? AND ?$surCible\n",
+                                  "             WHERE value = -1 AND blocked = 0 AND created_at BETWEEN ? AND ?$surCible\n", "✗ ⭐ un vote croisé sort de la salve"),
               'duree_journal': (M, "                'duree'   => $jusqua - $maintenant,\n", "                'duree'   => $duree,\n", FIN_REELLE),
               'pas_palier':   (C, "        if ($this->arrondiFinBanSecondes > min($this->dureesBan)) {", "        if (false) {",
                                "✗ le pas d'arrondi passe hors de ses bornes"),
@@ -4040,9 +4040,9 @@ jobs:
           # @plante
           # Témoin d'abord : le banc intact doit jouer tous ses contrôles.
           sortie=$(php demo/lab/tests/sanity_moderate.php 2>&1) && rc=0 || rc=$?
-          grep -qx '✅ 304/304 contrôles passés' <<< "$sortie" \
+          grep -qx '✅ 313/313 contrôles passés' <<< "$sortie" \
             || { grep -m 5 -e '✗' <<< "$sortie" || true; tail -2 <<< "$sortie"
-                 echo "::error::le banc de modération intact ne joue pas ses 304 contrôles (rc=$rc) : ce canari ne prouverait rien"; exit 1; }
+                 echo "::error::le banc de modération intact ne joue pas ses 313 contrôles (rc=$rc) : ce canari ne prouverait rien"; exit 1; }
           # La part elle-même, son solde net, les votes tombés qu'elle ne compte pas,
           # l'âge au moment du vote, sa fenêtre en jours, le signal qu'elle laisse voir et
           # la salve qu'elle ne relance pas ; ce qu'elle compte (l'effet des votes, et un
@@ -4063,7 +4063,7 @@ jobs:
           VIDE = "✗ ⭐ la cible remplit la part à vide"
           BORNES = "✗ ⭐ la part des comptes récents déplace plus qu'un membre"
           AUX_BORNES = "✗ ⭐ aux bornes, les comptes récents votent sans borne, ou un vote sans effet ouvre l'autre sens"
-          SOLDEE = " AND v.created_at > ' . $soldee . '"
+          SOLDEE = " AND v.id > ' . $voteSolde . '"
           PART = ("CASE WHEN v.effet = 0 THEN (CASE WHEN ' . $aLaBorne . ' AND v.value = ' . $sens . '" + SOLDEE + " THEN v.value ELSE 0 END)\n"
                   "                                      ELSE COALESCE(v.effet, v.value) END")
           avant, apres, attendu = {
@@ -4422,7 +4422,7 @@ jobs:
               'signal':      ("        $pose = $pdo->prepare('INSERT OR IGNORE INTO mod_signaux (account_id, cause, ouvert_le, derniere_le) VALUES (?, ?, ?, ?)');\n",
                               "        $pdo->prepare('DELETE FROM mod_signaux WHERE account_id = ? AND cause <> ?')->execute([$accountId, $cause]);\n        $pose = $pdo->prepare('INSERT OR IGNORE INTO mod_signaux (account_id, cause, ouvert_le, derniere_le) VALUES (?, ?, ?, ?)');\n"),
               'composition': ("              WHERE v.target_author = ? AND v.blocked = 0 AND v.effet IS NOT NULL AND v.created_at BETWEEN ? AND ?\n"
-                              "                AND (v.created_at > ? OR v.effet <> 0)\n"
+                              "                AND v.id > ?\n                AND EXISTS (SELECT 1 FROM accounts a WHERE a.id = v.voter_id)\n"
                               "           GROUP BY v.voter_id\n             HAVING SUM(v.value) ' . ($sens < 0 ? '< 0' : '> 0')\n        );\n        $stmt->execute([$cible",
                               "              WHERE v.target_author = ? AND ? > 0 AND ? > 0 AND ? >= 0\n"
                               "           GROUP BY v.voter_id'\n        );\n        $stmt->execute([$cible"),
@@ -4459,8 +4459,8 @@ jobs:
           # la borne de travail de la recherche ignorée ; les votes neutralisés comptés en voix ;
           # une chute soldée qui ne borne rien ; un vote suivi de son contraire compté en
           # voix ; un croisement sous le seuil du vote ; un ban d'arbitre qui retire le
-          # vote ; la borne de lecture ignorée ; une dm datée en clair, en millisecondes
-          # ou en jour julien qui se tait, ou des chiffres en texte qui ne se lisent pas ;
+          # vote ; la borne de lecture ignorée ; une dm datée en clair ou en jour julien
+          # qui se tait, ou des chiffres en texte qui ne se lisent pas ;
           # l'index de la paire non exigé, ou sans la date, ou vérifié à la première chute
           # seulement ; un plan de plusieurs lignes, une clé primaire refusée ; des
           # identifiants de dm en texte admis ; un expéditeur qui n'est pas un nombre et
@@ -4474,7 +4474,7 @@ jobs:
           # mémoire, ou ne s'arrête pas au quorum.
           # La fenêtre des liens et celle des voix ont leur canari d'unité.
           M=bi-self/selfmoderate/src/Moderate.php
-          for cas in classe borne glouton saute famille balai remontee budget neutralises soldee net riposte arbitre lecture typedm strftime millisecondes julien index index_date index_au_vote une_ligne cle_primaire affinite non_nombre sauts rouvre chaque_vote vote_perdu soutien liens paire repli sens_unique sens_vide convalescence colonne cycle arret; do
+          for cas in classe borne glouton saute famille balai remontee budget neutralises soldee net riposte arbitre lecture typedm strftime julien index index_date index_au_vote une_ligne cle_primaire affinite non_nombre sauts rouvre chaque_vote vote_perdu soutien liens paire repli sens_unique sens_vide convalescence colonne cycle arret; do
             cp "$M" /tmp/moderate.quorum.intact
             CAS="$cas" python3 - "$M" <<'PY'
           import os, sys
@@ -4482,26 +4482,26 @@ jobs:
           s = open(p, encoding='utf-8').read()
           avant, apres = {
               'classe':      ('        $classe = min(1, $recents);\n', '        $classe = $recents;\n'),
-              'borne':       ("             HAVING SUM(v.value) ' . ($sens < 0 ? '< 0' : '> 0')\n        );\n        $stmt->execute([$cible, $depuis, $jusqua, $soldee]);",
-                              "             HAVING SUM(v.value) ' . ($sens < 0 ? '< 0' : '> 0') . ' ORDER BY MIN(v.created_at) LIMIT 200'\n        );\n        $stmt->execute([$cible, $depuis, $jusqua, $soldee]);"),
+              'borne':       ("             HAVING SUM(v.value) ' . ($sens < 0 ? '< 0' : '> 0')\n        );\n        $stmt->execute([$cible, $depuis, $jusqua, $voteSolde]);",
+                              "             HAVING SUM(v.value) ' . ($sens < 0 ? '< 0' : '> 0') . ' ORDER BY MIN(v.created_at) LIMIT 200'\n        );\n        $stmt->execute([$cible, $depuis, $jusqua, $voteSolde]);"),
               'glouton':     ('            $explorer(array_diff_key($reste, [$v => true]), $pris);\n', ''),
               'saute':       ("        $quorum = static fn (int $seuil): bool => $voix === null\n            || ($voix['illisibles'] === 0 && $voix['voix'] >= self::config()->voixPourSanction($seuil));",
                               "        $quorum = static fn (int $seuil): bool => true;"),
               'famille':     (", 'ban_sans_fin', 'chute_sans_quorum', 'quorum_tenu'];", ", 'ban_sans_fin', 'quorum_tenu'];"),
-              'balai':       ("(voting_rights = 0 OR EXISTS (\n                                                   SELECT 1 FROM mod_signaux s WHERE s.account_id = m.account_id AND s.cause IN ('chute_sans_quorum', 'perte_du_vote_due')))",
-                              "(voting_rights = 0)"),
+              'balai':       ("((voting_rights = 0 AND banned_until <= :t) OR EXISTS (\n                                                   SELECT 1 FROM mod_signaux s WHERE s.account_id = m.account_id AND s.cause IN ('chute_sans_quorum', 'perte_du_vote_due')))",
+                              "((voting_rights = 0 AND banned_until <= :t))"),
               'remontee':    ("array_push($tombentRegen, 'perte_du_vote_due', 'chute_sans_quorum');", "array_push($tombentRegen, 'perte_du_vote_due');"),
               'budget':      ('                if (($travail += count($reste)) > self::config()->quorumTravailMax) {',
                               '                if (($travail += count($reste)) > PHP_INT_MAX) {'),
               'neutralises': ("WHERE v.target_author = ? AND v.blocked = 0 AND v.effet IS NOT NULL AND v.created_at BETWEEN ? AND ?\n"
-                              "                AND (v.created_at > ? OR v.effet <> 0)\n"
+                              "                AND v.id > ?\n                AND EXISTS (SELECT 1 FROM accounts a WHERE a.id = v.voter_id)\n"
                               "           GROUP BY v.voter_id\n             HAVING SUM(v.value) ' . ($sens < 0 ? '< 0' : '> 0')\n        );\n        $stmt->execute([$cible",
                               "WHERE v.target_author = ? AND v.effet IS NOT NULL AND v.created_at BETWEEN ? AND ?\n"
-                              "                AND (v.created_at > ? OR v.effet <> 0)\n"
+                              "                AND v.id > ?\n                AND EXISTS (SELECT 1 FROM accounts a WHERE a.id = v.voter_id)\n"
                               "           GROUP BY v.voter_id\n             HAVING SUM(v.value) ' . ($sens < 0 ? '< 0' : '> 0')\n        );\n        $stmt->execute([$cible"),
-              'soldee':      ("        if ($soldee > $t) {\n            $soldee = 0;", "        if ($soldee >= $t) {\n            $soldee = 0;"),
-              'net':         ("             HAVING SUM(v.value) ' . ($sens < 0 ? '< 0' : '> 0')\n        );\n        $stmt->execute([$cible, $depuis, $jusqua, $soldee]);",
-                              "             HAVING ' . ($sens < 0 ? 'MIN(v.value) < 0' : 'SUM(v.value) > 0')\n        );\n        $stmt->execute([$cible, $depuis, $jusqua, $soldee]);"),
+              'soldee':      ("            return [$debut, PHP_INT_MAX, (int) $l['chute_soldee_vote']];", "            return [$debut, PHP_INT_MAX, 0];"),
+              'net':         ("             HAVING SUM(v.value) ' . ($sens < 0 ? '< 0' : '> 0')\n        );\n        $stmt->execute([$cible, $depuis, $jusqua, $voteSolde]);",
+                              "             HAVING ' . ($sens < 0 ? 'MIN(v.value) < 0' : 'SUM(v.value) > 0')\n        );\n        $stmt->execute([$cible, $depuis, $jusqua, $voteSolde]);"),
               'riposte':     ("if ($value === -1 && self::etat($pdo, $voterId)['reputation'] >= $seuil && self::etat($pdo, $author)['reputation'] >= $seuil) {",
                               "if ($value === -1) {"),
               'arbitre':     ("SET banned_until = ?, ban_debut = ?, ban_origine = 'admin', ban_motif = ?,\n                        strikes = ?, updated_at = ?",
@@ -4511,8 +4511,7 @@ jobs:
               'typedm':      ("                if ($l['lisibles'] === 0 && isset($l['illisibles'][$s][$r])) {", '                if (false) {'),
               'strftime':    ('            is_string($brut) && is_numeric($brut)  => (int) (float) $brut,',
                               '            is_string($brut) && is_numeric($brut)  => null,'),
-              'millisecondes': ('$dernier !== null && $dernier > 2 * $t', '$dernier !== null && $dernier > 2000 * $t'),
-              'julien':      ('$quand >= intdiv($t, 2) && $quand <= $t;', '$quand >= 0 && $quand <= $t;'),
+              'julien':      ('$premier < intdiv($t, 2) || $dernier > 2 * $t) {', '$dernier > 2 * $t) {'),
               'index':       ("        if (!$seul($plan, '\\S+=\\? AND \\S+>\\?') || !$seul($planDate, '\\S+=\\? AND \\S+=\\? AND \\S+<\\?')) {", '        if (false) {'),
               'index_date':  ("        if (!$seul($plan, '\\S+=\\? AND \\S+>\\?') || !$seul($planDate, '\\S+=\\? AND \\S+=\\? AND \\S+<\\?')) {", "        if (!$seul($plan, '\\S+=\\? AND \\S+>\\?')) {"),
               'index_au_vote': ("            if (self::config()->quorumAuxSeuils && self::config()->messagerie === Messagerie::DM) {\n                self::exigerIndexPaire($pdo);\n            }\n", ''),
@@ -4521,7 +4520,7 @@ jobs:
               'cle_primaire': ("(?:COVERING INDEX \\S+|PRIMARY KEY)", "COVERING INDEX \\S+"),
               'affinite':    ("            if (!str_contains($type, 'INT') && ($type === '' || preg_match('/CHAR|CLOB|TEXT|BLOB/', $type) === 1)) {", '            if (false) {'),
               'non_nombre':  ("            if (!is_int($s) && !is_float($s) && !(is_string($s) && is_numeric($s))) {", '            if ($s === null || $s === false) {'),
-              'sens_vide':   ("                if ($dernier === null && $brut === null && !$connu) {", '                if (false) {'),
+              'sens_vide':   ("        if ($brut === false) {", '        if (false) {'),
               'sauts':       ("            $l['suivant']->bindValue(2, $l['votants'][$i], PDO::PARAM_INT);\n            $l['suivant']->execute();\n            $s = $l['suivant']->fetchColumn();\n            $l['suivant']->closeCursor();\n            if (!is_int($s) && !is_float($s) && !(is_string($s) && is_numeric($s))) {\n                break;\n            }\n            $s = (int) $s;\n            if ($s !== $r && isset($l['estVotant'][$s])) {\n                $quand = self::dateDuSens($l, $r, $s);\n                if ($quand === false) {\n                    return null;\n                }\n                if ($quand !== null) {\n                    $recus[$s] = $quand;\n                    if ($assez !== null && $assez($s, $quand)) {\n                        return $recus;\n                    }\n                }\n            }\n            $i = self::votantApres($l['votants'], $s);",
                               "            $l['suivant']->bindValue(2, $prochain ?? $l['votants'][$i], PDO::PARAM_INT);\n            $l['suivant']->execute();\n            $s = $l['suivant']->fetchColumn();\n            $l['suivant']->closeCursor();\n            if (!is_int($s) && !is_float($s) && !(is_string($s) && is_numeric($s))) {\n                break;\n            }\n            $s = (int) $s;\n            if ($s !== $r && isset($l['estVotant'][$s])) {\n                $quand = self::dateDuSens($l, $r, $s);\n                if ($quand === false) {\n                    return null;\n                }\n                if ($quand !== null) {\n                    $recus[$s] = $quand;\n                    if ($assez !== null && $assez($s, $quand)) {\n                        return $recus;\n                    }\n                }\n            }\n            $prochain = $s + 1;\n            $i = $s + 1 > $l['votants'][$n - 1] ? $n : 0;"),
               'rouvre':      ("                if ($avant > self::config()->banA || $perdLeVote) {\n                    self::rouvrirEtat($pdo, $accountId, 'chute_sans_quorum');\n                }\n", ''),
@@ -4569,7 +4568,7 @@ jobs:
               arbitre)     attendu="✗ ⭐ un ban d.arbitre retire le vote sans quorum" ;;
               lecture)     attendu='✗ ⭐ la borne de lecture compte mal' ;;
               typedm|strftime) attendu='✗ ⭐ une dm mal typée se tait' ;;
-              millisecondes|julien) attendu='✗ ⭐ une dm mal datée se tait' ;;
+              julien) attendu='✗ ⭐ une dm mal datée se tait' ;;
               index|index_date) attendu="✗ ⭐ une dm sans l.index de la paire se lit quand même" ;;
               index_au_vote) attendu="✗ ⭐ une dm sans l.index de la paire attend la première chute" ;;
               une_ligne|cle_primaire) attendu="✗ ⭐ la forme de dm n.est pas jugée sur ce qu.elle relit" ;;
@@ -4829,8 +4828,8 @@ jobs:
           avant, apres, n = {
               'lien':    ('self::config()->fenetreMeuteJours * 86400;',
                           'self::config()->fenetreMeuteJours * 3600;', 2),
-              'votes':   ('max($t - self::config()->fenetreFarmingJours * 86400, $soldee)',
-                          'max($t - self::config()->fenetreFarmingJours * 3600, $soldee)', 1),
+              'votes':   ('$debut = $t - self::config()->fenetreFarmingJours * 86400;',
+                          '$debut = $t - self::config()->fenetreFarmingJours * 3600;', 1),
               'farming': ('self::maintenant() - self::config()->fenetreFarmingJours * 86400',
                           'self::maintenant() - self::config()->fenetreFarmingJours * 3600', 4),
               'horloge': ('$last + $gagnes * self::config()->intervalleConvalescenceSecondes',
@@ -5030,7 +5029,7 @@ jobs:
                                    "ORDER BY banned_until = 0"),
               'logique':       (1, 'if (!$contenir || $e instanceof LectureDansUneEcriture) {', 'if (!$contenir) {'),
               'classe':        (1, '|| $e instanceof LectureDansUneEcriture', '|| $e instanceof \\LogicException'),
-              'seuil-vote':    (1, 'OR (reputation >= :vote AND (voting_rights = 0 OR EXISTS (', 'OR (reputation >= :vote AND (0 AND voting_rights = 0 OR EXISTS ('),
+              'seuil-vote':    (1, 'OR (reputation >= :vote AND ((voting_rights = 0 AND banned_until <= :t) OR EXISTS (', 'OR (reputation >= :vote AND ((0 AND voting_rights = 0 AND banned_until <= :t) OR EXISTS ('),
               'borne':         (2, 'if ($this->balayageFiletMax < 0) {', 'if (false) {'),
           }[os.environ['CAS']]
           p = sys.argv[fichier]
@@ -5260,7 +5259,7 @@ jobs:
           M, B = 'bi-self/selfmoderate/src/Moderate.php', 'demo/lab/lib/bootstrap.php'
           A, D, P = 'demo/lab/public/admin.php', 'demo/lab/public/api/detect_abuse.php', 'demo/lab/public/moderation.php'
           fichier, avant, apres, n = {
-              'listes':  (M, "        self::exigerRepriseFaite($pdo);\n        self::caler($pdo);\n        $maintenant = self::maintenant();\n", "        self::caler($pdo);\n        $maintenant = self::maintenant();\n", 1),
+              'listes':  (M, "        self::exigerRepriseFaite($pdo);\n        $maintenant = self::maintenant();\n", "        $maintenant = self::maintenant();\n", 1),
               'autrui':  (M, "        if ($compte === $voteSur) {\n            return $geste();\n        }\n", "        if (true) {\n            return $geste();\n        }\n", 1),
               'refus':   (M, "        } catch (LectureDansUneEcriture $e) {\n            throw $e;\n        } catch (\\Exception $e) {\n            if ($e === self::$transactionDefaitePar) {",
                              "        } catch (LectureDansUneEcriture | \\RuntimeException $e) {\n            throw $e;\n        } catch (\\Exception $e) {\n            if ($e === self::$transactionDefaitePar) {", 1),
@@ -5387,9 +5386,9 @@ jobs:
           # @plante
           # Témoin d'abord : le banc intact doit jouer tous ses contrôles.
           sortie=$(php demo/lab/tests/sanity_moderate.php 2>&1) && rc=0 || rc=$?
-          grep -qx '✅ 304/304 contrôles passés' <<< "$sortie" \
+          grep -qx '✅ 313/313 contrôles passés' <<< "$sortie" \
             || { grep -m 5 -e '✗' <<< "$sortie" || true; tail -2 <<< "$sortie"
-                 echo "::error::le banc de modération intact ne joue pas ses 304 contrôles (rc=$rc) : ce canari ne prouverait rien"; exit 1; }
+                 echo "::error::le banc de modération intact ne joue pas ses 313 contrôles (rc=$rc) : ce canari ne prouverait rien"; exit 1; }
           # La déclaration de l'hôte et ce qu'elle décide : le repli sur la démonstration,
           # le ban et le retrait du vote en service, les bornes du service et de la
           # démonstration, `dm` sous HORS_MOTEUR ; la sanction due et la réponse de
@@ -5530,21 +5529,25 @@ jobs:
           # @plante
           # Témoin d'abord : le banc intact doit jouer tous ses contrôles.
           sortie=$(php demo/lab/tests/sanity_moderate.php 2>&1) && rc=0 || rc=$?
-          grep -qx '✅ 304/304 contrôles passés' <<< "$sortie" \
+          grep -qx '✅ 313/313 contrôles passés' <<< "$sortie" \
             || { grep -m 5 -e '✗' <<< "$sortie" || true; tail -2 <<< "$sortie"
-                 echo "::error::le banc de modération intact ne joue pas ses 304 contrôles (rc=$rc) : ce canari ne prouverait rien"; exit 1; }
+                 echo "::error::le banc de modération intact ne joue pas ses 313 contrôles (rc=$rc) : ce canari ne prouverait rien"; exit 1; }
           # Ce que rend un vote que les votes des autres font tomber, la lecture des
           # comptes votés, le seuil des motifs par sens et sur les motifs rendus ; le droit
           # de vote relu sous le verrou, le motif jugé avant lui, l'auteur qui doit être un
           # compte ; la classe que garde un vote, et le plafond des seules cibles
           # établies ; le silence refusé — une date de compte ou de message illisible, une
           # horloge qui recule —, le quorum tenu par des soutiens, le vote gardé retiré
-          # pendant un ban, l'ancre de la convalescence arrondie. Chaque plantation est
-          # jugée, même après l'échec d'une autre, et doit rougir sur ce qui la nomme.
+          # pendant un ban, l'ancre de la convalescence arrondie ; l'ordre des votes tenu sous
+          # une horloge qui recule, un message illisible caché derrière des messages lisibles,
+          # le quorum tenu relu au balayage, le plafond contourné par un vote sur un compte
+          # neuf, le critique disparu compté pour une voix, le balayage occupé par des bannis,
+          # la récidive effacée au croisement. Chaque plantation est jugée, même après
+          # l'échec d'une autre, et doit rougir sur ce qui la nomme.
           M=bi-self/selfmoderate/src/Moderate.php
           cp "$M" /tmp/chemin.intact
           echecs=0
-          cas_liste="retour_croise retour_part comptes_recus motifs_par_sens motifs_ancien droit_sous_verrou motif_avant_verrou auteur_absent classe_jointure classe_sans_date plafond_etabli plafond_cible_neuve date_compte etat_dates dm_millisecondes dm_decide horloge_plancher horloge_ecriture horloge_etat soutiens_signal soutiens_tranche soutiens_seuil soutiens_lies soutiens_rendu vote_pendant_ban ancre_arrondie"
+          cas_liste="retour_croise retour_part comptes_recus motifs_par_sens motifs_ancien droit_sous_verrou motif_avant_verrou auteur_absent classe_jointure classe_sans_date plafond_etabli plafond_cible_neuve date_compte etat_dates dates_comptees date_journal dm_millisecondes dm_decide dm_premier dm_a_venir dm_cite horloge_temoin horloge_ecriture horloge_etat soldee_par_date fenetre_bornee ancre_recule salve_a_venir soutiens_signal soutiens_tranche soutiens_seuil soutiens_lies soutiens_rendu soutiens_illisible soutiens_balayage soutiens_solde plafond_deja plafond_date votant_disparu balayage_bannis recidive vote_pendant_ban ancre_arrondie"
           for cas in $cas_liste; do
             attendu=$(CAS="$cas" python3 - <<'PY'
           import os
@@ -5555,7 +5558,11 @@ jobs:
           PLAFOND = "✗ ⭐ des comptes neufs épuisent le plafond d'un défenseur"
           DATE = "✗ ⭐ une date de création aberrante vote, ou se tait"
           DM = "✗ ⭐ une messagerie passée aux millisecondes cache un lien, ou sanctionne"
-          HORLOGE = "✗ ⭐ l'instant du moteur redescend avec l'horloge"
+          HORLOGE = "✗ ⭐ le moteur ne suit pas l'horloge de l'hôte, ou tait son retard"
+          ILLISIBLE = "✗ ⭐ un message illisible se cache derrière des messages lisibles"
+          RECUL = "✗ ⭐ un recul de l'horloge remet une chute soldée en jeu, ou perd des voix"
+          TENU = "✗ ⭐ quorum_tenu se tait devant une date illisible ou après sa tranche"
+          CIBLES = "✗ ⭐ le plafond de cibles se contourne par un vote posé sur un compte neuf"
           SOUTIENS = "✗ ⭐ un quorum de critiques tenu par des soutiens se tait, ou sanctionne"
           avant, apres, attendu = {
               'retour_croise':  ("$author, $author);\n                return self::voteEnregistre();",
@@ -5588,17 +5595,48 @@ jobs:
                                       "        if ($value === -1) {", PLAFOND),
               'date_compte':    ("        if ($createdAt <= 0 || $createdAt > self::maintenant()) {", "        if ($createdAt < 0) {", DATE),
               'etat_dates':     ("        if ($comptes > 0) {", "        if (false) {", DATE),
-              'dm_millisecondes': ("        if ($dernier !== null && $dernier > 2 * $t) {", "        if (false) {", DM),
+              'dates_comptees': ("WHERE NOT (' . self::dateDeCompteEnSql('created_at') . ' AND CAST(created_at AS INTEGER) > 0",
+                                 "WHERE created_at IS NULL OR NOT (CAST(created_at AS INTEGER) > 0", DATE),
+              'date_journal':   ("« accounts.created_at » du compte %d porte « %s » (%s)", "« accounts.created_at » du compte %d vaut « %s » (%s)", DATE),
+              'dm_millisecondes': ("$premier < intdiv($t, 2) || $dernier > 2 * $t) {", "$premier < intdiv($t, 2)) {", DM),
+              'dm_premier':     ("        $premier = self::lireDate($l, $l['premier'], [$r, $s], brut: $brut);",
+                                 "        $premier = self::lireDate($l, $l['dernier'], [$r, $s], brut: $brut);", ILLISIBLE),
+              'dm_a_venir':     ("            if ($dernier === null) {\n                $l['illisibles'][$r][$s] = true;", "            if (false) {\n                $l['illisibles'][$r][$s] = true;", ILLISIBLE),
+              'dm_cite':        ("                    if (is_numeric($ligne[0]) && (int) (float) $ligne[0] >= intdiv($l['t'], 2)) {", "                    if (false) {", ILLISIBLE),
               'dm_decide':      ("            || ($voix['illisibles'] === 0 && $voix['voix'] >= self::config()->voixPourSanction($seuil));",
                                  "            || $voix['voix'] >= self::config()->voixPourSanction($seuil);", DM),
-              'horloge_plancher': ("        return max(self::horlogeBrute(), self::$plancher);", "        return self::horlogeBrute();", HORLOGE),
+              'horloge_temoin': ("        $pdo->prepare('UPDATE mod_horloge SET instant = ? WHERE id = 1 AND instant < ?')->execute([$t, $t]);",
+                                 "        $pdo->prepare('UPDATE mod_horloge SET instant = ? WHERE id = 1')->execute([$t]);", HORLOGE),
               'horloge_ecriture': ("            self::avancerHorloge($pdo);\n", "", HORLOGE),
-              'horloge_etat':   ("        if (self::$plancher > $brute) {", "        if (false) {", HORLOGE),
+              'horloge_etat':   ("        if ($inscrit > self::maintenant()) {", "        if (false) {", HORLOGE),
+              'soldee_par_date': ("            return [$debut, PHP_INT_MAX, (int) $l['chute_soldee_vote']];",
+                                  "            return [$debut, PHP_INT_MAX, (int) $l['chute_soldee_le'] <= $t ? (int) $l['chute_soldee_vote'] : 0];", RECUL),
+              'fenetre_bornee': ("            return [$debut, PHP_INT_MAX, (int) $l['chute_soldee_vote']];",
+                                 "            return [$debut, $t, (int) $l['chute_soldee_vote']];", RECUL),
+              'ancre_recule':   ("                $gagnes = max(0, intdiv($t - $last, self::config()->intervalleConvalescenceSecondes));",
+                                 "                $gagnes = intdiv($t - $last, self::config()->intervalleConvalescenceSecondes);",
+                                 "✗ ⭐ l'ancre de la convalescence recule avec l'horloge"),
+              'salve_a_venir':  ("        $sinceSalve = $maintenant - self::config()->fenetreSalveSecondes * 2;",
+                                 "        $sinceSalve = $maintenant - self::config()->fenetreSalveSecondes * 2;\n        $maintenant = PHP_INT_MAX;",
+                                 "✗ ⭐ une salve classée revient par ses votes datés après maintenant"),
               'soutiens_signal': ("            self::signaler($pdo, $accountId, 'quorum_tenu');", "            self::designaler($pdo, $accountId, 'quorum_tenu');", SOUTIENS),
-              'soutiens_tranche': ("        if ($t - $dernier < self::config()->balayagePeriodeSecondes) {", "        if (false) {", SOUTIENS),
+              'soutiens_tranche': ("        if (!$relire && $t - $dernier >= 0 && $t - $dernier < self::config()->balayagePeriodeSecondes) {", "        if (false) {", SOUTIENS),
               'soutiens_seuil': ("        if ($reputation < self::config()->perteDroitDeVoteSous) {\n            self::designaler($pdo, $accountId, 'quorum_tenu');",
                                  "        if ($reputation <= $banA) {\n            self::designaler($pdo, $accountId, 'quorum_tenu');", SOUTIENS),
-              'soutiens_lies':  ("        if ($voix['illisibles'] === 0 && $voix['voix'] >= $quorum) {", "        if ($voix['illisibles'] === 0) {", SOUTIENS),
+              'soutiens_lies':  ("        if ($voix['illisibles'] > 0 || $voix['voix'] >= $quorum) {", "        if (true) {", SOUTIENS),
+              'soutiens_illisible': ("        if ($voix['illisibles'] > 0 || $voix['voix'] >= $quorum) {", "        if ($voix['illisibles'] === 0 && $voix['voix'] >= $quorum) {", TENU),
+              'soutiens_balayage': ("                self::relireQuorumsTenus($pdo, $voteSur, $sautes);\n", "", TENU),
+              'soutiens_solde': ("                 HAVING SUM(v.value) > 0)'", "                 HAVING 1)'", TENU),
+              'plafond_deja':   ("                        MAX(CASE WHEN ' . $etablie . ' THEN v.target_author = ? END) AS deja", "                        MAX(v.target_author = ?) AS deja", CIBLES),
+              'plafond_date':   ("$etablie = self::dateDeCompteEnSql('a.created_at') . ' AND ' . $cree . ' > 0", "$etablie = '1 AND ' . $cree . ' > 0", CIBLES),
+              'votant_disparu': ("                AND v.id > ?\n                AND EXISTS (SELECT 1 FROM accounts a WHERE a.id = v.voter_id)\n           GROUP BY v.voter_id\n             HAVING SUM(v.value) ' . ($sens",
+                                 "                AND v.id > ?\n           GROUP BY v.voter_id\n             HAVING SUM(v.value) ' . ($sens",
+                                 "✗ ⭐ un critique qui supprime son compte devient une voix sans lien"),
+              'balayage_bannis': ("((voting_rights = 0 AND banned_until <= :t) OR EXISTS (", "((voting_rights = 0) OR EXISTS (",
+                                  "✗ ⭐ des bannis en convalescence occupent le balayage"),
+              'recidive':       ("        $rendu = -min(0, (int) $stmt->fetchColumn());\n",
+                                 "        $rendu = -min(0, (int) $stmt->fetchColumn());\n        $pdo->prepare('UPDATE member_moderation SET strikes = MAX(0, strikes - 1) WHERE account_id = ?')->execute([$author]);\n",
+                                 "✗ ⭐ un croisement efface la récidive"),
               'soutiens_rendu': ("            'rendu'          => self::renduParLesSoutiens($pdo, $accountId, $t),", "            'rendu'          => 0,", SOUTIENS),
               'vote_pendant_ban': ("                    if ((int) $l['banned_until'] <= $t) {", "                    if (true) {",
                                    "✗ ⭐ la remontée rend le droit de vote pendant un ban"),

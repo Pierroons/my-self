@@ -92,38 +92,26 @@ class Moderate
      * Une horloge qui rend autre chose qu'un instant entier, positif et avant
      * `SANS_FIN` lève.
      *
-     * L'instant du moteur ne redescend jamais sous le plus avancé qu'il a inscrit
-     * dans la base (`mod_horloge`) : une horloge qui recule ne rallonge ni un ban ni
-     * une convalescence, ne remet pas une chute soldée en jeu, et n'antidate aucun
-     * vote. Chaque écriture le lit sous son verrou et l'avance avant de valider ; une
-     * lecture le lit une fois par connexion. Une horloge en retard sur lui se lit
-     * dans `etatDuSite()` (`horloge_en_retard`). Une horloge qui avance trop ne se
-     * voit pas : le moteur la suit. Brancher une horloge oublie le plancher lu, que
-     * la connexion suivante relit en base : une démonstration qui remonte le temps
-     * vide aussi `mod_horloge`.
+     * Le moteur suit cette horloge, y compris quand elle recule. Chaque écriture
+     * inscrit dans la base le plus avancé des instants qu'elle a lus (`mod_horloge`),
+     * et `etatDuSite()` dit quand l'horloge est en deçà (`horloge_en_retard`, avec
+     * l'écart). Pendant un recul, ce qui court déjà — un ban, une convalescence, une
+     * suspension, une trêve — dure l'écart en plus, un ban lu fini peut se relire en
+     * cours, et un compte créé pendant l'avance ne vote pas avant que l'horloge
+     * l'ait rattrapé. Ce qui ordonne les votes entre eux ne lit pas l'horloge : une
+     * chute soldée se borne par l'identifiant de son dernier vote. Une horloge qui
+     * avance trop ne se voit pas. Une démonstration qui remonte le temps vide
+     * `mod_horloge`, sans quoi l'état du site dit son horloge en retard jusqu'à ce
+     * qu'elle ait rattrapé l'instant inscrit.
      */
     private static $horloge = null;
-
-    /** Le plus avancé des instants que le moteur a lus dans `mod_horloge`. */
-    private static int $plancher = 0;
-
-    /** Les connexions dont le plancher est lu (`caler()`). */
-    private static ?\WeakMap $plancherLu = null;
 
     public static function setHorloge(?callable $fn): void
     {
         self::$horloge = $fn;
-        self::$plancher = 0;
-        self::$plancherLu = null;
     }
 
     public static function maintenant(): int
-    {
-        return max(self::horlogeBrute(), self::$plancher);
-    }
-
-    /** L'heure de l'horloge, sans le plancher du moteur. */
-    private static function horlogeBrute(): int
     {
         if (self::$horloge === null) {
             return time();
@@ -140,32 +128,22 @@ class Moderate
     }
 
     /**
-     * Le plancher de l'horloge, lu dans la base une fois par connexion : une lecture
-     * publique ne le relit pas à chaque appel. Une base sans `mod_horloge` ne donne
-     * aucun plancher, et la première écriture nomme la table qui manque
-     * (`exigerSchema()`).
+     * Le plus avancé des instants que les écritures du moteur ont inscrits dans cette
+     * base. Une base sans `mod_horloge` n'en donne aucun, et la première écriture
+     * nomme la table qui manque (`exigerSchema()`).
      */
-    private static function caler(PDO $pdo): void
-    {
-        self::$plancherLu ??= new \WeakMap();
-        if (isset(self::$plancherLu[$pdo])) {
-            return;
-        }
-        self::lirePlancher($pdo);
-        self::$plancherLu[$pdo] = true;
-    }
-
-    private static function lirePlancher(PDO $pdo): void
+    private static function instantInscrit(PDO $pdo): int
     {
         try {
             $instant = $pdo->query('SELECT instant FROM mod_horloge WHERE id = 1')->fetchColumn();
         } catch (\PDOException) {
-            return;
+            return 0;
         }
-        self::$plancher = max(self::$plancher, (int) $instant);
+
+        return (int) $instant;
     }
 
-    /** L'écriture qui se valide porte l'instant du moteur dans la base, s'il avance. */
+    /** L'écriture qui se valide porte son instant dans la base, s'il dépasse celui qui y est. */
     private static function avancerHorloge(PDO $pdo): void
     {
         $t = self::maintenant();
@@ -414,7 +392,6 @@ class Moderate
         if (self::$ecritures > 0) {
             throw new LectureDansUneEcriture('SelfModerate : un écrivain du moteur lit l\'état par etat(), sous son verrou — getReputation() n\'inscrit rien.');
         }
-        self::caler($pdo);
         $t       = self::maintenant();
         $row     = self::ligne($pdo, $accountId);
         $avance  = self::avancer($row, $t);
@@ -556,7 +533,8 @@ class Moderate
                 // pose, et le compte part de là.
                 $horloge = true;
             } else {
-                $gagnes = intdiv($t - $last, self::config()->intervalleConvalescenceSecondes);
+                // Une horloge qui a reculé ne donne aucun intervalle : l'ancre ne recule pas.
+                $gagnes = max(0, intdiv($t - $last, self::config()->intervalleConvalescenceSecondes));
             }
             $depart = (int) $l['reputation'];
             // Les seuils se lisent sur le score, quel que soit le chemin qui l'y a porté :
@@ -788,12 +766,11 @@ class Moderate
         if (self::dansLaTransactionDeLHote($pdo)) {
             throw new \LogicException('SelfModerate : balayerBansEchus() s\'appelle hors de la transaction de l\'hôte — une fin inscrite au journal y survivrait à son annulation.');
         }
-        self::caler($pdo);
         $stmt = $pdo->prepare(
             "SELECT account_id FROM member_moderation m
               WHERE (banned_until > 0 AND banned_until <= :t)
                  OR (convalescent = 1 AND (last_regen_at <= 0 OR last_regen_at <= :t - :i OR reputation >= :sortie
-                                           OR (reputation >= :vote AND (voting_rights = 0 OR EXISTS (
+                                           OR (reputation >= :vote AND ((voting_rights = 0 AND banned_until <= :t) OR EXISTS (
                                                    SELECT 1 FROM mod_signaux s WHERE s.account_id = m.account_id AND s.cause IN ('chute_sans_quorum', 'perte_du_vote_due'))))))
            ORDER BY EXISTS (SELECT 1 FROM mod_signaux s WHERE s.account_id = m.account_id AND s.cause = 'journal_en_panne'),
                     (SELECT s.derniere_le FROM mod_signaux s WHERE s.account_id = m.account_id AND s.cause = 'journal_en_panne'),
@@ -854,7 +831,9 @@ class Moderate
      *
      * `$solder` : une remise — la fin d'un ban automatique, échu ou levé, une grâce — a rendu
      * d'un coup le départ, et la chute est soldée : ses votants ne sont plus des
-     * voix au quorum de la suivante (`chute_soldee_le`, lu par `fenetreDesVoix()`).
+     * voix au quorum de la suivante : le solde garde l'identifiant du dernier vote
+     * inscrit (`chute_soldee_vote`, lu par `fenetreDesVoix()`), un ordre que
+     * l'horloge ne déplace pas, et sa date (`chute_soldee_le`).
      * La sortie de convalescence ne solde rien : une remontée que des soutiens
      * peuvent hâter n'efface pas les voix des critiques.
      */
@@ -863,7 +842,7 @@ class Moderate
         $pdo->prepare('UPDATE mod_votes SET effet = 0 WHERE target_author = ? AND (effet IS NULL OR effet <> 0)')
             ->execute([$accountId]);
         if ($solder) {
-            $pdo->prepare('UPDATE member_moderation SET chute_soldee_le = ? WHERE account_id = ?')
+            $pdo->prepare('UPDATE member_moderation SET chute_soldee_le = ?, chute_soldee_vote = (SELECT COALESCE(MAX(id), 0) FROM mod_votes) WHERE account_id = ?')
                 ->execute([self::maintenant(), $accountId]);
         }
     }
@@ -916,6 +895,8 @@ class Moderate
             return [false, static::t('Compte introuvable.')];
         }
         if (!is_int($cree) && !(is_string($cree) && ctype_digit($cree))) {
+            error_log(sprintf('SelfModerate : « accounts.created_at » du compte %d porte « %s » (%s), qui n\'est pas un instant en secondes : il ne vote pas.', $accountId, mb_substr((string) $cree, 0, 40), get_debug_type($cree)));
+
             return [false, static::t('Date de création du compte illisible : le vote attend un horodatage en secondes.')];
         }
         $createdAt = (int) $cree;
@@ -1069,6 +1050,16 @@ class Moderate
         $stmt->closeCursor();
 
         return is_int($cree) || (is_string($cree) && ctype_digit($cree)) ? (int) $cree : null;
+    }
+
+    /**
+     * En SQL, « `$colonne` porte une date de création que le moteur lit » : un entier,
+     * ou un texte fait de chiffres — la règle de `creeLe()`. Un flottant, une date en
+     * clair, une valeur absente n'en sont pas.
+     */
+    private static function dateDeCompteEnSql(string $colonne): string
+    {
+        return "(typeof($colonne) = 'integer' OR (typeof($colonne) = 'text' AND $colonne <> '' AND $colonne NOT GLOB '*[^0-9]*'))";
     }
 
     /**
@@ -1253,7 +1244,6 @@ class Moderate
             if (self::config()->quorumAuxSeuils && self::config()->messagerie === Messagerie::DM) {
                 self::exigerIndexPaire($pdo);
             }
-            self::lirePlancher($pdo);
             $resultat = $ecriture();
             self::avancerHorloge($pdo);
             self::ordonner($pdo, $propre ? 'COMMIT' : 'RELEASE SAVEPOINT ' . $point);
@@ -1294,6 +1284,7 @@ class Moderate
         }
         foreach ([
             ['member_moderation', 'chute_soldee_le', 'ALTER TABLE member_moderation ADD COLUMN chute_soldee_le INTEGER NOT NULL DEFAULT 0'],
+            ['member_moderation', 'chute_soldee_vote', 'ALTER TABLE member_moderation ADD COLUMN chute_soldee_vote INTEGER NOT NULL DEFAULT 0'],
             ['mod_votes', 'voter_created_at', 'ALTER TABLE mod_votes ADD COLUMN voter_created_at INTEGER'],
             ['member_moderation', 'soutien_lu_le', 'ALTER TABLE member_moderation ADD COLUMN soutien_lu_le INTEGER NOT NULL DEFAULT 0'],
             ['mod_horloge', 'instant', 'CREATE TABLE mod_horloge (id INTEGER PRIMARY KEY CHECK (id = 1), instant INTEGER NOT NULL)'],
@@ -1429,7 +1420,7 @@ class Moderate
      * borne de la réputation, ou une remise passée) compte un dans son sens tant que
      * la cible est à la borne de ce sens — au plafond pour un vote positif, au
      * plancher pour un vote négatif — et qu'il suit la dernière chute soldée
-     * (`chute_soldee_le`), et rien sinon : à la borne, la part borne encore les
+     * (`chute_soldee_vote`), et rien sinon : à la borne, la part borne encore les
      * scores des messages et les motifs ; des votes émis pendant un ban, ou que la
      * remise a effacés, ne l'occupent plus, même quand la cible revient au
      * plancher. Lue sous le verrou du vote, sans la dispense par message de
@@ -1443,14 +1434,14 @@ class Moderate
         // Le seuil est interpolé, pas lié : comparée à un paramètre arrivé en TEXT,
         // une expression sans affinité serait toujours plus petite sous SQLite, et
         // tout vote passerait pour récent. Le sens et la borne, des entiers calculés
-        // ici, le sont avec lui, comme la chute soldée, entier que rend
+        // ici, le sont avec lui, comme le vote soldé, entier que rend
         // `fenetreDesVoix()`.
         $sens = $value === -1 ? -1 : 1;
         $reputation = self::etat($pdo, $author)['reputation'];
         $aLaBorne = (int) ($sens === 1 ? $reputation >= self::config()->reputationMax : $reputation <= self::config()->banA);
-        [, , $soldee] = self::fenetreDesVoix($pdo, $author, self::maintenant());
+        [, , $voteSolde] = self::fenetreDesVoix($pdo, $author, self::maintenant());
         $stmt = $pdo->prepare(
-            'SELECT COALESCE(SUM(CASE WHEN v.effet = 0 THEN (CASE WHEN ' . $aLaBorne . ' AND v.value = ' . $sens . ' AND v.created_at > ' . $soldee . ' THEN v.value ELSE 0 END)
+            'SELECT COALESCE(SUM(CASE WHEN v.effet = 0 THEN (CASE WHEN ' . $aLaBorne . ' AND v.value = ' . $sens . ' AND v.id > ' . $voteSolde . ' THEN v.value ELSE 0 END)
                                       ELSE COALESCE(v.effet, v.value) END), 0)
                FROM mod_votes v
               WHERE v.target_author = ? AND v.blocked = 0 AND v.created_at >= ? AND ' . self::recentEnSql()
@@ -1527,11 +1518,14 @@ class Moderate
         // membre de plus est neutralisé, et le votant est signalé à l'arbitre.
         // Seules comptent les cibles établies au moment du vote : des comptes neufs
         // qui provoquent un défenseur n'épuisent pas son plafond, et un compte neuf
-        // n'y est pas soumis.
+        // n'y est pas soumis. Un membre déjà visé n'est dispensé du plafond que s'il
+        // y compte : un vote posé contre lui quand il était neuf ne le dispense pas.
         if ($value === -1 && self::etabli(self::creeLe($pdo, $author), self::maintenant())) {
-            $etablie = 'COALESCE(a.created_at, 0) > 0 AND v.created_at - a.created_at >= ' . self::config()->ageEtabliSecondes;
+            $cree = 'CAST(a.created_at AS INTEGER)';
+            $etablie = self::dateDeCompteEnSql('a.created_at') . ' AND ' . $cree . ' > 0 AND v.created_at - ' . $cree . ' >= ' . self::config()->ageEtabliSecondes;
             $stmt = $pdo->prepare(
-                'SELECT COUNT(DISTINCT CASE WHEN ' . $etablie . ' THEN v.target_author END) AS cibles, MAX(v.target_author = ?) AS deja
+                'SELECT COUNT(DISTINCT CASE WHEN ' . $etablie . ' THEN v.target_author END) AS cibles,
+                        MAX(CASE WHEN ' . $etablie . ' THEN v.target_author = ? END) AS deja
                    FROM mod_votes v LEFT JOIN accounts a ON a.id = v.target_author
                   WHERE v.voter_id = ? AND v.value = -1 AND ' . self::VOTE_AU_PLAFOND . ' AND v.created_at >= ?'
             );
@@ -1617,12 +1611,14 @@ class Moderate
      *
      * Deux agrégats d'abord — le nombre de critiques à solde négatif, ce que les
      * soutiens ont rendu au score sur la même fenêtre —, puis la recherche des voix,
-     * une fois par cible et par tranche de balayage (`soutien_lu_le`). Le signal tombe
-     * quand un agrégat ne tient plus, à une recherche qui ne trouve plus le quorum, et
-     * sous le seuil du vote, où la chute prend sa place. Classé, il reste hors de la
-     * file tant qu'il tient.
+     * une fois par cible et par tranche de balayage (`soutien_lu_le`) ; le balayage
+     * de la tranche la refait (`$relire`), pour un quorum atteint depuis. Une date de
+     * `dm` illisible pose le signal : le moteur ne sait pas qui est lié, et l'arbitre
+     * le lit dans la composition. Le signal tombe quand un agrégat ne tient plus, à
+     * une recherche qui ne trouve plus le quorum, et sous le seuil du vote, où la
+     * chute prend sa place. Classé, il reste hors de la file tant qu'il tient.
      */
-    private static function quorumTenu(PDO $pdo, int $accountId, int $reputation): void
+    private static function quorumTenu(PDO $pdo, int $accountId, int $reputation, bool $relire = false): void
     {
         $banA = self::config()->banA;
         if ($reputation < self::config()->perteDroitDeVoteSous) {
@@ -1645,24 +1641,72 @@ class Moderate
         $lu->execute([$accountId]);
         $dernier = (int) $lu->fetchColumn();
         $lu->closeCursor();
-        if ($t - $dernier < self::config()->balayagePeriodeSecondes) {
+        if (!$relire && $t - $dernier >= 0 && $t - $dernier < self::config()->balayagePeriodeSecondes) {
             return;
         }
         $pdo->prepare('UPDATE member_moderation SET soutien_lu_le = ? WHERE account_id = ?')->execute([$t, $accountId]);
         $voix = self::voixDeLaChute($pdo, $accountId, $t, $quorum);
-        if ($voix['illisibles'] === 0 && $voix['voix'] >= $quorum) {
+        if ($voix['illisibles'] > 0 || $voix['voix'] >= $quorum) {
             self::signaler($pdo, $accountId, 'quorum_tenu');
         } else {
             self::designaler($pdo, $accountId, 'quorum_tenu');
         }
     }
 
-    /** Ce que les votes de soutien qui portent ont rendu au score sur la fenêtre des voix. */
+    /**
+     * Au balayage du site (`detecter()` sans cible : le premier vote négatif de sa
+     * tranche, ou le passage d'un planificateur), les comptes qui portent
+     * `quorum_tenu` et ceux dont la dernière recherche a moins de deux tranches se
+     * relisent, les plus anciennement lus d'abord : un signal qui ne tient plus tombe
+     * sans attendre un vote sur ce compte, et un quorum atteint après la recherche de
+     * sa tranche se pose. Le compte du vote en cours (`$sauf`) se lit par son propre
+     * chemin. Borné par `balayageFiletMax` : une recherche des voix par compte relu.
+     * Un refus sur un compte relu ne défait pas le vote d'un tiers, et le saute
+     * (`surAutrui()`).
+     *
+     * @param list<array{compte: int, raison: string}> $sautes
+     */
+    private static function relireQuorumsTenus(PDO $pdo, ?int $sauf, array &$sautes): void
+    {
+        if (!self::config()->quorumAuxSeuils) {
+            return;
+        }
+        $stmt = $pdo->prepare(
+            "SELECT m.account_id FROM member_moderation m
+              WHERE m.account_id <> ?
+                AND (m.soutien_lu_le >= ? OR EXISTS (SELECT 1 FROM mod_signaux s WHERE s.account_id = m.account_id AND s.cause = 'quorum_tenu'))
+           ORDER BY m.soutien_lu_le
+              LIMIT " . (int) self::config()->balayageFiletMax
+        );
+        $stmt->execute([$sauf ?? 0, self::maintenant() - 2 * self::config()->balayagePeriodeSecondes]);
+        foreach (array_map('intval', $stmt->fetchAll(PDO::FETCH_COLUMN)) as $id) {
+            self::surAutrui($id, $sauf, static function () use ($pdo, $id): bool {
+                self::quorumTenu($pdo, $id, self::etat($pdo, $id)['reputation'], relire: true);
+
+                return true;
+            }, $sautes);
+        }
+    }
+
+    /**
+     * Ce que les soutiens ont rendu au score sur la fenêtre des voix : l'effet des
+     * votes positifs des votants dont le solde est positif — les mêmes que compte
+     * `compositionSoutiens()`. Un critique qui a aussi voté pour n'est pas un soutien.
+     */
     private static function renduParLesSoutiens(PDO $pdo, int $accountId, int $t): int
     {
-        [$depuis, $jusqua] = self::fenetreDesVoix($pdo, $accountId, $t);
-        $stmt = $pdo->prepare('SELECT COALESCE(SUM(effet), 0) FROM mod_votes WHERE target_author = ? AND blocked = 0 AND value = 1 AND effet > 0 AND created_at BETWEEN ? AND ?');
-        $stmt->execute([$accountId, $depuis, $jusqua]);
+        [$depuis, $jusqua, $voteSolde] = self::fenetreDesVoix($pdo, $accountId, $t);
+        $stmt = $pdo->prepare(
+            'SELECT COALESCE(SUM(rendu), 0) FROM (
+                 SELECT SUM(CASE WHEN v.value = 1 AND v.effet > 0 THEN v.effet ELSE 0 END) AS rendu
+                   FROM mod_votes v
+                  WHERE v.target_author = ? AND v.blocked = 0 AND v.effet IS NOT NULL AND v.created_at BETWEEN ? AND ?
+                    AND v.id > ?
+                    AND EXISTS (SELECT 1 FROM accounts a WHERE a.id = v.voter_id)
+               GROUP BY v.voter_id
+                 HAVING SUM(v.value) > 0)'
+        );
+        $stmt->execute([$accountId, $depuis, $jusqua, $voteSolde]);
         $rendu = (int) $stmt->fetchColumn();
         $stmt->closeCursor();
 
@@ -1832,7 +1876,7 @@ class Moderate
                 if ($quand < $depuis) {
                     return false;
                 }
-                $retour = self::dateDuSens($l, $x, $v, connu: false);
+                $retour = self::dateDuSens($l, $x, $v);
                 $lie = is_int($retour) && $retour >= $depuis;
 
                 return $lie;
@@ -1859,7 +1903,7 @@ class Moderate
      *
      * @param int[] $voters
      * @return array{pdo: PDO, votants: list<int>, estVotant: array<int, true>, t: int, budget: int,
-     *               suivant: \PDOStatement, date: \PDOStatement, dernier: \PDOStatement, existe: \PDOStatement,
+     *               suivant: \PDOStatement, date: \PDOStatement, dernier: \PDOStatement, premier: \PDOStatement,
      *               lisibles: int, illisibles: array<int, array<int, true>>}
      */
     private static function lecteurDeSens(PDO $pdo, array $voters, int $t, int $budget): array
@@ -1877,7 +1921,7 @@ class Moderate
                 'suivant'    => $pdo->prepare('SELECT MIN(sender_id) FROM dm WHERE recipient_id = ? AND sender_id >= ?'),
                 'date'       => $pdo->prepare('SELECT MAX(created_at) FROM dm WHERE recipient_id = ? AND sender_id = ? AND created_at <= ?'),
                 'dernier'    => $pdo->prepare('SELECT MAX(created_at) FROM dm WHERE recipient_id = ? AND sender_id = ?'),
-                'existe'     => $pdo->prepare('SELECT 1 FROM dm WHERE recipient_id = ? AND sender_id = ? LIMIT 1'),
+                'premier'    => $pdo->prepare('SELECT created_at FROM dm WHERE recipient_id = ? AND sender_id = ? ORDER BY created_at LIMIT 1'),
                 'lisibles'   => 0,
                 'illisibles' => [],
             ];
@@ -1957,71 +2001,47 @@ class Moderate
     }
 
     /**
-     * La date du sens `$s` → `$r` : la plus récente jusqu'à `t`, lisible si elle tombe
-     * dans `[t / 2, t]` — un instant en secondes est du même ordre que maintenant,
-     * et des millisecondes, des dixièmes de seconde, un jour julien n'y tombent pas.
-     * Le dernier message se lit d'abord : au-delà de `2 t`, le sens est illisible ;
-     * dans `[t / 2, t]`, il est la date. Sinon, la plus récente jusqu'à `t` dit le
-     * reste : un sens dont le dernier message tient dans `]t, 2 t]` est lisible, et
-     * hors de la fenêtre (0) ; un
-     * instant écrit en texte (une vue en `strftime('%s', …)`) se relit avec `t` en
-     * texte ; tout autre sens — des dates NULL, en clair, hors d'échelle — est
-     * illisible, retenu à part (`conclureLecture()`), et ne lie personne. Un sens
-     * que l'index n'a pas trouvé (`$connu` faux) peut n'avoir aucun message : il ne
-     * lie personne, sans être illisible. Une à trois recherches, quatre pour un
-     * sens inconnu.
+     * La date du sens `$s` → `$r`, ou ce qui empêche de la lire. Un sens se lit par
+     * ses deux bouts dans l'index de la paire, où une date NULL précède les nombres
+     * et un texte les suit : son premier message et son dernier. Il est lisible quand
+     * les deux portent un instant en secondes — le premier pas avant `t / 2`, le
+     * dernier pas après `2 t` : des millisecondes, un jour julien, une date NULL ou
+     * en clair n'y tiennent pas, où qu'elles soient parmi les messages du sens, et un
+     * hôte qui a changé de format sans convertir ne cache pas ses liens neufs
+     * derrière les anciens. Sa date est alors celle du dernier message ; s'il est à
+     * venir (`]t, 2 t]`), celle du plus récent jusqu'à `t`, et un sens dont tous les
+     * messages sont à venir ne se lit pas. Un sens illisible est retenu à part
+     * (`conclureLecture()`) et ne lie personne. Un sens sans message n'est ni l'un ni
+     * l'autre. Une recherche pour un sens sans message ou à la date NULL, deux
+     * sinon, trois quand le dernier message est à venir.
      *
      * @return int|null|false la date, null si le sens est illisible ou vide, false quand le budget est épuisé
      */
-    private static function dateDuSens(array &$l, int $r, int $s, bool $connu = true): int|null|false
+    private static function dateDuSens(array &$l, int $r, int $s): int|null|false
     {
         $t = $l['t'];
-        $lisible = static fn (?int $quand): bool => $quand !== null && $quand >= intdiv($t, 2) && $quand <= $t;
-        $dernier = self::lireDate($l, $l['dernier'], [$r, $s], brut: $brut);
+        $premier = self::lireDate($l, $l['premier'], [$r, $s], brut: $brut);
+        if ($premier === false) {
+            return false;
+        }
+        if ($brut === false) {
+            return null;
+        }
+        $dernier = $premier === null ? null : self::lireDate($l, $l['dernier'], [$r, $s]);
         if ($dernier === false) {
             return false;
         }
-        // Un message plus récent que `2 t` n'est pas daté en secondes : le sens est
-        // illisible, même quand ses lignes plus anciennes se lisent — une messagerie
-        // passée aux millisecondes cacherait sinon chaque lien neuf derrière les anciens.
-        if ($dernier !== null && $dernier > 2 * $t) {
+        if ($premier === null || $dernier === null || $premier < intdiv($t, 2) || $dernier > 2 * $t) {
             $l['illisibles'][$r][$s] = true;
 
             return null;
         }
-        if ($lisible($dernier)) {
-            $l['lisibles']++;
-
-            return $dernier;
-        }
-        $quand = self::lireDate($l, $l['date'], [$r, $s, $t]);
-        if ($quand === false) {
-            return false;
-        }
-        if (!$lisible($quand)) {
-            if ($dernier !== null && $dernier > $t) {
-                $l['lisibles']++;
-
-                return 0;
-            }
-            $quand = is_string($brut) ? self::lireDate($l, $l['date'], [$r, $s, (string) $t]) : null;
-            if ($quand === false) {
+        if ($dernier > $t) {
+            $dernier = self::lireDate($l, $l['date'], [$r, $s, $t]);
+            if ($dernier === false) {
                 return false;
             }
-            if (!$lisible($quand)) {
-                if ($dernier === null && $brut === null && !$connu) {
-                    if (--$l['budget'] < 0) {
-                        return false;
-                    }
-                    $l['existe']->bindValue(1, $r, PDO::PARAM_INT);
-                    $l['existe']->bindValue(2, $s, PDO::PARAM_INT);
-                    $l['existe']->execute();
-                    $existe = $l['existe']->fetchColumn() !== false;
-                    $l['existe']->closeCursor();
-                    if (!$existe) {
-                        return null;
-                    }
-                }
+            if ($dernier === null) {
                 $l['illisibles'][$r][$s] = true;
 
                 return null;
@@ -2029,13 +2049,14 @@ class Moderate
         }
         $l['lisibles']++;
 
-        return $quand;
+        return $dernier;
     }
 
     /**
      * Une recherche de date, comptée sur le budget : l'instant rendu, null s'il n'y
      * en a pas ou s'il n'est pas un nombre, false quand le budget est épuisé.
-     * `$brut` reçoit la valeur telle que la base l'a rendue.
+     * `$brut` reçoit la valeur telle que la base l'a rendue, false quand aucune ligne
+     * ne répond.
      *
      * @param list<int|string> $valeurs
      */
@@ -2076,12 +2097,12 @@ class Moderate
         foreach ($l['illisibles'] as $r => $expediteurs) {
             foreach (array_keys($expediteurs) as $s) {
                 if ($l['lisibles'] === 0 && isset($l['illisibles'][$s][$r])) {
-                    $exemple = $l['pdo']->prepare('SELECT created_at, typeof(created_at) FROM dm WHERE recipient_id = ? AND sender_id = ? LIMIT 1');
-                    $exemple->execute([$r, $s]);
-                    $ligne = $exemple->fetch(PDO::FETCH_NUM) ?: ['?', '?'];
-                    $exemple->closeCursor();
+                    $ligne = self::bout($l['pdo'], $r, $s, 'ASC');
+                    if (is_numeric($ligne[0]) && (int) (float) $ligne[0] >= intdiv($l['t'], 2)) {
+                        $ligne = self::bout($l['pdo'], $r, $s, 'DESC');
+                    }
                     error_log(sprintf(
-                        'SelfModerate : « dm.created_at » de l\'hôte porte « %s » (%s), qui n\'est pas un instant Unix en secondes, du même ordre que maintenant (%d) — aucun message entre les votants n\'a de date lisible.',
+                        'SelfModerate : « dm.created_at » de l\'hôte porte « %s » (%s), qui n\'est pas un instant Unix passé, en secondes, du même ordre que maintenant (%d) — aucun message entre les votants n\'a de date lisible.',
                         mb_substr((string) $ligne[0], 0, 40),
                         $ligne[1],
                         $l['t']
@@ -2090,9 +2111,24 @@ class Moderate
                 }
             }
         }
-        error_log(sprintf('SelfModerate : %d sens de messages privés entre votants ont une date illisible (ni un instant en secondes, ni du même ordre que maintenant) ; ils ne lient personne, et la chute est indécise.', $illisibles));
+        error_log(sprintf('SelfModerate : %d sens de messages privés entre votants ont une date illisible (pas un instant passé, en secondes, du même ordre que maintenant) ; ils ne lient personne, et la chute est indécise.', $illisibles));
 
         return $illisibles;
+    }
+
+    /**
+     * Un bout du sens `$s` → `$r`, pour le journal d'erreurs : sa date et son type.
+     *
+     * @return array{0: mixed, 1: mixed}
+     */
+    private static function bout(PDO $pdo, int $r, int $s, string $ordre): array
+    {
+        $q = $pdo->prepare('SELECT created_at, typeof(created_at) FROM dm WHERE recipient_id = ? AND sender_id = ? ORDER BY created_at ' . $ordre . ' LIMIT 1');
+        $q->execute([$r, $s]);
+        $ligne = $q->fetch(PDO::FETCH_NUM) ?: ['?', '?'];
+        $q->closeCursor();
+
+        return $ligne;
     }
 
     /**
@@ -2258,7 +2294,10 @@ class Moderate
         $salves = [];
         $sautes = [];
 
-        $sinceSalve = self::maintenant() - self::config()->fenetreSalveSecondes * 2;
+        // Un vote daté après maintenant, par une horloge qui a reculé depuis, n'entre
+        // dans aucune salve : il y resterait le temps de l'écart.
+        $maintenant = self::maintenant();
+        $sinceSalve = $maintenant - self::config()->fenetreSalveSecondes * 2;
         // Le seuil est interpolé, pas lié : un paramètre PDO arrive en TEXT, et
         // SQLite range tout INTEGER avant tout TEXT — `COUNT(*) >= '2'` est donc
         // toujours faux. Les colonnes INTEGER convertissent leur paramètre par
@@ -2266,19 +2305,19 @@ class Moderate
         $minVotants = (int) self::config()->salveVotantsMin;
         $stmt = $pdo->prepare("
             SELECT target_author FROM mod_votes
-             WHERE value = -1 AND " . self::VOTE_AU_PLAFOND . " AND created_at >= ?$surCible
+             WHERE value = -1 AND " . self::VOTE_AU_PLAFOND . " AND created_at BETWEEN ? AND ?$surCible
           GROUP BY target_author HAVING COUNT(DISTINCT voter_id) >= $minVotants
         ");
-        $stmt->execute(array_merge([$sinceSalve], $deLaCible));
+        $stmt->execute(array_merge([$sinceSalve, $maintenant], $deLaCible));
 
         foreach ($stmt->fetchAll() as $row) {
             $author = (int) $row['target_author'];
             // Un vote croisé, une riposte ou un vote de trêve restent dans la
             // salve : tombés, ils ont été émis.
             $vs = $pdo->prepare('SELECT voter_id, created_at FROM mod_votes
-                                  WHERE target_author = ? AND value = -1 AND ' . self::VOTE_AU_PLAFOND . ' AND created_at >= ?
+                                  WHERE target_author = ? AND value = -1 AND ' . self::VOTE_AU_PLAFOND . ' AND created_at BETWEEN ? AND ?
                                   ORDER BY created_at ASC');
-            $vs->execute([$author, $sinceSalve]);
+            $vs->execute([$author, $sinceSalve, $maintenant]);
             $votes = $vs->fetchAll();
             $n = count($votes);
 
@@ -2315,6 +2354,12 @@ class Moderate
                 continue;
             }
             $salves[] = ['target_author' => $author, 'voters' => array_keys($best)];
+        }
+        // Le balayage du site relit aussi les quorums tenus par des soutiens.
+        if ($seulement === null) {
+            self::transaction($pdo, static function () use ($pdo, $voteSur, &$sautes): void {
+                self::relireQuorumsTenus($pdo, $voteSur, $sautes);
+            });
         }
 
         return [
@@ -3108,28 +3153,31 @@ class Moderate
      * et la dernière chute soldée (`effacerEffets()`) — les votants d'une chute que
      * la fin d'un ban automatique, échu ou levé, ou une grâce ont soldée ne portent pas la
      * suivante.
-     * Une remise tombe souvent à la seconde du vote qui l'inscrit : à cette seconde,
-     * un vote d'avant elle a perdu son effet, et un vote d'après en a un, la
-     * réputation repartant du départ. Une chute soldée après `$t` ne borne rien, et
-     * seule la dernière est gardée : relue après la fin d'un ban qui suivait une
-     * autre chute soldée, la composition de ce ban compte aussi les votants de
-     * celle-ci.
+     * La chute soldée se borne par un identifiant de vote, pas par une date : un
+     * vote inscrit après le solde compte, même à la seconde du solde, même daté
+     * avant lui par une horloge qui a reculé. Au présent (`$t` à maintenant ou
+     * au-delà), tout vote inscrit est arrivé : la fenêtre n'a pas de fin, et la
+     * chute soldée borne toujours. Relue à un instant passé, une chute soldée après
+     * `$t` ne borne rien, et seule la dernière est gardée : après la fin d'un ban
+     * qui suivait une autre chute soldée, la composition de ce ban compte aussi les
+     * votants de celle-ci.
      *
-     * @return array{0: int, 1: int, 2: int} [début, fin, soldée] : un vote compte s'il
-     *         tombe entre début et fin, après soldée, ou à sa seconde avec un effet
+     * @return array{0: int, 1: int, 2: int} [début, fin, vote soldé] : un vote compte s'il
+     *         est daté entre début et fin, et inscrit après le vote soldé
      */
     private static function fenetreDesVoix(PDO $pdo, int $cible, int $t): array
     {
         self::exigerSchema($pdo);
-        $lire = $pdo->prepare('SELECT chute_soldee_le FROM member_moderation WHERE account_id = ?');
+        $lire = $pdo->prepare('SELECT chute_soldee_le, chute_soldee_vote FROM member_moderation WHERE account_id = ?');
         $lire->execute([$cible]);
-        $soldee = (int) $lire->fetchColumn();
+        $l = $lire->fetch(PDO::FETCH_ASSOC) ?: ['chute_soldee_le' => 0, 'chute_soldee_vote' => 0];
         $lire->closeCursor();
-        if ($soldee > $t) {
-            $soldee = 0;
+        $debut = $t - self::config()->fenetreFarmingJours * 86400;
+        if ($t >= self::maintenant()) {
+            return [$debut, PHP_INT_MAX, (int) $l['chute_soldee_vote']];
         }
 
-        return [max($t - self::config()->fenetreFarmingJours * 86400, $soldee), $t, $soldee];
+        return [$debut, $t, (int) $l['chute_soldee_le'] <= $t ? (int) $l['chute_soldee_vote'] : 0];
     }
 
     /**
@@ -3140,8 +3188,10 @@ class Moderate
      * de son contraire ne fait pas de votant, et un vote d'avant la colonne
      * `effet` (NULL) n'en fait pas non plus. `recent` dit qu'un votant n'a émis que
      * des votes négatifs de compte récent (`ageEtabliSecondes`), d'après la date de
-     * création que chaque vote a gardée (`voter_created_at`) : un compte supprimé
-     * ensuite garde sa classe, et un vote sans date compte comme récent. `cree_le`
+     * création que chaque vote a gardée (`voter_created_at`), et un vote sans date
+     * compte comme récent. Un votant dont le compte n'existe plus n'en est pas un :
+     * ses liens sont partis avec ses messages, et le moteur ne les lirait plus — son
+     * vote garde sa classe pour la part (`partDesRecentsPleine()`), pas sa voix. `cree_le`
      * est cette date, `premier` et `dernier` ses votes négatifs extrêmes. Avec
      * `$sens` à 1, les mêmes pour le camp des soutiens : un solde positif, ses votes
      * positifs.
@@ -3150,7 +3200,7 @@ class Moderate
      */
     private static function votantsDeLaChute(PDO $pdo, int $cible, int $t, int $sens = -1): array
     {
-        [$depuis, $jusqua, $soldee] = self::fenetreDesVoix($pdo, $cible, $t);
+        [$depuis, $jusqua, $voteSolde] = self::fenetreDesVoix($pdo, $cible, $t);
         $sens = $sens < 0 ? -1 : 1;
         $stmt = $pdo->prepare(
             'SELECT v.voter_id, MAX(v.voter_created_at) AS cree_le,
@@ -3159,11 +3209,12 @@ class Moderate
                     MAX(CASE WHEN v.value = ' . $sens . ' THEN v.created_at END) AS dernier
                FROM mod_votes v
               WHERE v.target_author = ? AND v.blocked = 0 AND v.effet IS NOT NULL AND v.created_at BETWEEN ? AND ?
-                AND (v.created_at > ? OR v.effet <> 0)
+                AND v.id > ?
+                AND EXISTS (SELECT 1 FROM accounts a WHERE a.id = v.voter_id)
            GROUP BY v.voter_id
              HAVING SUM(v.value) ' . ($sens < 0 ? '< 0' : '> 0')
         );
-        $stmt->execute([$cible, $depuis, $jusqua, $soldee]);
+        $stmt->execute([$cible, $depuis, $jusqua, $voteSolde]);
 
         return $stmt->fetchAll(PDO::FETCH_ASSOC);
     }
@@ -4611,7 +4662,6 @@ class Moderate
     public static function bansEnCours(PDO $pdo, int $limite = 100): array
     {
         self::exigerRepriseFaite($pdo);
-        self::caler($pdo);
         $maintenant = self::maintenant();
         $stmt = $pdo->prepare(
             "SELECT m.account_id, a.username, m.ban_origine, m.ban_motif, m.ban_debut, m.banned_until,
@@ -4806,26 +4856,26 @@ class Moderate
      * entière, le quorum compte chaque votant pour une voix sans que personne
      * l'ait déclaré. Une `dm` vide est l'état d'un site neuf : l'alarme attend.
      *
-     * `horloge_en_retard` : l'horloge rend un instant antérieur au plus avancé que le
-     * moteur a inscrit (`depuis`) ; le moteur reste à celui-là, `ecart` dit de
-     * combien elle retarde.
+     * `horloge_en_retard` : l'horloge rend un instant antérieur au plus avancé que les
+     * écritures du moteur ont inscrit dans cette base (`depuis`), `ecart` dit de
+     * combien : elle a reculé, ou une démonstration a laissé `mod_horloge` en avance.
+     * Le moteur la suit ; ce qui courait dure l'écart en plus (`setHorloge()`).
      *
      * `dates_aberrantes` : des comptes dont `accounts.created_at` n'est pas un instant
-     * passé en secondes — nul, négatif, à venir, des millisecondes —, `comptes` dit
-     * combien, `depuis` l'instant de la lecture : ils ne votent pas.
+     * passé en secondes — nul, négatif, à venir, des millisecondes, un flottant, une
+     * date en clair, une valeur absente —, `comptes` dit combien, `depuis` l'instant
+     * de la lecture : ce sont ceux que `canVote()` refuse pour leur date.
      *
      * @return list<array{cause: string, depuis: int, ecart?: int, comptes?: int}>
      */
     public static function etatDuSite(PDO $pdo): array
     {
         $etats = [];
-        self::caler($pdo);
-        self::lirePlancher($pdo);
-        $brute = self::horlogeBrute();
-        if (self::$plancher > $brute) {
-            $etats[] = ['cause' => 'horloge_en_retard', 'depuis' => self::$plancher, 'ecart' => self::$plancher - $brute];
+        $inscrit = self::instantInscrit($pdo);
+        if ($inscrit > self::maintenant()) {
+            $etats[] = ['cause' => 'horloge_en_retard', 'depuis' => $inscrit, 'ecart' => $inscrit - self::maintenant()];
         }
-        $aberrants = $pdo->prepare('SELECT COUNT(*) FROM accounts WHERE created_at IS NULL OR NOT (CAST(created_at AS INTEGER) > 0 AND CAST(created_at AS INTEGER) <= ?)');
+        $aberrants = $pdo->prepare('SELECT COUNT(*) FROM accounts WHERE NOT (' . self::dateDeCompteEnSql('created_at') . ' AND CAST(created_at AS INTEGER) > 0 AND CAST(created_at AS INTEGER) <= ?)');
         $aberrants->execute([self::maintenant()]);
         $comptes = (int) $aberrants->fetchColumn();
         $aberrants->closeCursor();

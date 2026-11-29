@@ -625,6 +625,7 @@ final class Db
             'ban_motif'        => 'TEXT',
             'strikes_admin'    => 'INTEGER NOT NULL DEFAULT 0',
             'chute_soldee_le'  => 'INTEGER NOT NULL DEFAULT 0',
+            'chute_soldee_vote' => 'INTEGER NOT NULL DEFAULT 0',
             'soutien_lu_le'    => 'INTEGER NOT NULL DEFAULT 0',
         ] as $col => $type) {
             if (!in_array($col, $cols, true)) {
@@ -661,7 +662,7 @@ final class Db
             if (!in_array($col, $cols, true)) {
                 self::$pdo->exec("ALTER TABLE mod_votes ADD COLUMN $col $type");
                 if ($col === 'voter_created_at') {
-                    self::$pdo->exec('UPDATE mod_votes SET voter_created_at = (SELECT a.created_at FROM accounts a WHERE a.id = mod_votes.voter_id)');
+                    self::$pdo->exec('UPDATE mod_votes SET voter_created_at = (SELECT a.created_at FROM accounts a WHERE a.id = mod_votes.voter_id) WHERE voter_created_at IS NULL');
                 }
             }
         }

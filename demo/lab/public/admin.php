@@ -102,7 +102,12 @@ $quorumEnClair = static fn (array $ch): string => sprintf('%d voix sans lien sur
     };
 // Le camp qui tient le score devant le quorum des critiques (`compositionSoutiens()`).
 $soutiensEnClair = static fn (array $so): string => sprintf('soutiens : %d voix sans lien sur %d votant(s), %d point(s) rendu(s)', $so['voix_sans_lien'], $so['votants'], $so['rendu'])
-    . ($so['recents'] > 0 ? sprintf(' · %d compte(s) récent(s), une voix à eux tous', $so['recents']) : '');
+    . ($so['recents'] > 0 ? sprintf(' · %d compte(s) récent(s), une voix à eux tous', $so['recents']) : '')
+    . match (true) {
+        ($so['illisibles'] ?? 0) > 0 => sprintf(' · %d sens de messages privés à la date illisible : recherche indécise', $so['illisibles']),
+        $so['indecis']               => ' · recherche indécise : seules les voix trouvées comptent',
+        default                      => '',
+    };
 // Les deux suspensions ne sont plus posées ; une base peut encore en porter.
 $suites = [
     'avertissement'  => 'avertissement',
@@ -207,9 +212,9 @@ table.adm tr:last-child td{border-bottom:none}
       <?php if ($etatSite['cause'] === 'liens_muets'): ?>
         <span style="color:var(--warn)">⚠ Aucun message privé en base depuis le <?= h(date('d/m/Y', $etatSite['depuis'])) ?> : le quorum ne lit aucun lien, chaque votant fait sa voix.</span><br>
       <?php elseif ($etatSite['cause'] === 'horloge_en_retard'): ?>
-        <span style="color:var(--danger)">⚠ L'horloge du serveur retarde de <?= h(Moderate::dureeEnClair((int) $etatSite['ecart'])) ?> sur le moteur, resté au <?= h(date('d/m/Y H:i', $etatSite['depuis'])) ?> : rien ne s'y rallonge, mais l'heure du serveur est à corriger.</span><br>
+        <span style="color:var(--danger)">⚠ L'horloge du serveur est en retard de <?= h(Moderate::dureeEnClair((int) $etatSite['ecart'])) ?> sur le dernier instant que le moteur a inscrit (<?= h(date('d/m/Y H:i', $etatSite['depuis'])) ?>) : elle a reculé, ou une démonstration a laissé cet instant en avance. Le moteur suit l'horloge : ce qui courait dure cet écart en plus, tant qu'elle ne l'a pas rattrapé.</span><br>
       <?php elseif ($etatSite['cause'] === 'dates_aberrantes'): ?>
-        <span style="color:var(--warn)">⚠ <?= (int) $etatSite['comptes'] ?> compte(s) à la date de création illisible (nulle, négative, à venir ou en millisecondes) : ils ne votent pas tant que l'hôte ne la corrige pas.</span><br>
+        <span style="color:var(--warn)">⚠ <?= (int) $etatSite['comptes'] ?> compte(s) à la date de création illisible (nulle, négative, à venir, en millisecondes, en clair ou flottante) : ils ne votent pas tant que l'hôte ne la corrige pas.</span><br>
       <?php endif; ?>
     <?php endforeach; ?>
     <?php if ($erreurJournal !== null): ?>
@@ -236,7 +241,7 @@ table.adm tr:last-child td{border-bottom:none}
           <?php endif; ?></td>
           <td><?= $dt($b['jusqu_a']) ?></td>
           <td><?= h(Moderate::dureeEnClair($b['reste'])) ?></td>
-          <td><?= $b['plancher'] === null ? '—' : ($b['plancher'] <= time() ? 'passé' : $dt($b['plancher'])) ?></td>
+          <td><?= $b['plancher'] === null ? '—' : ($b['plancher'] <= Moderate::maintenant() ? 'passé' : $dt($b['plancher'])) ?></td>
           <td style="white-space:nowrap">
             <button class="btn mini js-modaction" data-id="<?= $b['account_id'] ?>" data-op="lever">⏹ lever</button>
             <?php if ($b['origine'] === 'admin'): ?><button class="btn btn-ghost mini js-modaction" data-id="<?= $b['account_id'] ?>" data-op="prolonger">⏩ rallonger</button><?php endif; ?>
@@ -255,10 +260,10 @@ table.adm tr:last-child td{border-bottom:none}
         <span class="muted">— <?= $affiches ?> <?= $affiches > 1 ? 'signaux' : 'signal' ?><?= $f['total_cause'] > $affiches ? ' affichés sur ' . (int) $f['total_cause'] . ', les plus anciens d\'abord' : '' ?></span></th></tr>
       <?php endif; ?>
       <tr><td>@<?= h($f['username']) ?><?php if (in_array($f['cause'], ['chute_sans_quorum', 'reputation_zero', 'perte_du_vote_due'], true)): ?>
-            <br><span class="muted"><?= h($quorumEnClair(Moderate::compositionChute($pdo, (int) $f['account_id'], time()))) ?></span><?php endif; ?>
+            <br><span class="muted"><?= h($quorumEnClair(Moderate::compositionChute($pdo, (int) $f['account_id'], Moderate::maintenant()))) ?></span><?php endif; ?>
           <?php if ($f['cause'] === 'quorum_tenu'): ?>
-            <br><span class="muted">critiques : <?= h($quorumEnClair(Moderate::compositionChute($pdo, (int) $f['account_id'], time()))) ?></span>
-            <br><span class="muted"><?= h($soutiensEnClair(Moderate::compositionSoutiens($pdo, (int) $f['account_id'], time()))) ?></span><?php endif; ?></td>
+            <br><span class="muted">critiques : <?= h($quorumEnClair(Moderate::compositionChute($pdo, (int) $f['account_id'], Moderate::maintenant()))) ?></span>
+            <br><span class="muted"><?= h($soutiensEnClair(Moderate::compositionSoutiens($pdo, (int) $f['account_id'], Moderate::maintenant()))) ?></span><?php endif; ?></td>
           <td><?= (int) $f['occurrences'] ?><?php if ($f['detections'] > $f['occurrences']): ?> <span class="muted">· <?= (int) $f['detections'] ?> détections</span><?php endif; ?></td>
           <td><?= h(date('d/m/Y H:i', $f['ouvert_le'])) ?></td>
           <td>★ <?= (int) $f['reputation'] ?></td>
@@ -283,13 +288,13 @@ table.adm tr:last-child td{border-bottom:none}
       <tr>
         <td><?= (int) $c['id'] ?></td>
         <td>@<?= h($c['username']) ?> <?php if ($c['is_admin']): ?><span class="tag-sm" style="color:var(--acc);border-color:var(--acc)">admin</span><?php endif; ?></td>
-        <td>★ <?= (int) ($c['reputation'] ?? Moderate::config()->reputationInitiale) ?><?php if ((int) $c['banned_until'] > time()): ?> <span class="tag-sm" style="color:var(--danger);border-color:var(--danger)">banni</span><?php endif; ?><?php if ((int) $c['vote_muted_until'] > time()): ?> <span class="tag-sm" title="jusqu'au <?= h(date('d/m/Y H:i', (int) $c['vote_muted_until'])) ?>">vote suspendu</span><?php endif; ?></td>
+        <td>★ <?= (int) ($c['reputation'] ?? Moderate::config()->reputationInitiale) ?><?php if ((int) $c['banned_until'] > Moderate::maintenant()): ?> <span class="tag-sm" style="color:var(--danger);border-color:var(--danger)">banni</span><?php endif; ?><?php if ((int) $c['vote_muted_until'] > Moderate::maintenant()): ?> <span class="tag-sm" title="jusqu'au <?= h(date('d/m/Y H:i', (int) $c['vote_muted_until'])) ?>">vote suspendu</span><?php endif; ?></td>
         <td><?= $dt((int) $c['created_at']) ?></td>
         <td><button class="btn btn-ghost mini js-voirprofil" data-id="<?= (int) $c['id'] ?>">👁 voir (mémo)</button>
             <div id="prof-<?= (int) $c['id'] ?>"></div></td>
         <td style="white-space:nowrap">
           <button class="btn btn-ghost mini js-modaction" data-id="<?= (int) $c['id'] ?>" data-op="ban">🔨 bannir</button>
-          <?php if ((int) $c['vote_muted_until'] > time()): ?><button class="btn btn-ghost mini js-modaction" data-id="<?= (int) $c['id'] ?>" data-op="rendre">🔊 rendre le vote</button><?php else: ?><button class="btn btn-ghost mini js-modaction" data-id="<?= (int) $c['id'] ?>" data-op="suspendre">🔇 suspendre le vote</button><?php endif; ?>
+          <?php if ((int) $c['vote_muted_until'] > Moderate::maintenant()): ?><button class="btn btn-ghost mini js-modaction" data-id="<?= (int) $c['id'] ?>" data-op="rendre">🔊 rendre le vote</button><?php else: ?><button class="btn btn-ghost mini js-modaction" data-id="<?= (int) $c['id'] ?>" data-op="suspendre">🔇 suspendre le vote</button><?php endif; ?>
           <button class="btn mini js-modaction" data-id="<?= (int) $c['id'] ?>" data-op="pardon">✅ gracier</button>
         </td>
       </tr>
