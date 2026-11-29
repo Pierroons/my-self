@@ -213,13 +213,17 @@ ok_si_lu() { if [ "$PLAGE_VIDE" = "1" ]; then note "$2"; else ok "$1"; fi; }
 #     SIGPIPE et rend 141, que `set -o pipefail` fait porter au tube entier : le
 #     `if` lit « pas trouvé » pendant que grep a trouvé.
 #
-#     ⚠️ Ce n'est pas un seuil, c'est une COURSE entre le producteur et
-#     `grep -q`, et aucune taille n'en protège. Elle se perd environ une fois
-#     sur dix bien SOUS la capacité d'un tube : 193 pertes sur 2 000 à 55 594
-#     octets avec `echo`, 182 avec `printf`, motif en ligne 6 — et 0 sur 2 000
-#     sans tube. Elle devient systématique vers 200 Ko. Ce qui protège un tube,
-#     c'est un motif en DERNIÈRE ligne de l'entrée, ou une entrée de quelques
-#     centaines d'octets. À l'unité elle ne se voit pas : dix essais passent.
+#     ⚠️ C'est une COURSE entre le producteur et `grep -q`, pas un seuil net.
+#     Courbe mesurée sur ce poste le 29/11/2026, 2 000 lancements par taille,
+#     `echo` en producteur, motif en première ligne : aucune perte de 200
+#     octets à 32 Ko ; puis environ 1 sur 1 000 entre 33 et 40 Ko, 1 sur 100 à
+#     48 Ko, 1 sur 10 à 55 Ko, 8 sur 10 à 60 Ko, et toujours vers 200 Ko.
+#     La borne basse est une observation, pas une garantie : elle suit sans
+#     doute la taille de lecture de grep, ce qui n'a pas été vérifié ici. Deux
+#     choses en découlent. À l'unité la course ne se voit pas — dix essais
+#     passent là où un sur cent se perd. Et sans `pipefail` le tube rend le
+#     code de grep : la course a lieu, mais rien ne la lit (0 perte sur 2 000
+#     à 55 Ko), jusqu'au jour où quelqu'un ajoute `pipefail` à l'étape.
 #
 # Les deux formes qui ferment les deux, parce qu'elles n'engendrent aucun tube :
 #
