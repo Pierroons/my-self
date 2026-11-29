@@ -760,11 +760,12 @@ $voteC && $modC['reputation'] === Moderate::config()->reputationInitiale && $por
 // une échéance, et non comme `SANS_FIN`. `VOTE_AU_PLAFOND` et `VOTE_RECU` sont
 // des filtres SQL — les votes au plafond et dans la salve, les votes qui ont
 // porté —, sans nombre à régler ; `RAISONS_DU_CROISEMENT` et `CAUSES_DUES` sont
-// des listes de noms.
+// des listes de noms, comme `REPRISE_DE` ; `DESACCORDS` porte les requêtes d'une
+// reprise oubliée.
 $jumelles = array_values(array_filter(
     array_keys((new ReflectionClass(Moteur::class))->getConstants()),
     static fn (string $c): bool => !str_starts_with($c, 'REASON_')
-        && !in_array($c, ['SANS_FIN', 'DUREE_MAX', 'VOTE_AU_PLAFOND', 'VOTE_RECU', 'RAISONS_DU_CROISEMENT', 'CAUSES_DUES'], true)
+        && !in_array($c, ['SANS_FIN', 'DUREE_MAX', 'VOTE_AU_PLAFOND', 'VOTE_RECU', 'RAISONS_DU_CROISEMENT', 'CAUSES_DUES', 'REPRISE_DE', 'DESACCORDS'], true)
 ));
 $jumelles === []
     ? ok('le moteur ne garde aucune constante de seuil à côté de la config')
@@ -6843,26 +6844,26 @@ $a195[0]['banni'] && $a195[1]['voix_sans_lien'] >= 7 && $a195[1]['paires_liees']
     ? ok('⭐ au-delà de quorumRecherchesMax, seuls les votants liés à personne font des voix : sept bannissent, cinq laissent la chute indécise')
     : nok('⭐ la borne de lecture compte mal : ' . json_encode([$a195, $b195]));
 
-// ── 196. ⭐ Une `dm` datée en clair rend la chute indécise ; une vue sans l'index de la paire se nomme ─
-// Sur des connexions neuves où `dm` est une vue temporaire d'une table indexée : datée
-// en clair, aucun sens ne se lit, et la chute qui passe un seuil est indécise —
-// signalée, sans sanction, le journal d'erreurs citant une date et son type ; un instant écrit en chiffres dans une colonne sans type se lit, et
-// la clique ne fait qu'une voix. Une vue qui calcule ses identifiants (`+ 0`) ou sa date
-// (`strftime`) ne laisse pas l'index servir : la lecture relirait les messages de chaque
-// paire, et l'erreur nomme l'index à créer.
-$monter196 = static function (string $vue, string $index) use (&$clique196): PDO {
+// ── 196. ⭐ Une `dm` dont la date n'a pas de type entier est refusée ; une vue sans l'index de la paire se nomme ─
+// Sur des connexions neuves où `dm` est une vue temporaire d'une table indexée : une
+// date déclarée en texte, ou sans type, est refusée au premier vote, qui ne retire
+// rien — l'erreur nomme la colonne et le type lu. Une vue qui calcule ses identifiants
+// (`+ 0`) ou sa date (`strftime`) ne laisse pas l'index servir : la lecture relirait les
+// messages de chaque paire, et l'erreur nomme l'index à créer. Sur une connexion qui rend
+// ses nombres en texte, une date entière se lit : la clique liée ne fait qu'une voix.
+$monter196 = static function (string $vue, string $index, bool $enTexte = false) use (&$clique196): PDO {
     $c = new PDO('sqlite:' . getenv('LAB_DB_PATH'));
     $c->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
     $c->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
-    // `quand_txt` n'a pas de type : des chiffres y restent du texte, que SQLite ne compare
-    // pas à un nombre.
-    $c->exec('CREATE TEMP TABLE dm_196 (de INTEGER, a INTEGER, quand_ms INTEGER, quand TEXT, quand_txt)');
+    $c->setAttribute(PDO::ATTR_STRINGIFY_FETCHES, $enTexte);
+    // `quand_txt` n'a pas de type : un entier et des chiffres écrits en texte ne s'y rangent pas ensemble.
+    $c->exec('CREATE TEMP TABLE dm_196 (de INTEGER, a INTEGER, quand_ms INTEGER, quand TEXT, quand_txt, quand_s INTEGER)');
     $c->exec("CREATE INDEX temp.dm_196_paire ON dm_196($index)");
-    $ecrire = $c->prepare("INSERT INTO dm_196 VALUES (?, ?, ?, datetime('now', '-1 hour'), strftime('%s', 'now', '-1 hour'))");
+    $ecrire = $c->prepare("INSERT INTO dm_196 VALUES (?, ?, ?, datetime('now', '-1 hour'), strftime('%s', 'now', '-1 hour'), ?)");
     foreach ($clique196 as $i => $x) {
         foreach (array_slice($clique196, $i + 1) as $y) {
-            $ecrire->execute([$x, $y, (time() - 3600) * 1000]);
-            $ecrire->execute([$y, $x, (time() - 3600) * 1000]);
+            $ecrire->execute([$x, $y, (time() - 3600) * 1000, time() - 3600]);
+            $ecrire->execute([$y, $x, (time() - 3600) * 1000, time() - 3600]);
         }
     }
     $c->exec("CREATE TEMP VIEW dm AS SELECT $vue FROM dm_196");
@@ -6870,7 +6871,7 @@ $monter196 = static function (string $vue, string $index) use (&$clique196): PDO
     return $c;
 };
 $cibles196 = [];
-foreach (['texte' => 6, 'chiffres' => 20, 'ids' => 20, 'strftime' => 20] as $forme196 => $depart196) {
+foreach (['texte' => 6, 'chiffres' => 20, 'ids' => 20, 'strftime' => 20, 'chaines' => 20] as $forme196 => $depart196) {
     $cibles196[$forme196] = membre($pdo, "cible-196-$forme196");
     poserReputation($pdo, $cibles196[$forme196], $depart196);
 }
@@ -6885,33 +6886,21 @@ $formes196 = sousQuorum(static function () use ($monter196, $cibles196, $clique1
             return ['erreur' => get_class($t) . ' : ' . $t->getMessage()];
         }
     };
-    $texte = $monter196('de AS sender_id, a AS recipient_id, quand AS created_at', 'a, de, quand');
-    $enTexte = null;
-    $journal = dirname((string) getenv('LAB_DB_PATH')) . '/erreurs-196.log';
-    $journalAvant = ini_set('error_log', $journal);
-    try {
-        Moderate::applyVote($texte, $clique196[0], 'member', $cibles196['texte'], -1, motif(), 'agressif');
-        Moderate::applyVote($texte, $clique196[1], 'member', $cibles196['texte'], -1, motif(), 'agressif');
-    } catch (Throwable $t) {
-        $enTexte = get_class($t) . ' : ' . $t->getMessage();
-    }
-    ini_set('error_log', (string) $journalAvant);
-    $enTexte ??= in_array('chute_sans_quorum', causes($texte, $cibles196['texte']), true) ? 'indécise' : 'muette';
-
     return [
-        'texte'    => $enTexte,
-        'colonne'  => str_contains((string) @file_get_contents($journal), '« dm.created_at » de l\'hôte porte'),
+        'texte'    => $frappe($monter196('de AS sender_id, a AS recipient_id, quand AS created_at', 'a, de, quand'), $cibles196['texte'], '196-t'),
         'chiffres' => $frappe($monter196('de AS sender_id, a AS recipient_id, quand_txt AS created_at', 'a, de, quand_txt'), $cibles196['chiffres'], '196-c'),
         'ids'      => $frappe($monter196('de + 0 AS sender_id, a + 0 AS recipient_id, quand_ms / 1000 AS created_at', 'a, de, quand_ms'), $cibles196['ids'], '196-i'),
         'strftime' => $frappe($monter196("de AS sender_id, a AS recipient_id, strftime('%s', quand) AS created_at", 'a, de, quand'), $cibles196['strftime'], '196-s'),
+        'chaines'  => $frappe($monter196('de AS sender_id, a AS recipient_id, quand_s AS created_at', 'a, de, quand_s', enTexte: true), $cibles196['chaines'], '196-n'),
     ];
 });
 $nomme196 = static fn (mixed $r, string $mot): bool => str_contains(is_array($r) ? (string) ($r['erreur'] ?? '') : (string) $r, $mot);
-$formes196['texte'] === 'indécise' && $formes196['colonne'] && reputation($pdo, $cibles196['texte']) === 4
-    && ($formes196['chiffres']['rep'] ?? null) === 0 && !$formes196['chiffres']['banni'] && $formes196['chiffres']['vote']
-    && ($formes196['chiffres']['composition']['illisibles'] ?? null) === 0
+$nomme196($formes196['texte'], '« dm.created_at » de l\'hôte est déclarée « TEXT »') && reputation($pdo, $cibles196['texte']) === 6
+    && $nomme196($formes196['chiffres'], '« dm.created_at » de l\'hôte est déclarée « BLOB »') && reputation($pdo, $cibles196['chiffres']) === 20
     && $nomme196($formes196['ids'], 'idx_dm_paire') && $nomme196($formes196['strftime'], 'idx_dm_paire')
-    ? ok('⭐ une dm datée en clair rend la chute indécise, signalée sans sanction, et le journal d\'erreurs cite la colonne ; des instants en chiffres dans une colonne de texte lient, et la clique ne sanctionne pas ; une vue qui calcule ses identifiants ou sa date nomme l\'index de la paire')
+    && ($formes196['chaines']['rep'] ?? null) === 0 && !$formes196['chaines']['banni'] && $formes196['chaines']['vote']
+    && ($formes196['chaines']['composition']['illisibles'] ?? null) === 0
+    ? ok('⭐ une dm dont la date est déclarée en texte ou sans type est refusée au premier vote, qui ne retire rien, et l\'erreur nomme la colonne et son type ; une vue qui calcule ses identifiants ou sa date nomme l\'index à créer ; sur une connexion qui rend ses nombres en texte, les dates se lisent et la clique ne sanctionne pas')
     : nok('⭐ une dm mal typée se tait, ou une vue calculée ne lie personne : ' . json_encode([$formes196, reputation($pdo, $cibles196['texte'])], JSON_UNESCAPED_UNICODE));
 
 // ── 197. ⭐ La console montre à l'arbitre ce que le quorum a lu ─────────────────────
@@ -9936,6 +9925,63 @@ try {
 $lu271 === ['pose' => true, 'garde' => true, 'camp' => [0, 7], 'solde' => [1, 1]]
     ? ok('⭐ des soutiens qui suppriment leur compte tiennent encore le score : quorum_tenu reste, la composition dit leurs points sans leurs voix ; un vote d\'avant une chute soldée ne fait plus le solde de son auteur')
     : nok('⭐ des soutiens supprimés font taire quorum_tenu, ou le rendu ignore la chute soldée : ' . json_encode($lu271, JSON_UNESCAPED_UNICODE));
+
+// ── 272. ⭐ Le schéma du lab est celui du module, à ses clés près ───────────────
+// `schema.sql` garde les tables du moteur pour leurs clés vers `accounts` : c'est une
+// copie du schéma du module. Chargé seul, `monter()` à blanc n'y trouve rien à faire ;
+// ses tables ont les colonnes et les index d'une base que le module monte seul, comparés
+// par nom et dans les deux sens ; et ses clés sont celles-ci, pas une de moins.
+$forme272 = static function (PDO $p): array {
+    $forme = ['colonnes' => [], 'index' => [], 'cles' => []];
+    foreach ($p->query("SELECT name FROM sqlite_master WHERE type = 'table' AND (name = 'member_moderation' OR name LIKE 'mod\\_%' ESCAPE '\\') ORDER BY name")
+                 ->fetchAll(PDO::FETCH_COLUMN) as $table) {
+        foreach ($p->query("PRAGMA table_info($table)")->fetchAll(PDO::FETCH_ASSOC) as $c) {
+            $forme['colonnes']["$table.{$c['name']}"] = [strtoupper((string) $c['type']), (int) $c['notnull'], $c['dflt_value'], (int) $c['pk']];
+        }
+        foreach ($p->query("PRAGMA index_list($table)")->fetchAll(PDO::FETCH_ASSOC) as $i) {
+            if (!str_starts_with((string) $i['name'], 'sqlite_autoindex_')) {
+                $forme['index'][$i['name']] = [$table, (int) $i['unique'], (int) $i['partial'],
+                    $p->query('PRAGMA index_info(' . $i['name'] . ')')->fetchAll(PDO::FETCH_COLUMN, 2)];
+            }
+        }
+        foreach ($p->query("PRAGMA foreign_key_list($table)")->fetchAll(PDO::FETCH_ASSOC) as $k) {
+            $forme['cles'][] = "$table.{$k['from']} → {$k['table']}({$k['to']}) {$k['on_delete']}";
+        }
+    }
+    ksort($forme['colonnes']);
+    ksort($forme['index']);
+    sort($forme['cles']);
+
+    return $forme;
+};
+$lab272 = new PDO('sqlite::memory:');
+$lab272->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+$lab272->exec((string) file_get_contents(__DIR__ . '/../schema.sql'));
+$module272 = new PDO('sqlite::memory:');
+$module272->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+$aFaire272 = Moderate::monter($lab272, true);
+Moderate::monter($module272);
+$duLab272 = $forme272($lab272);
+$duModule272 = $forme272($module272);
+$aFaire272 === [] && $duLab272['colonnes'] === $duModule272['colonnes'] && $duLab272['index'] === $duModule272['index']
+    && count($duModule272['colonnes']) > 0 && $duModule272['cles'] === ['mod_peine_causes.peine_id → mod_peines(id) CASCADE']
+    && $duLab272['cles'] === [
+        'member_moderation.account_id → accounts(id) CASCADE',
+        'mod_pack_flags.voter_id → accounts(id) CASCADE',
+        'mod_peine_causes.peine_id → mod_peines(id) CASCADE',
+        'mod_peines.account_id → accounts(id) CASCADE',
+        'mod_signaux.account_id → accounts(id) CASCADE',
+        'mod_votes.voter_id → accounts(id) CASCADE',
+    ]
+    ? ok('⭐ le schéma du lab est celui du module : monter() à blanc n\'y trouve rien à faire, les colonnes et les index sont les mêmes par nom, et le lab porte ses cinq clés vers accounts, que le module n\'a pas')
+    : nok('⭐ le schéma du lab et celui du module divergent, ou une clé du lab a bougé : ' . json_encode([
+        'a_faire' => $aFaire272,
+        'colonnes' => array_keys(array_diff_key($duLab272['colonnes'], $duModule272['colonnes']) + array_diff_key($duModule272['colonnes'], $duLab272['colonnes'])
+            + array_filter($duLab272['colonnes'], static fn (array $c, string $n): bool => isset($duModule272['colonnes'][$n]) && $duModule272['colonnes'][$n] !== $c, ARRAY_FILTER_USE_BOTH)),
+        'index' => array_keys(array_diff_key($duLab272['index'], $duModule272['index']) + array_diff_key($duModule272['index'], $duLab272['index'])
+            + array_filter($duLab272['index'], static fn (array $i, string $n): bool => isset($duModule272['index'][$n]) && $duModule272['index'][$n] !== $i, ARRAY_FILTER_USE_BOTH)),
+        'cles_du_lab' => $duLab272['cles'], 'cles_du_module' => $duModule272['cles'],
+    ], JSON_UNESCAPED_UNICODE));
 
 // ── Fin 1. ⭐ En fin de banc : un état et son signal vont ensemble, la case dit la table ─
 // Une transition qui oublierait de lever son signal le laisserait orphelin ; un

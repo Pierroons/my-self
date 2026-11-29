@@ -612,32 +612,35 @@ final class Db
             ');
         }
 
-        // SelfModerate — cause du signalement, convalescence (remontée passive),
-        // début, origine et motif d'un ban, et l'instant de la dernière chute soldée.
-        $cols = self::$pdo->query('PRAGMA table_info(member_moderation)')->fetchAll(PDO::FETCH_COLUMN, 1);
+        // SelfModerate — les colonnes que le lab portait déjà à la 0.6 du module, qui ne
+        // relève pas une base plus ancienne. Un vote d'avant `effet` la garde à NULL : le
+        // moteur le lit sans effet connu.
         foreach ([
-            'review_reason'    => 'TEXT',
-            'convalescent'     => 'INTEGER NOT NULL DEFAULT 0',
-            'last_regen_at'    => 'INTEGER NOT NULL DEFAULT 0',
-            'vote_muted_until' => 'INTEGER NOT NULL DEFAULT 0',
-            'ban_debut'        => 'INTEGER NOT NULL DEFAULT 0',
-            'ban_origine'      => 'TEXT',
-            'ban_motif'        => 'TEXT',
-            'strikes_admin'    => 'INTEGER NOT NULL DEFAULT 0',
-            'chute_soldee_le'  => 'INTEGER NOT NULL DEFAULT 0',
-            'chute_soldee_vote' => 'INTEGER NOT NULL DEFAULT 0',
-            'soutien_lu_le'    => 'INTEGER NOT NULL DEFAULT 0',
-        ] as $col => $type) {
-            if (!in_array($col, $cols, true)) {
-                self::$pdo->exec("ALTER TABLE member_moderation ADD COLUMN $col $type");
-                if ($col === 'chute_soldee_vote') {
-                    // Une chute soldée avant la colonne garde son solde : le dernier vote inscrit à sa date.
-                    self::$pdo->exec('UPDATE member_moderation SET chute_soldee_vote =
-                                          (SELECT COALESCE(MAX(v.id), 0) FROM mod_votes v WHERE v.created_at <= member_moderation.chute_soldee_le)
-                                       WHERE chute_soldee_le > 0 AND chute_soldee_vote = 0');
+            'member_moderation' => [
+                'review_reason'    => 'TEXT',
+                'convalescent'     => 'INTEGER NOT NULL DEFAULT 0',
+                'last_regen_at'    => 'INTEGER NOT NULL DEFAULT 0',
+                'vote_muted_until' => 'INTEGER NOT NULL DEFAULT 0',
+                'ban_debut'        => 'INTEGER NOT NULL DEFAULT 0',
+                'ban_origine'      => 'TEXT',
+                'ban_motif'        => 'TEXT',
+            ],
+            'mod_votes' => ['reason' => 'TEXT', 'reason_code' => 'TEXT', 'effet' => 'INTEGER'],
+        ] as $table => $ajouts) {
+            $cols = self::$pdo->query("PRAGMA table_info($table)")->fetchAll(PDO::FETCH_COLUMN, 1);
+            foreach ($ajouts as $col => $type) {
+                if (!in_array($col, $cols, true)) {
+                    self::$pdo->exec("ALTER TABLE $table ADD COLUMN $col $type");
                 }
             }
         }
+
+        // SelfModerate — les colonnes ajoutées après la 0.6, leurs valeurs et les index
+        // sont au module (`monter()`, qui ne lit que le schéma quand rien ne manque). Les
+        // tables, elles, naissent de `schema.sql`, avec les clés du lab : les deux
+        // reprises qui suivent lui restent donc.
+        require_once __DIR__ . '/../vendor/autoload.php';
+        \Pierroons\SelfModerate\Moderate::monter(self::$pdo);
 
         // SelfModerate — les signaux passent de la case à `mod_signaux`, UNE fois, par le module
         // (`migrerSignaux()`, qui dit ce qu'il reprend). La marque est au lab : rejouée à chaque
@@ -656,20 +659,6 @@ final class Db
             } catch (\Throwable $e) {
                 self::$pdo->exec('ROLLBACK');
                 throw $e;
-            }
-        }
-
-        // SelfModerate — motif de vote, ce que le vote a changé à la réputation, et la
-        // date de création de son votant. Un vote d'avant `effet` la garde à NULL : le
-        // moteur le lit sans effet connu. La date se reprend du compte, une fois, à
-        // l'ajout de la colonne : un vote sans date compte comme celui d'un compte récent.
-        $cols = self::$pdo->query('PRAGMA table_info(mod_votes)')->fetchAll(PDO::FETCH_COLUMN, 1);
-        foreach (['reason' => 'TEXT', 'reason_code' => 'TEXT', 'effet' => 'INTEGER', 'voter_created_at' => 'INTEGER'] as $col => $type) {
-            if (!in_array($col, $cols, true)) {
-                self::$pdo->exec("ALTER TABLE mod_votes ADD COLUMN $col $type");
-                if ($col === 'voter_created_at') {
-                    self::$pdo->exec('UPDATE mod_votes SET voter_created_at = (SELECT a.created_at FROM accounts a WHERE a.id = mod_votes.voter_id) WHERE voter_created_at IS NULL');
-                }
             }
         }
 

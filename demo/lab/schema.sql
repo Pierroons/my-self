@@ -139,7 +139,13 @@ CREATE TABLE IF NOT EXISTS profiles (
     FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE
 );
 
--- SelfModerate — réputation + sanctions par membre
+-- SelfModerate — les tables du moteur, jusqu'aux index partiels de `member_moderation`.
+-- Leur schéma est celui du module (`bi-self/selfmoderate/src/Schema.php`), que
+-- `Moderate::monter()` complète sur une base ancienne. Le lab les crée ici pour
+-- leurs clés vers `accounts`, que le module ne pose pas ; `sanity_moderate.php`
+-- tient les deux d'accord, clés comprises.
+
+-- Réputation + sanctions par membre
 CREATE TABLE IF NOT EXISTS member_moderation (
     account_id     INTEGER PRIMARY KEY,
     reputation     INTEGER NOT NULL DEFAULT 20,

@@ -1226,11 +1226,16 @@ class Moderate
      * l'attend dans le délai que PDO accorde ; si l'hôte a déjà lu dans sa
      * transaction, SQLite refuse aussitôt, et rien n'est inscrit.
      *
+     * `monter()` passe `$schemaAcquis` à faux : elle écrit le schéma, que rien ne
+     * peut donc exiger d'avance, et n'a pas toujours de configuration. Si elle
+     * échoue, ce que la connexion tenait pour vérifié est oublié : le `ROLLBACK`
+     * défait les tables, pas les marques.
+     *
      * @template T
      * @param callable(): T $ecriture
      * @return T
      */
-    private static function transaction(PDO $pdo, callable $ecriture): mixed
+    private static function transaction(PDO $pdo, callable $ecriture, bool $schemaAcquis = true): mixed
     {
         $propre = !self::enTransaction($pdo);
         $point  = $propre ? null : 'selfmoderate_' . ++self::$pointsDeReprise;
@@ -1240,12 +1245,14 @@ class Moderate
         }
         self::$ecritures++;
         try {
-            if (!$propre) {
-                self::ordonner($pdo, 'UPDATE member_moderation SET account_id = account_id WHERE 0');
-            }
-            self::exigerSchema($pdo);
-            if (self::config()->quorumAuxSeuils && self::config()->messagerie === Messagerie::DM) {
-                self::exigerIndexPaire($pdo);
+            if ($schemaAcquis) {
+                if (!$propre) {
+                    self::ordonner($pdo, 'UPDATE member_moderation SET account_id = account_id WHERE 0');
+                }
+                self::exigerSchema($pdo);
+                if (self::config()->quorumAuxSeuils && self::config()->messagerie === Messagerie::DM) {
+                    self::exigerIndexPaire($pdo);
+                }
             }
             $resultat = $ecriture();
             self::avancerHorloge($pdo);
@@ -1262,6 +1269,13 @@ class Moderate
                     self::$transactionDefaitePar = $e;
                 }
             }
+            if (!$schemaAcquis) {
+                foreach ([self::$schemaVerifie, self::$indexVerifie] as $marques) {
+                    if ($marques !== null) {
+                        unset($marques[$pdo]);
+                    }
+                }
+            }
             throw $e;
         } finally {
             self::$ecritures--;
@@ -1272,12 +1286,13 @@ class Moderate
     }
 
     /**
-     * Les colonnes de la 0.9.0 que le moteur écrit — au solde d'une chute, et la
-     * date de création que garde un vote : absente, l'écriture qui la touche échoue
-     * après l'acte qu'elle a déjà inscrit au journal, et chaque essai en ajoute un. Vérifiée une fois par connexion, sous
-     * le verrou de la première écriture — une lecture avant lui ferait refuser
-     * aussitôt la transaction différée d'un hôte quand un autre écrit — et à la
-     * première lecture des voix d'une chute.
+     * Le schéma dont le moteur ne se passe pas (`Schema::exiges()`) : une table,
+     * une colonne ou un index unique absents faussent une écriture, ou la font
+     * échouer après l'acte qu'elle a déjà inscrit au journal, et chaque essai en
+     * ajoute un. Vérifié une fois par connexion, sous le verrou de la première
+     * écriture — une lecture avant lui ferait refuser aussitôt la transaction
+     * différée d'un hôte quand un autre écrit — et à la première lecture des voix
+     * d'une chute.
      */
     private static function exigerSchema(PDO $pdo): void
     {
@@ -1285,22 +1300,12 @@ class Moderate
         if (isset(self::$schemaVerifie[$pdo])) {
             return;
         }
-        foreach ([
-            ['member_moderation', 'chute_soldee_le', 'ALTER TABLE member_moderation ADD COLUMN chute_soldee_le INTEGER NOT NULL DEFAULT 0'],
-            ['member_moderation', 'chute_soldee_vote', 'ALTER TABLE member_moderation ADD COLUMN chute_soldee_vote INTEGER NOT NULL DEFAULT 0'],
-            ['mod_votes', 'voter_created_at', 'ALTER TABLE mod_votes ADD COLUMN voter_created_at INTEGER'],
-            ['member_moderation', 'soutien_lu_le', 'ALTER TABLE member_moderation ADD COLUMN soutien_lu_le INTEGER NOT NULL DEFAULT 0'],
-            ['mod_horloge', 'instant', 'CREATE TABLE mod_horloge (id INTEGER PRIMARY KEY CHECK (id = 1), instant INTEGER NOT NULL)'],
-        ] as [$table, $colonne, $ajout]) {
-            try {
-                $lu = $pdo->query("SELECT $colonne FROM $table LIMIT 0");
-            } catch (\PDOException) {
-                $lu = false;
-            }
-            if ($lu === false) {
-                throw new \LogicException(sprintf('SelfModerate : la base n\'a pas « %s.%s » — la note de montée vers la 0.9.0 (README) l\'ajoute : %s.', $table, $colonne, $ajout));
-            }
-            $lu->closeCursor();
+        $manque = Schema::exiges(Schema::lire($pdo));
+        if ($manque !== []) {
+            throw new \LogicException(
+                'SelfModerate : la base n\'est pas au schéma du moteur — ' . implode(' ; ', $manque) . '. Moderate::monter($pdo) crée ce qui manque '
+                . 'et dit ce qu\'elle a fait ; avec true en second argument, elle le dit sans rien écrire (README, « Installer et monter »).'
+            );
         }
         self::$schemaVerifie[$pdo] = true;
     }
@@ -2160,7 +2165,8 @@ class Moderate
      *
      * Les deux identifiants ont une affinité numérique : la marche par sauts
      * (`recusDe()`) suit l'ordre des nombres, qu'une colonne de texte ou sans type
-     * ne donne pas.
+     * ne donne pas. La date aussi : sans type, une date entière et une date écrite
+     * en chiffres ne se rangent pas ensemble, et la borne d'un sens en cache une.
      */
     private static function exigerIndexPaire(PDO $pdo): void
     {
@@ -2187,14 +2193,15 @@ class Moderate
                 . 'CREATE INDEX IF NOT EXISTS idx_dm_paire ON dm(recipient_id, sender_id, created_at).'
             );
         }
-        foreach (['sender_id', 'recipient_id'] as $colonne) {
+        foreach (['sender_id' => 'ses identifiants', 'recipient_id' => 'ses identifiants', 'created_at' => 'ses dates'] as $colonne => $valeurs) {
             $type = strtoupper((string) ($types[$colonne] ?? ''));
             if (!str_contains($type, 'INT') && ($type === '' || preg_match('/CHAR|CLOB|TEXT|BLOB/', $type) === 1)) {
                 throw new \LogicException(sprintf(
                     'SelfModerate : « dm.%s » de l\'hôte est déclarée %s : la lecture des liens du quorum marche dans l\'index dans l\'ordre des nombres, '
-                    . 'qu\'une colonne de texte ou sans type ne suit pas — ses identifiants doivent être des entiers (INTEGER).',
+                    . 'qu\'une colonne de texte ou sans type ne suit pas — %s doivent être des entiers (INTEGER).',
                     $colonne,
-                    $type === '' ? 'sans type' : '« ' . $type . ' »'
+                    $type === '' ? 'sans type' : '« ' . $type . ' »',
+                    $valeurs
                 ));
             }
         }
@@ -2729,51 +2736,37 @@ class Moderate
      */
     private static function exigerRepriseFaite(PDO $pdo): void
     {
-        $case = $pdo->prepare(
-            'SELECT m.account_id FROM member_moderation m
-              WHERE m.needs_review = 1
-                AND NOT EXISTS (SELECT 1 FROM mod_signaux s WHERE s.account_id = m.account_id)
-              LIMIT 1'
-        );
-        $case->execute();
-        $compte = $case->fetchColumn();
-        if ($compte !== false) {
-            throw self::repriseManquante((int) $compte);
-        }
-        $ban = $pdo->prepare(
-            'SELECT m.account_id FROM member_moderation m
-              WHERE m.banned_until > 0
-                AND NOT EXISTS (SELECT 1 FROM mod_peines p WHERE p.account_id = m.account_id AND p.fin IS NULL)
-              LIMIT 1'
-        );
-        $ban->execute();
-        $compte = $ban->fetchColumn();
-        if ($compte !== false) {
-            throw self::repriseManquante((int) $compte, 'peines');
-        }
-        $orpheline = $pdo->prepare(
-            'SELECT p.account_id FROM mod_peines p
-              WHERE p.fin IS NULL
-                AND NOT EXISTS (SELECT 1 FROM member_moderation m WHERE m.account_id = p.account_id AND m.banned_until > 0)
-              LIMIT 1'
-        );
-        $orpheline->execute();
-        $compte = $orpheline->fetchColumn();
-        if ($compte !== false) {
-            throw self::repriseManquante((int) $compte, 'orpheline');
-        }
-        $divergente = $pdo->prepare(
-            'SELECT p.account_id FROM mod_peines p JOIN member_moderation m ON m.account_id = p.account_id
-              WHERE p.fin IS NULL AND m.banned_until > 0
-                AND (p.debut <> m.ban_debut OR p.echeance <> m.banned_until)
-              LIMIT 1'
-        );
-        $divergente->execute();
-        $compte = $divergente->fetchColumn();
-        if ($compte !== false) {
-            throw self::repriseManquante((int) $compte, 'divergente');
+        foreach (self::DESACCORDS as $reprise => $comptes) {
+            $premier = $pdo->prepare($comptes . ' LIMIT 1');
+            $premier->execute();
+            $compte = $premier->fetchColumn();
+            $premier->closeCursor();
+            if ($compte !== false) {
+                throw self::repriseManquante((int) $compte, $reprise);
+            }
         }
     }
+
+    /**
+     * Ce qu'une reprise oubliée, ou une écriture hors du moteur, laisse dans la
+     * base : la requête qui rend les comptes, par cause. `signaux` : une case
+     * ouverte sans signal ; `peines` : un ban sans peine ouverte ; `orpheline` : une
+     * peine ouverte sans ban ; `divergente` : une peine ouverte qui ne dit plus le ban.
+     */
+    private const DESACCORDS = [
+        'signaux'    => 'SELECT m.account_id FROM member_moderation m
+                          WHERE m.needs_review = 1
+                            AND NOT EXISTS (SELECT 1 FROM mod_signaux s WHERE s.account_id = m.account_id)',
+        'peines'     => 'SELECT m.account_id FROM member_moderation m
+                          WHERE m.banned_until > 0
+                            AND NOT EXISTS (SELECT 1 FROM mod_peines p WHERE p.account_id = m.account_id AND p.fin IS NULL)',
+        'orpheline'  => 'SELECT p.account_id FROM mod_peines p
+                          WHERE p.fin IS NULL
+                            AND NOT EXISTS (SELECT 1 FROM member_moderation m WHERE m.account_id = p.account_id AND m.banned_until > 0)',
+        'divergente' => 'SELECT p.account_id FROM mod_peines p JOIN member_moderation m ON m.account_id = p.account_id
+                          WHERE p.fin IS NULL AND m.banned_until > 0
+                            AND (p.debut <> m.ban_debut OR p.echeance <> m.banned_until)',
+    ];
 
     /**
      * Ce qui manque, dit à qui peut le réparer. `peines` : un ban d'avant la 0.9.0 ;
@@ -2804,10 +2797,11 @@ class Moderate
 
     /**
      * Reprend dans `mod_signaux` la case unique d'avant la 0.7.0. À appeler UNE
-     * fois, juste après avoir créé la table. Tant qu'elle n'a pas tourné, le
-     * moteur refuse de lire ou de signaler un compte dont la case est ouverte, et
-     * nomme cette fonction : il ne lit plus la case, et l'écraserait. La marque
-     * qui empêche de la rejouer est à l'hôte — rejouée, la copie relirait le
+     * fois, juste après avoir créé la table : `monter()` le fait dans la passe où
+     * elle la crée. Tant qu'elle n'a pas tourné, le moteur refuse de lire ou de
+     * signaler un compte dont la case est ouverte, et nomme cette fonction : il ne
+     * lit plus la case, et l'écraserait. L'hôte qui crée la table lui-même tient
+     * la marque qui empêche de la rejouer — rejouée, la copie relirait le
      * résumé que le moteur tient dans la case, et un écrivain resté à l'ancienne
      * forme y deviendrait un signal sans un mot. Rend le nombre de signaux repris.
      *
@@ -2857,8 +2851,9 @@ class Moderate
 
     /**
      * Met `mod_peines` d'accord avec les bans de `member_moderation`. À appeler
-     * juste après avoir créé la table, et de nouveau si une montée s'est faite
-     * service en marche : tant qu'ils divergent, le moteur refuse le compte et
+     * juste après avoir créé la table — `monter()` le fait dans la passe où elle
+     * la crée —, et de nouveau si une montée s'est faite service en marche : tant
+     * qu'ils divergent, le moteur refuse le compte et
      * nomme cette fonction. Rejouée sur une base d'accord, elle ne fait rien.
      * Rend le nombre de lignes ouvertes, rouvertes, fermées ou recalées.
      *
@@ -2925,6 +2920,250 @@ class Moderate
 
             return $faites + $recalees->rowCount();
         });
+    }
+
+    /**
+     * Pose le schéma du moteur dans la base de l'hôte, ou complète celui d'une
+     * version depuis la 0.6 : tables, colonnes, index (`Schema`). Relancée, elle
+     * finit ; quand rien ne manque, elle ne fait que lire, sans transaction ni
+     * verrou. `$aBlanc` : elle dit ce qu'elle ferait, et n'écrit rien.
+     *
+     * Elle ne touche à rien de ce que l'hôte possède — `accounts`, `posts`, `dm`
+     * et son index, ses clés — et ne répare rien en silence :
+     * - qui crée une table doit sa reprise. `migrerSignaux()` et `migrerBans()` ne
+     *   se jouent ici que dans la passe où `monter()` crée `mod_signaux` ou
+     *   `mod_peines` sur une base qui portait déjà `member_moderation` ; l'hôte
+     *   qui crée ses tables lui-même les appelle lui-même ;
+     * - une colonne ajoutée reçoit ses valeurs dans la même transaction : le vote
+     *   soldé d'une chute déjà soldée, la date de création des votants ;
+     * - ce qui ne se déduit pas de la base est compté et rendu, un constat : à
+     *   blanc sur un schéma complet, et à la fin d'une passe qui a écrit — pas
+     *   quand il n'y a rien à faire, où `monter()` ne lit que le schéma ;
+     * - une base qu'elle ne sait pas monter est refusée avant toute écriture
+     *   (`Schema::lire()`), comme un préalable qui manque : `accounts` lisible
+     *   pour reprendre la date des votants ; pour reprendre des bans, la
+     *   configuration, et l'index de la paire quand elle déclare `Messagerie::DM`.
+     *   Une base sans `member_moderation` n'exige aucune configuration.
+     *
+     * Tout ou rien, dans une transaction du moteur : elle refuse celle d'un hôte.
+     * La connexion passe en `ERRMODE_EXCEPTION` le temps de la passe, pour
+     * qu'aucun ordre refusé ne soit validé, puis retrouve son mode.
+     *
+     * @return list<array{etape: string, objet: string, fait: bool, detail?: string, comptes?: int}>
+     *         `etape` : `table`, `colonne`, `index`, `reprise` — fait, ou à faire
+     *         à blanc ; `refus`, `prealable` — à blanc seulement, une passe réelle
+     *         lève ; `constat` — à l'hôte de voir.
+     */
+    public static function monter(PDO $pdo, bool $aBlanc = false): array
+    {
+        if (self::dansLaTransactionDeLHote($pdo)) {
+            throw new \LogicException(
+                'SelfModerate : monter() ne se joue pas dans la transaction d\'un hôte — elle crée des tables et tient la sienne, tout ou rien : '
+                . 'appelle-la avant d\'ouvrir la tienne.'
+            );
+        }
+        $mode = $pdo->getAttribute(PDO::ATTR_ERRMODE);
+        $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+        try {
+            $lu      = Schema::lire($pdo);
+            $empeche = self::empechementsDeMontee($pdo, $lu);
+            $complet = $lu['a_faire'] === [] && $empeche === [];
+            if ($complet && !$aBlanc) {
+                return [];
+            }
+            if ($aBlanc) {
+                $prevues = [];
+                foreach ($lu['a_faire'] as $etape) {
+                    $prevues[] = ['etape' => $etape['etape'], 'objet' => $etape['objet'], 'fait' => false];
+                }
+                foreach (self::reprisesDeMontee($lu) as $reprise) {
+                    $prevues[] = ['etape' => 'reprise', 'objet' => $reprise, 'fait' => false];
+                }
+
+                return [...$empeche, ...$prevues, ...($complet ? self::constatsDeMontee($pdo) : [])];
+            }
+            self::refuserLaMontee($empeche);
+
+            return self::transaction($pdo, static function () use ($pdo): array {
+                // Sous le verrou, la base se relit : une autre connexion a pu la monter entre-temps.
+                $lu = Schema::lire($pdo);
+                self::refuserLaMontee(self::empechementsDeMontee($pdo, $lu));
+                $faites = [];
+                foreach ($lu['a_faire'] as $etape) {
+                    $pdo->exec($etape['sql']);
+                    $faite = ['etape' => $etape['etape'], 'objet' => $etape['objet'], 'fait' => true];
+                    if ($etape['objet'] === 'member_moderation.chute_soldee_vote') {
+                        $pdo->exec(
+                            'UPDATE member_moderation SET chute_soldee_vote =
+                                 (SELECT COALESCE(MAX(v.id), 0) FROM mod_votes v WHERE v.created_at <= member_moderation.chute_soldee_le)
+                              WHERE chute_soldee_le > 0'
+                        );
+                        $faite['comptes'] = (int) $pdo->query('SELECT COUNT(*) FROM member_moderation WHERE chute_soldee_vote > 0')->fetchColumn();
+                    }
+                    if ($etape['objet'] === 'mod_votes.voter_created_at') {
+                        $pdo->exec(
+                            'UPDATE mod_votes SET voter_created_at =
+                                 (SELECT CAST(a.created_at AS INTEGER) FROM accounts a
+                                   WHERE a.id = mod_votes.voter_id AND ' . self::dateDeCompteEnSql('a.created_at') . ')'
+                        );
+                        $faite['comptes'] = (int) $pdo->query('SELECT COUNT(*) FROM mod_votes WHERE voter_created_at IS NOT NULL')->fetchColumn();
+                    }
+                    $faites[] = $faite;
+                }
+                foreach (self::reprisesDeMontee($lu) as $reprise) {
+                    $faites[] = [
+                        'etape'   => 'reprise',
+                        'objet'   => $reprise,
+                        'fait'    => true,
+                        'comptes' => $reprise === 'signaux' ? self::migrerSignaux($pdo) : self::migrerBans($pdo),
+                    ];
+                }
+
+                return [...$faites, ...self::constatsDeMontee($pdo)];
+            }, schemaAcquis: false);
+        } finally {
+            $pdo->setAttribute(PDO::ATTR_ERRMODE, $mode);
+        }
+    }
+
+    /**
+     * Les reprises que la passe doit : celles des tables qu'elle crée sur une
+     * base qui portait déjà des comptes modérés.
+     *
+     * @param array{presentes: list<string>, a_faire: list<array{etape: string, objet: string}>} $lu
+     * @return list<string>
+     */
+    private static function reprisesDeMontee(array $lu): array
+    {
+        if (!in_array('member_moderation', $lu['presentes'], true)) {
+            return [];
+        }
+        $reprises = [];
+        foreach ($lu['a_faire'] as $etape) {
+            if ($etape['etape'] === 'table' && isset(self::REPRISE_DE[$etape['objet']])) {
+                $reprises[] = self::REPRISE_DE[$etape['objet']];
+            }
+        }
+
+        return $reprises;
+    }
+
+    /** La reprise que doit qui crée la table. */
+    private const REPRISE_DE = ['mod_signaux' => 'signaux', 'mod_peines' => 'bans'];
+
+    /**
+     * Ce qui interdit de monter cette base, lu avant toute écriture : les refus
+     * du schéma, et les préalables que la passe demanderait.
+     *
+     * @param array{presentes: list<string>, a_faire: list<array{etape: string, objet: string}>, refus: list<array{objet: string, detail: string}>} $lu
+     * @return list<array{etape: string, objet: string, fait: bool, detail: string}>
+     */
+    private static function empechementsDeMontee(PDO $pdo, array $lu): array
+    {
+        $empeche = [];
+        foreach ($lu['refus'] as $refus) {
+            $empeche[] = ['etape' => 'refus', 'objet' => $refus['objet'], 'fait' => false, 'detail' => $refus['detail']];
+        }
+        if (in_array('mod_votes.voter_created_at', array_column($lu['a_faire'], 'objet'), true)) {
+            try {
+                $pdo->query('SELECT id, created_at FROM accounts LIMIT 0')->closeCursor();
+            } catch (\PDOException $e) {
+                $empeche[] = ['etape' => 'prealable', 'objet' => 'accounts', 'fait' => false, 'detail' =>
+                    '« accounts » ne se lit pas sur cette connexion (' . $e->getMessage() . ') : la date de création des votants s\'y reprend — '
+                    . 'appelle monter() après avoir exposé tes comptes, table ou vue (id, created_at)'];
+            }
+        }
+        if (in_array('bans', self::reprisesDeMontee($lu), true)) {
+            if (self::$config === null) {
+                $empeche[] = ['etape' => 'prealable', 'objet' => 'config', 'fait' => false, 'detail' =>
+                    'des bans peuvent attendre leur ligne dans mod_peines, et leur reprise lit la configuration : appelle Moderate::setConfig() avant monter()'];
+            } elseif (self::$config->quorumAuxSeuils && self::$config->messagerie === Messagerie::DM) {
+                try {
+                    self::exigerIndexPaire($pdo);
+                } catch (\LogicException | \PDOException $e) {
+                    $empeche[] = ['etape' => 'prealable', 'objet' => 'index_dm', 'fait' => false, 'detail' => $e->getMessage()];
+                }
+            }
+        }
+
+        return $empeche;
+    }
+
+    /** @param list<array{detail: string}> $empeche */
+    private static function refuserLaMontee(array $empeche): void
+    {
+        if ($empeche !== []) {
+            throw new \LogicException(
+                'SelfModerate : monter() ne peut pas monter cette base — ' . implode(' ; ', array_column($empeche, 'detail')) . '. Rien n\'a été écrit.'
+            );
+        }
+    }
+
+    /**
+     * Sur un schéma complet, ce que la base dit et que `monter()` ne répare pas :
+     * les désaccords d'une reprise oubliée, un ban automatique sans le signal que
+     * l'arbitre lit, une colonne ajoutée sans ses valeurs, l'index de la paire que
+     * la configuration posée demanderait.
+     *
+     * @return list<array{etape: string, objet: string, fait: bool, comptes?: int, detail: string}>
+     */
+    private static function constatsDeMontee(PDO $pdo): array
+    {
+        $compter = static fn (string $comptes): int => (int) $pdo->query('SELECT COUNT(*) FROM (' . $comptes . ')')->fetchColumn();
+        $constats = [];
+        foreach ([
+            'signaux'    => 'des comptes ont une case de signalement ouverte et aucun signal : la reprise des signaux manque (Moderate::migrerSignaux()), '
+                            . 'ou un écrivain d\'avant la 0.7.0 écrit encore',
+            'peines'     => 'des bans en cours n\'ont pas de peine ouverte : Moderate::migrerBans()',
+            'orpheline'  => 'des peines ouvertes n\'ont plus de ban en cours, fermé hors du moteur : Moderate::migrerBans()',
+            'divergente' => 'des peines ouvertes ne disent plus le ban en cours, modifié hors du moteur : Moderate::migrerBans()',
+        ] as $reprise => $detail) {
+            $n = $compter(self::DESACCORDS[$reprise]);
+            if ($n > 0) {
+                $constats[] = ['etape' => 'constat', 'objet' => 'reprise_' . $reprise, 'fait' => false, 'comptes' => $n, 'detail' => $detail];
+            }
+        }
+        $n = $compter(
+            "SELECT m.account_id FROM member_moderation m
+              WHERE m.ban_origine = 'auto' AND m.banned_until > " . self::maintenant() . "
+                AND NOT EXISTS (SELECT 1 FROM mod_signaux s WHERE s.account_id = m.account_id AND s.cause = 'ban_auto')"
+        );
+        if ($n > 0) {
+            $constats[] = ['etape' => 'constat', 'objet' => 'bans_sans_signal', 'fait' => false, 'comptes' => $n, 'detail' =>
+                'des bans automatiques en cours n\'ont pas leur signal, que l\'arbitre lit : la reprise des signaux manque (Moderate::migrerSignaux())'];
+        }
+        $n = $compter(
+            'SELECT m.account_id FROM member_moderation m
+              WHERE m.chute_soldee_le > 0 AND m.chute_soldee_vote = 0
+                AND EXISTS (SELECT 1 FROM mod_votes v WHERE v.created_at <= m.chute_soldee_le)'
+        );
+        if ($n > 0) {
+            $constats[] = ['etape' => 'constat', 'objet' => 'chutes_sans_vote_solde', 'fait' => false, 'comptes' => $n, 'detail' =>
+                'des chutes soldées n\'ont pas leur vote soldé, quand des votes les précèdent : la colonne chute_soldee_vote a été ajoutée sans ses valeurs '
+                . '(README, « Installer et monter »)'];
+        }
+        try {
+            $n = $compter(
+                'SELECT v.id FROM mod_votes v JOIN accounts a ON a.id = v.voter_id
+                  WHERE v.voter_created_at IS NULL AND ' . self::dateDeCompteEnSql('a.created_at')
+            );
+        } catch (\PDOException) {
+            $n = 0;
+        }
+        if ($n > 0) {
+            $constats[] = ['etape' => 'constat', 'objet' => 'votes_sans_date', 'fait' => false, 'comptes' => $n, 'detail' =>
+                'des votes n\'ont pas la date de création de leur votant, que son compte porte : la colonne voter_created_at a été ajoutée sans ses valeurs '
+                . '(README, « Installer et monter »)'];
+        }
+        if (self::$config !== null && self::$config->quorumAuxSeuils && self::$config->messagerie === Messagerie::DM) {
+            try {
+                self::exigerIndexPaire($pdo);
+            } catch (\LogicException | \PDOException $e) {
+                $constats[] = ['etape' => 'constat', 'objet' => 'index_dm', 'fait' => false, 'detail' => $e->getMessage()];
+            }
+        }
+
+        return $constats;
     }
 
     /**
