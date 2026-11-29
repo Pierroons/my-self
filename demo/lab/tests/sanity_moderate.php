@@ -3661,7 +3661,9 @@ $votes100 === ['un' => 'passé', 'deux' => 'passé'] && $tranche100 === 1 && $ca
     ], JSON_UNESCAPED_UNICODE));
 
 // ── 101. ⭐ Le balayage ne s'arrête pas sur une reprise oubliée ────────────────
-// Il la saute, referme les peines qui la suivent, et la lève en fin de passe.
+// Il la saute, referme les peines qui la suivent, et la lève en fin de passe. Quorum
+// allumé, la passe relit ensuite les quorums tenus : le compte fautif, relu le premier,
+// y est sauté de même, et le signal périmé du compte relu après lui tombe.
 $journalAvant101 = Moderate::journal();
 $journal101 = new JournalDeBanc();
 Moderate::setJournal($journal101);
@@ -3680,6 +3682,12 @@ planterSignal($pdo, $avant101, 'ban_auto');
 planterSignal($pdo, $apres101, 'ban_auto');
 $pdo->prepare("UPDATE member_moderation SET needs_review = 1, review_reason = 'ban_auto' WHERE account_id = ?")
     ->execute([$fautif101]);
+$relu101 = membre($pdo, 'relu-101');
+planterSignal($pdo, $relu101, 'quorum_tenu');
+foreach ([$fautif101 => 20, $relu101 => 10] as $id101 => $recul101) {
+    $pdo->prepare('UPDATE member_moderation SET soutien_lu_le = ? WHERE account_id = ?')->execute([time() - $recul101, $id101]);
+}
+Moderate::setConfig(configBanc(quorumAuxSeuils: true));
 $leve101 = null;
 try {
     Moderate::balayerBansEchus($pdo);
@@ -3687,6 +3695,7 @@ try {
     $leve101 = $e101->getMessage();
 }
 $fins101 = array_map(static fn (int $id): int => count($journal101->de($id, 'ban_fin')), [$avant101, $fautif101, $apres101]);
+$tenu101 = in_array('quorum_tenu', causes($pdo, $relu101), true);
 reprendreLeCompte($pdo, $fautif101);
 try {
     Moderate::balayerBansEchus($pdo);
@@ -3694,11 +3703,12 @@ try {
     $leve101 .= ' — puis, après la reprise : ' . $e101->getMessage();
 }
 $repris101 = count($journal101->de($fautif101, 'ban_fin'));
+Moderate::setConfig(configBanc());
 Moderate::setJournal($journalAvant101);
-$fins101 === [1, 0, 1] && str_contains((string) $leve101, "compte $fautif101 ") && $repris101 === 1
-    ? ok('⭐ le balayage saute le compte qui attend sa reprise, referme les peines qui le suivent, et le nomme en fin de passe')
+$fins101 === [1, 0, 1] && !$tenu101 && str_contains((string) $leve101, "compte $fautif101 ") && $repris101 === 1
+    ? ok('⭐ le balayage saute le compte qui attend sa reprise, referme les peines qui le suivent, relit les quorums tenus, et le nomme en fin de passe')
     : nok('⭐ une reprise oubliée arrête le balayage : ' . json_encode([
-        'fins' => $fins101, 'levee' => $leve101, 'apres_reprise' => $repris101,
+        'fins' => $fins101, 'signal_relu_garde' => $tenu101, 'levee' => $leve101, 'apres_reprise' => $repris101,
     ], JSON_UNESCAPED_UNICODE));
 
 // ── 103. ⭐ Un compte refusé à chaque passe ne retient pas les signalés qui le suivent ─
@@ -9614,9 +9624,12 @@ array_column($lu264, 0) === ['indécise, signalée, réputation 4', 'indécise, 
 // entre deux critiques : le signal se pose, et la composition dit le sens illisible. Sept
 // critiques qui ont aussi voté pour ne sont pas des soutiens : ni signal, ni point rendu.
 // Sept critiques dont deux liés : six voix, pas de signal ; un huitième vote dans la
-// tranche, sans recherche ; le balayage de la tranche suivante pose le signal. Soixante
-// et un jours plus tard, le balayage le fait tomber : plus aucun critique n'est lu.
-$t265 = time() + 120;
+// tranche, sans recherche ; la passe de balayage de la tranche suivante, une minute
+// plus tard, refait la recherche sans attendre une tranche entière, et pose le signal.
+// Soixante et un jours plus tard, elle le fait tomber : plus aucun critique n'est lu.
+// L'heure du cas est à trente secondes de la fin d'une tranche de service.
+$p265 = configService()->balayagePeriodeSecondes;
+$t265 = (intdiv(time() + 120, $p265) + 1) * $p265 - 30;
 horlogeRendue($pdo, static function () use (&$t265): int { return $t265; });
 $journal265 = dirname((string) getenv('LAB_DB_PATH')) . '/erreurs-265.log';
 $journalAvant265 = ini_set('error_log', $journal265);
@@ -9668,7 +9681,7 @@ try {
         $soutenir($tardif, 'soutien-265-u', 1);
         $critiquer($tardif, [membre($pdo, 'critique-265-huitieme')]);
         $dansLaTranche = $tenu($tardif);
-        $t265 += Moderate::config()->balayagePeriodeSecondes + 1;
+        $t265 += 60;
         $ailleurs('a');
         $auBalayage = $tenu($tardif);
         $t265 += 61 * 86400;
@@ -9827,6 +9840,102 @@ try {
 $lu269 === [true, 'riposte', 1]
     ? ok('⭐ un banni revenu qui riposte contre son critique voit les deux votes tomber, et son épisode reste compté')
     : nok('⭐ un croisement efface la récidive : ' . json_encode($lu269, JSON_UNESCAPED_UNICODE));
+
+// ── 270. ⭐ Un vote n'inscrit pas la fin de peine d'un tiers dans sa transaction ────
+// Un compte dont le ban est échu sans que sa fin soit inscrite, et que la relecture des
+// quorums tenus retient. Un vote pris dans la transaction d'un hôte, premier de sa
+// tranche, puis annulé par l'hôte : aucune fin de peine n'est au journal, qui ne se
+// défait pas. Le compte l'inscrit ensuite lui-même, une fois.
+$t270 = time() + 120;
+horlogeRendue($pdo, static function () use (&$t270): int { return $t270; });
+try {
+    $lu270 = sousQuorum(static function (JournalDeBanc $journal) use ($pdo, &$t270): array {
+        $tiers = membre($pdo, 'tiers-270');
+        [$votant, $cible, $autre] = [membre($pdo, 'votant-270'), membre($pdo, 'cible-270'), membre($pdo, 'autre-270')];
+        Moderate::adminBan($pdo, $tiers, idDe($pdo, 'arbitre-banc'), motif(), 600);
+        $pdo->prepare('UPDATE member_moderation SET soutien_lu_le = ? WHERE account_id = ?')->execute([$t270, $tiers]);
+        $t270 += 601;
+        $pdo->exec('DELETE FROM mod_sweeps');
+        $pdo->beginTransaction();
+        Moderate::applyVote($pdo, $votant, 'member', $cible, -1, motif(), 'agressif');
+        $pdo->rollBack();
+        $annule = count($journal->de($tiers, 'ban_fin'));
+        Moderate::applyVote($pdo, $tiers, 'member', $autre, 1);
+
+        return [$annule, count($journal->de($tiers, 'ban_fin')), Moderate::getReputation($pdo, $tiers)['banned']];
+    });
+} catch (Throwable $t270e) {
+    $lu270 = ['exception' => get_class($t270e) . ' : ' . $t270e->getMessage()];
+} finally {
+    if ($pdo->inTransaction()) {
+        $pdo->rollBack();
+    }
+    horlogeRendue($pdo);
+}
+$lu270 === [0, 1, false]
+    ? ok('⭐ un vote annulé par son hôte ne laisse au journal aucune fin de peine d\'un tiers ; le compte inscrit ensuite la sienne, une fois')
+    : nok('⭐ un vote inscrit la fin de peine d\'un tiers dans sa transaction : ' . json_encode($lu270, JSON_UNESCAPED_UNICODE));
+
+// ── 271. ⭐ Les points des soutiens comptent tant qu'ils sont au score ──────────────
+// En service, sur un hôte où les votes survivent au compte. Sept soutiens tiennent le
+// score devant sept critiques sans lien : le signal est posé. Les soutiens suppriment
+// leur compte : leurs points sont toujours au score, la passe de balayage garde le
+// signal, et la composition dit ce qu'ils ont rendu sans les compter pour des voix. Un
+// critique d'avant une chute soldée qui vote pour ensuite est un soutien : son vote
+// d'avant le solde ne fait plus son solde.
+$fk271 = (int) $pdo->query('PRAGMA foreign_keys')->fetchColumn();
+$t271 = time() + 120;
+horlogeRendue($pdo, static function () use (&$t271): int { return $t271; });
+$partis271 = '';
+try {
+    $lu271 = sousConfig(configService(), static function () use ($pdo, &$t271, &$partis271): array {
+        $tenu = static fn (int $id): bool => in_array('quorum_tenu', causes($pdo, $id), true);
+        $cible = membre($pdo, 'cible-271');
+        poserReputation($pdo, $cible, 5);
+        $soutiens = membres($pdo, 'soutien-271', 7);
+        foreach ($soutiens as $s) {
+            Moderate::applyVote($pdo, $s, 'member', $cible, 1);
+        }
+        foreach (membres($pdo, 'critique-271', 7) as $c) {
+            Moderate::applyVote($pdo, $c, 'member', $cible, -1, motif(), 'agressif');
+        }
+        $pose = $tenu($cible);
+        $partis271 = implode(',', $soutiens);
+        $pdo->exec('PRAGMA foreign_keys = OFF');
+        $pdo->exec("DELETE FROM accounts WHERE id IN ($partis271)");
+        $t271 += 60;
+        // D'autres cas ont déjà balayé des tranches à venir : celle du vote est rendue.
+        $pdo->exec('DELETE FROM mod_sweeps');
+        Moderate::applyVote($pdo, membre($pdo, 'balai-271'), 'member', membre($pdo, 'ailleurs-271'), -1, motif(), 'agressif');
+        $camp = Moderate::compositionSoutiens($pdo, $cible, $t271);
+
+        $soldee = membre($pdo, 'cible-271-soldee');
+        $versatile = membre($pdo, 'versatile-271');
+        $apres = sousJournal(static function () use ($pdo, $soldee, $versatile, &$t271): array {
+            Moderate::applyVote($pdo, $versatile, 'member', $soldee, -1, motif(), 'agressif');
+            Moderate::adminBan($pdo, $soldee, idDe($pdo, 'arbitre-banc'), motif(), 600);
+            Moderate::adminPardon($pdo, $soldee, idDe($pdo, 'arbitre-banc'), motif());
+            Moderate::applyVote($pdo, $versatile, 'post', message($pdo, $soldee, 'fil 271'), 1);
+            $camp = Moderate::compositionSoutiens($pdo, $soldee, $t271);
+
+            return [$camp['votants'], $camp['rendu']];
+        });
+
+        return ['pose' => $pose, 'garde' => $tenu($cible), 'camp' => [$camp['votants'], $camp['rendu']], 'solde' => $apres];
+    });
+} catch (Throwable $t271e) {
+    $lu271 = ['exception' => get_class($t271e) . ' : ' . $t271e->getMessage()];
+} finally {
+    if ($partis271 !== '') {
+        $pdo->exec("DELETE FROM mod_votes WHERE voter_id IN ($partis271)");
+        $pdo->exec("DELETE FROM member_moderation WHERE account_id IN ($partis271)");
+    }
+    $pdo->exec('PRAGMA foreign_keys = ' . ($fk271 === 1 ? 'ON' : 'OFF'));
+    horlogeRendue($pdo);
+}
+$lu271 === ['pose' => true, 'garde' => true, 'camp' => [0, 7], 'solde' => [1, 1]]
+    ? ok('⭐ des soutiens qui suppriment leur compte tiennent encore le score : quorum_tenu reste, la composition dit leurs points sans leurs voix ; un vote d\'avant une chute soldée ne fait plus le solde de son auteur')
+    : nok('⭐ des soutiens supprimés font taire quorum_tenu, ou le rendu ignore la chute soldée : ' . json_encode($lu271, JSON_UNESCAPED_UNICODE));
 
 // ── Fin 1. ⭐ En fin de banc : un état et son signal vont ensemble, la case dit la table ─
 // Une transition qui oublierait de lever son signal le laisserait orphelin ; un

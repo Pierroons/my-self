@@ -97,12 +97,13 @@ class Moderate
      * et `etatDuSite()` dit quand l'horloge est en deçà (`horloge_en_retard`, avec
      * l'écart). Pendant un recul, ce qui court déjà — un ban, une convalescence, une
      * suspension, une trêve — dure l'écart en plus, un ban lu fini peut se relire en
-     * cours, et un compte créé pendant l'avance ne vote pas avant que l'horloge
-     * l'ait rattrapé. Ce qui ordonne les votes entre eux ne lit pas l'horloge : une
-     * chute soldée se borne par l'identifiant de son dernier vote. Une horloge qui
-     * avance trop ne se voit pas. Une démonstration qui remonte le temps vide
-     * `mod_horloge`, sans quoi l'état du site dit son horloge en retard jusqu'à ce
-     * qu'elle ait rattrapé l'instant inscrit.
+     * cours, un compte créé pendant l'avance ne vote pas avant que l'horloge l'ait
+     * rattrapé, et les fenêtres des voix, de la part et des plafonds gardent les
+     * votes de l'avance l'écart en plus. Ce qui ordonne les votes entre eux ne lit
+     * pas l'horloge : une chute soldée se borne par l'identifiant de son dernier
+     * vote. Une horloge qui avance trop ne se voit pas. Une démonstration qui
+     * remonte le temps vide `mod_horloge`, sans quoi l'état du site dit son horloge
+     * en retard jusqu'à ce qu'elle ait rattrapé l'instant inscrit.
      */
     private static $horloge = null;
 
@@ -741,7 +742,8 @@ class Moderate
 
     /**
      * Inscrit en une passe ce que le temps a fait : les peines échues, au journal
-     * d'abord, et les convalescences dues. Pour un planificateur, la console d'un
+     * d'abord, et les convalescences dues ; puis relit les quorums tenus par des
+     * soutiens (`relireQuorumsTenus()`). Pour un planificateur, la console d'un
      * arbitre — qui lit la base et l'appelle avant de la lire — et le filet du
      * vote (`applyVote()`). Sans eux, une fin s'inscrit à la première écriture
      * qui touche le compte ; la lecture la montre dès l'échéance.
@@ -800,6 +802,7 @@ class Moderate
                 $clos++;
             }
         }
+        $sansReprise = self::relireQuorumsTenus($pdo, $limite, $sansReprise);
         if ($sansReprise !== null) {
             throw $sansReprise;
         }
@@ -1611,8 +1614,8 @@ class Moderate
      *
      * Deux agrégats d'abord — le nombre de critiques à solde négatif, ce que les
      * soutiens ont rendu au score sur la même fenêtre —, puis la recherche des voix,
-     * une fois par cible et par tranche de balayage (`soutien_lu_le`) ; le balayage
-     * de la tranche la refait (`$relire`), pour un quorum atteint depuis. Une date de
+     * une fois par cible et par tranche de balayage (`soutien_lu_le`) ; la passe de
+     * balayage la refait (`$relire`), pour un quorum atteint depuis. Une date de
      * `dm` illisible pose le signal : le moteur ne sait pas qui est lié, et l'arbitre
      * le lit dans la composition. Le signal tombe quand un agrégat ne tient plus, à
      * une recherche qui ne trouve plus le quorum, et sous le seuil du vote, où la
@@ -1641,7 +1644,7 @@ class Moderate
         $lu->execute([$accountId]);
         $dernier = (int) $lu->fetchColumn();
         $lu->closeCursor();
-        if (!$relire && $t - $dernier >= 0 && $t - $dernier < self::config()->balayagePeriodeSecondes) {
+        if (!$relire && $t - $dernier < self::config()->balayagePeriodeSecondes) {
             return;
         }
         $pdo->prepare('UPDATE member_moderation SET soutien_lu_le = ? WHERE account_id = ?')->execute([$t, $accountId]);
@@ -1654,44 +1657,56 @@ class Moderate
     }
 
     /**
-     * Au balayage du site (`detecter()` sans cible : le premier vote négatif de sa
-     * tranche, ou le passage d'un planificateur), les comptes qui portent
-     * `quorum_tenu` et ceux dont la dernière recherche a moins de deux tranches se
-     * relisent, les plus anciennement lus d'abord : un signal qui ne tient plus tombe
-     * sans attendre un vote sur ce compte, et un quorum atteint après la recherche de
-     * sa tranche se pose. Le compte du vote en cours (`$sauf`) se lit par son propre
-     * chemin. Borné par `balayageFiletMax` : une recherche des voix par compte relu.
-     * Un refus sur un compte relu ne défait pas le vote d'un tiers, et le saute
-     * (`surAutrui()`).
-     *
-     * @param list<array{compte: int, raison: string}> $sautes
+     * En fin de passe (`balayerBansEchus()` : le filet du vote, un planificateur,
+     * la console), les comptes qui portent `quorum_tenu` et ceux dont la dernière
+     * recherche a moins de deux tranches se relisent, les plus anciennement lus
+     * d'abord : un signal qui ne tient plus tombe sans attendre un vote sur ce compte,
+     * et un quorum atteint après la recherche de sa tranche se pose. Une recherche
+     * des voix par compte relu, `$limite` comptes au plus, chacun dans sa
+     * transaction. La réputation se lit sans rien inscrire : ni fin de peine, ni
+     * point de convalescence, que la passe a déjà inscrits pour les comptes dus.
+     * Un compte dont la reprise manque est sauté. La première reprise manquante de
+     * la passe — `$sansReprise`, sinon celle rencontrée ici — est rendue, que la
+     * passe lève à sa fin : un compte qui attend sa reprise n'empêche pas de relire
+     * les autres.
      */
-    private static function relireQuorumsTenus(PDO $pdo, ?int $sauf, array &$sautes): void
+    private static function relireQuorumsTenus(PDO $pdo, int $limite, ?RepriseManquante $sansReprise): ?RepriseManquante
     {
-        if (!self::config()->quorumAuxSeuils) {
-            return;
+        if (!self::config()->quorumAuxSeuils || $limite <= 0) {
+            return $sansReprise;
         }
+        $t = self::maintenant();
         $stmt = $pdo->prepare(
             "SELECT m.account_id FROM member_moderation m
-              WHERE m.account_id <> ?
-                AND (m.soutien_lu_le >= ? OR EXISTS (SELECT 1 FROM mod_signaux s WHERE s.account_id = m.account_id AND s.cause = 'quorum_tenu'))
+              WHERE m.soutien_lu_le >= :depuis
+                 OR EXISTS (SELECT 1 FROM mod_signaux s WHERE s.account_id = m.account_id AND s.cause = 'quorum_tenu')
            ORDER BY m.soutien_lu_le
-              LIMIT " . (int) self::config()->balayageFiletMax
+              LIMIT :n"
         );
-        $stmt->execute([$sauf ?? 0, self::maintenant() - 2 * self::config()->balayagePeriodeSecondes]);
+        $stmt->bindValue('depuis', $t - 2 * self::config()->balayagePeriodeSecondes, PDO::PARAM_INT);
+        $stmt->bindValue('n', $limite, PDO::PARAM_INT);
+        $stmt->execute();
         foreach (array_map('intval', $stmt->fetchAll(PDO::FETCH_COLUMN)) as $id) {
-            self::surAutrui($id, $sauf, static function () use ($pdo, $id): bool {
-                self::quorumTenu($pdo, $id, self::etat($pdo, $id)['reputation'], relire: true);
-
-                return true;
-            }, $sautes);
+            try {
+                self::transaction($pdo, static function () use ($pdo, $id, $t): void {
+                    $reputation = (int) self::avancer(self::ligne($pdo, $id), $t)['ligne']['reputation'];
+                    self::quorumTenu($pdo, $id, $reputation, relire: true);
+                });
+            } catch (RepriseManquante $e) {
+                $sansReprise ??= $e;
+            }
         }
+
+        return $sansReprise;
     }
 
     /**
      * Ce que les soutiens ont rendu au score sur la fenêtre des voix : l'effet des
-     * votes positifs des votants dont le solde est positif — les mêmes que compte
-     * `compositionSoutiens()`. Un critique qui a aussi voté pour n'est pas un soutien.
+     * votes positifs des votants dont le solde est positif, depuis la dernière chute
+     * soldée. Un critique qui a aussi voté pour n'est pas un soutien. Un soutien dont
+     * le compte n'existe plus ne fait pas de voix (`compositionSoutiens()`), mais ses
+     * points sont au score : ils comptent ici, sans quoi des soutiens qui se
+     * suppriment feraient taire `quorum_tenu` en tenant toujours le score.
      */
     private static function renduParLesSoutiens(PDO $pdo, int $accountId, int $t): int
     {
@@ -1702,7 +1717,6 @@ class Moderate
                    FROM mod_votes v
                   WHERE v.target_author = ? AND v.blocked = 0 AND v.effet IS NOT NULL AND v.created_at BETWEEN ? AND ?
                     AND v.id > ?
-                    AND EXISTS (SELECT 1 FROM accounts a WHERE a.id = v.voter_id)
                GROUP BY v.voter_id
                  HAVING SUM(v.value) > 0)'
         );
@@ -2355,13 +2369,6 @@ class Moderate
             }
             $salves[] = ['target_author' => $author, 'voters' => array_keys($best)];
         }
-        // Le balayage du site relit aussi les quorums tenus par des soutiens.
-        if ($seulement === null) {
-            self::transaction($pdo, static function () use ($pdo, $voteSur, &$sautes): void {
-                self::relireQuorumsTenus($pdo, $voteSur, $sautes);
-            });
-        }
-
         return [
             'pack_detected'    => false,
             'cancelled_votes'  => 0,

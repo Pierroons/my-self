@@ -630,6 +630,12 @@ final class Db
         ] as $col => $type) {
             if (!in_array($col, $cols, true)) {
                 self::$pdo->exec("ALTER TABLE member_moderation ADD COLUMN $col $type");
+                if ($col === 'chute_soldee_vote') {
+                    // Une chute soldée avant la colonne garde son solde : le dernier vote inscrit à sa date.
+                    self::$pdo->exec('UPDATE member_moderation SET chute_soldee_vote =
+                                          (SELECT COALESCE(MAX(v.id), 0) FROM mod_votes v WHERE v.created_at <= member_moderation.chute_soldee_le)
+                                       WHERE chute_soldee_le > 0 AND chute_soldee_vote = 0');
+                }
             }
         }
 
