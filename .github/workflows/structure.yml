@@ -106,7 +106,32 @@ jobs:
           # header, et se lie au runtime par `-l:libargon2.so.1`. Le `-dev` ne fournirait
           # que `argon2.h`, qui n'est pas inclus, et le lien `libargon2.so`, que la
           # machine cible n'a pas. L'installer rendrait l'épreuve plus facile que le réel.
-          sudo apt-get install -y -qq cryptsetup-bin python3-argon2 libargon2-1
+          # 🔑 **Réessayé, et un échec qui NOMME son côté.** Le 11/11/2026,
+          # `azure.archive.ubuntu.com` était injoignable : cette étape a rougi, donc
+          # `transverse`, donc `structure`, donc le contrôle exigé sur `main` — sans que le
+          # code soit en cause, et c'est l'inverse de ce qu'un contrôle établit.
+          # Décision de Pierroons du 23/11/2026, sur trois mesures : **pas d'image de CI**.
+          # Elle figerait des paquets que `trivy` ne regarde pas — il scanne les dépendances
+          # du dépôt, pas l'environnement du job —, et ce dépôt a déjà payé une image dont
+          # plus rien ne reconstruisait (CHANGELOG du 28/09 : quatre tags passés sans rebuild,
+          # `latest` servant un mois une image antérieure à trois correctifs). Et la panne est
+          # un incident, pas une fréquence : 55 succès sur les 60 derniers runs de `structure`,
+          # les deux échecs du miroir tenant à une seule journée.
+          # ⚠️ **Non concluant n'est PAS vert** : l'étape échoue quand même. Elle dit seulement
+          # de quel côté chercher — la dépendance externe, pas le banc. Un vert ici voudrait
+          # dire « mesuré », et rien ne l'aurait été.
+          paquets="cryptsetup-bin python3-argon2 libargon2-1"
+          pose=0
+          for essai in 1 2 3; do
+            if sudo apt-get install -y -qq $paquets; then pose=1; break; fi
+            echo "::warning::outils LUKS non installés (essai $essai sur 3) — nouvelle tentative"
+            sleep $((essai * 15))
+          done
+          [ "$pose" = 1 ] || {
+            echo "::error::NON CONCLUANT — $paquets introuvables après 3 essais."
+            echo "::error::Chercher du côté de la dépendance externe (miroir apt), pas des bancs : rien n'a été mesuré ici."
+            exit 1
+          }
           # Le runtime nommé, parce que son absence se lit mieux ici qu'en erreur de linker :
           # sans lui, le keyscript ne pourrait pas dériver à l'amorçage.
           ls /usr/lib/*/libargon2.so.1 >/dev/null 2>&1 \
@@ -397,7 +422,20 @@ jobs:
           # C'est l'installation qui porte la propriété qu'on veut, pas la
           # fraîcheur de tous les index — elle reste donc bloquante.
           sudo apt-get update -qq || echo "::warning::index apt partiel — l'installation reste bloquante"
-          sudo apt-get install -y -qq nginx-light
+          # Même réessai et même échec non concluant que pour les outils LUKS, et pour la même
+          # raison : ce job porte DEUX installations, donc deux prises sur un miroir tiers.
+          # N'en traiter qu'une laisserait l'autre éteindre le contrôle exigé sur `main`.
+          pose=0
+          for essai in 1 2 3; do
+            if sudo apt-get install -y -qq nginx-light; then pose=1; break; fi
+            echo "::warning::nginx-light non installé (essai $essai sur 3) — nouvelle tentative"
+            sleep $((essai * 15))
+          done
+          [ "$pose" = 1 ] || {
+            echo "::error::NON CONCLUANT — nginx-light introuvable après 3 essais."
+            echo "::error::Chercher du côté de la dépendance externe (miroir apt), pas des gabarits : rien n'a été mesuré ici."
+            exit 1
+          }
 
       - name: Garde-fou — les gabarits de vhost sont syntaxiquement valides
         run: bash scripts/check-vhost.sh
@@ -444,6 +482,62 @@ jobs:
                  echo "::error::le banc a rougi, mais PAS sur le cas de la clé changée"
                  exit 1; }
           echo "✓ le banc rougit, et il rougit SUR LA CLÉ CHANGÉE"
+
+      # Les freins du lab se posent route par route, dans le vhost : une route
+      # oubliée n'a ni file ni refus d'origine, et rien ne le dit. Ce banc sert le
+      # gabarit par un nginx jetable et lit au journal ce que nginx a fait de chaque
+      # route — il ne rejoue pas les `location`, il les fait jouer.
+      - name: Garde-fou — chaque route du lab est derrière ses freins
+        run: |
+          sortie=$(bash deploy/ctf-s2/tests/test_freins_vhost.sh)
+          echo "$sortie"
+          # Le compte est écrit en dur : c'est un inventaire, pas un seuil.
+          echo "$sortie" | grep -qF '✅ 8/8 — chaque route du lab est derrière ses freins' \
+            || { echo "::error::le banc des freins n'a pas établi ses 8 propriétés"; exit 1; }
+
+      - name: Canari — le banc des freins rougit sur chacun des quatre défauts qu'on lui plante
+        run: |
+          # @plante
+          # Quatre plantations, chacune sur une copie du gabarit dans /tmp : le dépôt
+          # n'est pas modifié. Chacune doit faire rougir le banc SUR SA LIGNE — un
+          # banc qui ne démarre plus rougit aussi, et ne prouverait rien.
+          planter() {   # planter <nom> <programme awk> <ligne rouge exigée>
+            awk "$2" deploy/ctf-s2/nginx-ctf.conf > /tmp/gabarit-"$1".conf
+            cmp -s deploy/ctf-s2/nginx-ctf.conf "/tmp/gabarit-$1.conf" \
+              && { echo "::error::la plantation « $1 » n'a rien changé — ce canari ne prouve rien"; exit 1; }
+            if sortie=$(GABARIT="/tmp/gabarit-$1.conf" bash deploy/ctf-s2/tests/test_freins_vhost.sh 2>&1); then
+              echo "$sortie"
+              echo "::error::le banc reste VERT alors que le défaut « $1 » est planté"
+              exit 1
+            fi
+            echo "$sortie" | grep -qF "$3" \
+              || { echo "$sortie"; echo "::error::le banc a rougi, mais PAS sur « $3 »"; exit 1; }
+            echo "✓ $1 : le banc rougit sur « $3 »"
+          }
+          # Les deux blocs qui n'exécutent que le chemin demandé redeviennent ceux
+          # d'avant — le snippet du paquet, qui découpe le chemin — et le refus placé
+          # en tête disparaît.
+          planter reste-de-chemin '
+            /location ~ \\\.php\/ \{ return 404; \}/ { next }
+            /^        try_files \$uri =404;$/ { next }
+            /^        include fastcgi\.conf;$/ { print "        include snippets/fastcgi-php.conf;"; next }
+            { print }' \
+            "❌ un reste de chemin n'atteint jamais PHP"
+          planter origine-tierce '
+            /^    if \(\$appel_tiers\) \{ return 403; \}$/ { next }
+            { print }' \
+            "❌ un appel d'API venu d'un autre site"
+          # Une faute de frappe dans la table des origines : plus aucun navigateur
+          # n'est reconnu comme une page du lab, et toute l'API lui rend 403.
+          planter origine-du-lab '
+            { sub(/\(same-origin\|none\)/, "(same_origin|none)"); print }' \
+            "❌ un appel d'API parti d'une page du lab atteint PHP"
+          # La connexion perd sa part par fournisseur : un bloc loué redevient
+          # autant de files que de préfixes.
+          planter part-du-fournisseur '
+            /zone=lab_calcul_fournisseur burst/ && !fait { fait = 1; next }
+            { print }' \
+            "❌ tout bloc qui confie aux ouvriers qui hachent compte par préfixe ET par fournisseur"
 
       - name: Garde-fou — la bibliothèque sur le schéma de bi-self-duo
         run: php demo/bi-self-duo/tests/equivalence_selfrecover.php
@@ -758,6 +852,66 @@ jobs:
           echo "✓ le banc rougit, et il rougit SUR LE SHELL — pas sur un contretemps"
           echo "✓ le banc rougit, et sur le cas de la sauvegarde périmée"
 
+      - name: Garde-fou — la clé d'amorçage se pose lisible, et une ligne illisible est refusée
+        run: |
+          # Jusqu'à la 0.6.2, install.sh et INSTALL.md (§8b) posaient une VIRGULE entre
+          # les options et la clé : le type de clé était lu comme une option, la ligne ne
+          # désignait plus aucune clé, et la machine restait injoignable au démarrage.
+          # Le contre-témoin d'install.sh comptait des motifs et la laissait passer.
+          # cle-amorcage.sh assemble la ligne et la relit avant tout remplacement.
+          sortie=$(bash self-security/selfrecover-luks/tests/test_cle_amorcage.sh)
+          echo "$sortie"
+          # Compte en dur : un `N/N` dirait que les cas joués passent, jamais
+          # qu'aucun n'a disparu.
+          echo "$sortie" | grep -qE '^✅ 25/25 ' \
+            || { echo "::error::le banc de la clé d'amorçage n'a pas joué ses 25 cas"; exit 1; }
+
+      - name: Canari — le banc de la clé d'amorçage rougit si la virgule revient
+        run: |
+          # @plante
+          # Le défaut de la 0.6.2, replanté dans une copie : la virgule entre les
+          # options et la clé nue. Le banc doit cesser de passer, et sur ce cas-là.
+          C=self-security/selfrecover-luks/cle-amorcage.sh
+          sed 's|printf \x27%s %s\\n\x27 "$options"|printf \x27%s,%s\\n\x27 "$options"|' "$C" > /tmp/cle-virgule.sh
+          grep -qF "printf '%s,%s\\n' \"\$options\"" /tmp/cle-virgule.sh \
+            || { echo "::error::la plantation n'a pas pris — ce canari ne prouve rien"; exit 1; }
+          bash -n /tmp/cle-virgule.sh \
+            || { echo "::error::la version plantée ne compile pas — le rouge viendrait de la syntaxe"; exit 1; }
+          if sortie=$(CLE=/tmp/cle-virgule.sh \
+               bash self-security/selfrecover-luks/tests/test_cle_amorcage.sh 2>&1); then
+            echo "$sortie"
+            echo "::error::le banc reste VERT alors que la virgule est revenue"
+            exit 1
+          fi
+          echo "$sortie" | grep -q '❌ clé nue : les options, UNE espace' \
+            || { echo "$sortie"
+                 echo "::error::rouge, mais pas sur la ligne à virgule"
+                 exit 1; }
+          echo "✓ le banc rougit, et il rougit SUR LA VIRGULE"
+
+      - name: Canari — le banc de la clé d'amorçage rougit si la relecture laisse tout passer
+        run: |
+          # @plante
+          # Une relecture qui n'arrête rien laisserait install.sh remplacer le fichier
+          # par une ligne illisible. On la neutralise dans une copie.
+          C=self-security/selfrecover-luks/cle-amorcage.sh
+          sed 's#\[ -z "\$fautives" \] ||#true ||#' "$C" > /tmp/cle-laxiste.sh
+          grep -qF 'true || refus "ligne(s)' /tmp/cle-laxiste.sh \
+            || { echo "::error::la plantation n'a pas pris — ce canari ne prouve rien"; exit 1; }
+          bash -n /tmp/cle-laxiste.sh \
+            || { echo "::error::la version plantée ne compile pas — le rouge viendrait de la syntaxe"; exit 1; }
+          if sortie=$(CLE=/tmp/cle-laxiste.sh \
+               bash self-security/selfrecover-luks/tests/test_cle_amorcage.sh 2>&1); then
+            echo "$sortie"
+            echo "::error::le banc reste VERT alors que la relecture laisse tout passer"
+            exit 1
+          fi
+          echo "$sortie" | grep -q '❌ ⭐ la ligne à virgule de la 0.6.2 : refusée par verifier' \
+            || { echo "$sortie"
+                 echo "::error::rouge, mais pas sur la relecture de la ligne à virgule"
+                 exit 1; }
+          echo "✓ le banc rougit, et il rougit SUR LA RELECTURE"
+
       - name: Garde-fou — un seul plancher pour les secrets de déploiement
         run: bash scripts/check-plancher-secret.sh
 
@@ -1002,8 +1156,8 @@ jobs:
       - name: SelfDataGuard — sanity
         run: |
           declare -A total=(
-            [sanity_archive]=65 [sanity_audit]=35 [sanity_ceremony]=41 [sanity_conformance]=95 [sanity_escrow]=66
-            [sanity_facade]=139 [sanity_fields]=26 [sanity_keeper]=208 [sanity_keys]=27 [sanity_migration]=43 [sanity_primitives]=56
+            [sanity_archive]=121 [sanity_audit]=35 [sanity_ceremony]=41 [sanity_conformance]=114 [sanity_escrow]=66
+            [sanity_facade]=189 [sanity_fields]=26 [sanity_keeper]=208 [sanity_keys]=27 [sanity_migration]=43 [sanity_primitives]=56
             [sanity_storage]=68 [sanity_vault]=64 [sanity_vecteurs]=9
           )
           rc=0
@@ -1187,10 +1341,67 @@ jobs:
             $D/tests/sanity_archive.php 'a second freeze replaced the first'
           canari $D/src/Storage/SqliteAdapter.php "                'blind_index'  => \$f['blind_index']," "                'blind_index'  => null," \
             $D/tests/sanity_archive.php 'the archive did not keep the blind index'
-          canari $D/src/Storage/SqliteAdapter.php '                $taken[] = (string) $name;' '' \
-            $D/tests/sanity_archive.php 'the swap put back an index another account holds'
-          canari $D/src/SelfDataGuard.php '        $record = $this->sealedArchive($replacing->userId, $archiveId);' \
-            '        $record = $this->storage->loadArchive($replacing->userId, $archiveId)->record;' \
+          canari $D/src/Storage/SqliteAdapter.php "                \$field->execute([':bi' => self::LOST_INDEX . bin2hex(random_bytes(16))] + \$params);" \
+            '                throw new DuplicateIndexException([(string) $name]);' \
+            $D/tests/sanity_archive.php 'a value held by both accounts refused the swap'
+          canari $D/src/Storage/SqliteAdapter.php "                \$field->execute([':bi' => self::LOST_INDEX . bin2hex(random_bytes(16))] + \$params);" \
+            "                \$field->execute([':bi' => null] + \$params);" \
+            $D/tests/sanity_archive.php 'the taken index moved, or the field came back without a trace'
+          canari $D/src/Storage/SqliteAdapter.php '                                THEN selfdataguard_fields.blind_index' \
+            '                                THEN excluded.blind_index' \
+            $D/tests/sanity_archive.php 'a write without an index took the trace away'
+          canari $D/src/Storage/SqliteAdapter.php "                if (isset(\$data['blindIndex']) && \$this->reservedByAnother(" \
+            "                if (false && \$this->reservedByAnother(" \
+            $D/tests/sanity_archive.php "another account indexed a value the holder's archive keeps"
+          canari $D/src/Storage/SqliteAdapter.php "            \$this->refuseWhileFrozen(\$userId, 'the account is not erased, nothing of it is');" '' \
+            $D/tests/sanity_archive.php 'eraseAccount() of a frozen account went through'
+          canari $D/src/Storage/SqliteAdapter.php "            \$this->refuseWhileFrozen(\$userId, 'no archive of it is erased until the case is closed');" '' \
+            $D/tests/sanity_archive.php 'eraseArchive() erased an archive of a frozen account'
+          canari $D/src/Storage/SqliteAdapter.php '            $keep = $this->appliedLevel3($userId);' '            $keep = false;' \
+            $D/tests/sanity_archive.php "eraseAccount() erased the vault a swap set aside"
+          canari $D/src/Storage/SqliteAdapter.php '        if ($holdsLive) {' '        if (false) {' \
+            $D/tests/sanity_archive.php 'an account that held the value before 0.9.1 can no longer write its own field'
+          canari $D/src/Storage/SqliteAdapter.php '             WHERE a.archived_at > :since AND NOT EXISTS (' \
+            '             WHERE :since IS NOT NULL AND NOT EXISTS (' \
+            $D/tests/sanity_archive.php 'the reservation outlived the window: the recycled value stays refused'
+          canari $D/src/Storage/SqliteAdapter.php '             WHERE a.user_id IN (SELECT user_id FROM selfdataguard_vaults WHERE frozen_by IS NOT NULL) AND {$where}",' \
+            '             WHERE 0 AND {$where}",' \
+            $D/tests/sanity_archive.php 'a frozen account lost its reservation once the window was over'
+          canari $D/src/Storage/SqliteAdapter.php "        [\$escrowFields, \$fieldsRead] = self::keptEscrowFields(\$package['fields']);" \
+            "        [\$escrowFields, \$fieldsRead] = [array_map('strval', \$package['fields']['escrow']), true];" \
+            $D/tests/sanity_archive.php 'fields.escrow a string: the archive was refused'
+          canari $D/src/Storage/SqliteAdapter.php '            $this->purgeLive($generation->userId);
+                      $this->untieTickets($generation->userId);' '            $this->purgeLive($generation->userId);' \
+            $D/tests/sanity_archive.php 'after delete(), the tickets still name the account'
+          canari $D/src/SelfDataGuard.php "        return ['private' => \$private, 'escrow' => \$escrow, 'escrowUnreadable' => !\$read];" \
+            "        return ['private' => \$private, 'escrow' => \$escrow, 'escrowUnreadable' => \$record === false];" \
+            $D/tests/sanity_facade.php 'readArchive() did not mark the escrow unreadable'
+          canari $D/src/SelfDataGuard.php "        \$this->refuseWhileFrozen(\$userId, 'the account is not erased, nothing of it is');" '' \
+            $D/tests/sanity_facade.php 'eraseAccount() through a storage that erases under a freeze went through'
+          canari $D/src/SelfDataGuard.php "        \$this->refuseWhileFrozen(\$userId, 'no archive of it is erased until the case is closed');" '' \
+            $D/tests/sanity_facade.php 'eraseArchive() through a storage that erases under a freeze went through'
+          canari $D/src/Storage/SqliteAdapter.php "\"UPDATE selfdataguard_tickets SET user_id = '', archive_id = NULL WHERE user_id = :uid\"" \
+            "'UPDATE selfdataguard_tickets SET user_id = user_id WHERE user_id = :uid'" \
+            $D/tests/sanity_archive.php 'the tickets of an account that holds nothing still name it'
+          canari $D/src/Storage/SqliteAdapter.php "                \$escrow = \$this->rowToEscrow(['user_id' => \$userId] + self::keptEscrow(\$package['escrow']));" \
+            "                \$escrow = \$this->rowToEscrow(['user_id' => \$userId] + \$package['escrow']);" \
+            $D/tests/sanity_archive.php 'a string, not a row: the archive was refused'
+          canari $D/src/Storage/SqliteAdapter.php "                if (!isset(\$row[\$column]) || !is_scalar(\$row[\$column])) {" '                if (false) {' \
+            $D/tests/sanity_archive.php 'wrap_user missing: not read and brought back as an escrow that does not parse'
+          canari $D/src/Storage/SqliteAdapter.php "                if ((\$row[\$column] ?? null) === null && (int) \$info['notnull'] === 1) {" '                if (false) {' \
+            $D/tests/sanity_archive.php 'created_at holding null: the archive was refused, or could not come back'
+          canari $D/src/SelfDataGuard.php '        return $archive->escrowUnreadable ? false : $archive->escrow;' \
+            '        return $archive->escrow;' \
+            $D/tests/sanity_facade.php 'archiveEscrowReads() does not report a row rewritten'
+          canari $D/src/SelfDataGuard.php '                    ? $field['"'"'wasIndexed'"'"']' '                    ? false' \
+            $D/tests/sanity_facade.php 'a field an archive before 0.8.0 indexed came back unnamed'
+          canari $D/src/SelfDataGuard.php '        } catch (\Exception) {' '        } catch (\LogicException) {' \
+            $D/tests/sanity_facade.php 'a lookup failing after the swap cost the caller the id of the vault set aside'
+          canari $D/src/SelfDataGuard.php '            $this->storage instanceof ErasesArchives ? $this->storage->keptArchives($userId) : $this->storage->listArchives($userId)' \
+            '            $this->storage->listArchives($userId)' \
+            $D/tests/sanity_facade.php 'eraseAccount() raised after erasing, over a kept archive that no longer reads'
+          canari $D/src/SelfDataGuard.php '        $archive  = $this->sealedArchive($replacing->userId, $archiveId);' \
+            '        $archive  = $this->storage->loadArchive($replacing->userId, $archiveId);' \
             $D/tests/sanity_facade.php 'an archive whose profile was changed came back live'
           canari $D/src/SelfDataGuard.php '        if ($ticket === null || $this->tickets->kindOf($ticket, $userId) !== $kind) {' '        if (false) {' \
             $D/tests/sanity_facade.php 'reEnroll() went through without an accepted level 3'
@@ -2827,8 +3038,8 @@ jobs:
           # @plante
           sortie=$(php bi-self/selfrecover/tests/sanity_couplage_dataguard.php)
           echo "$sortie"
-          echo "$sortie" | grep -qE '^OK — 13/13 ' \
-            || { echo "::error::le banc du couplage n'a pas jugé ses 13 valeurs"; exit 1; }
+          echo "$sortie" | grep -qE '^OK — 14/14 ' \
+            || { echo "::error::le banc du couplage n'a pas jugé ses 14 valeurs"; exit 1; }
           F=self-security/selfdataguard/src/Vault/UserVault.php
           cp "$F" /tmp/UserVault.intact
           avant=$(md5sum "$F" | cut -d" " -f1)
@@ -2914,8 +3125,8 @@ jobs:
             echo "→ $(basename "$t")"
             php "$t" || { echo "::error::$(basename "$t") rouge sous PHP ${{ matrix.php }}"; rc=1; }
           done
-          php bi-self/selfrecover/tests/sanity_couplage_dataguard.php | grep -qE '^OK — 13/13 ' \
-            || { echo "::error::couplage hors 13/13 sous PHP ${{ matrix.php }}"; rc=1; }
+          php bi-self/selfrecover/tests/sanity_couplage_dataguard.php | grep -qE '^OK — 14/14 ' \
+            || { echo "::error::couplage hors 14/14 sous PHP ${{ matrix.php }}"; rc=1; }
           php bi-self/selfrecover/tests/sanity_parcours_dataguard.php | grep -qE '^OK — 27/27$' \
             || { echo "::error::parcours hors 27/27 sous PHP ${{ matrix.php }}"; rc=1; }
           exit $rc
@@ -3310,6 +3521,45 @@ jobs:
           [ "$rc" = 0 ] || { echo "::error::le banc du frein de connexion a échoué"; exit 1; }
           echo "$sortie" | grep -qE '^OK — 23/23 ' \
             || { echo "::error::le banc du frein de connexion n'a pas joué ses 23 cas"; exit 1; }
+
+      # Les trois plafonds par origine comparaient l'adresse ENTIÈRE : en IPv6, un
+      # /64 routé donne 2^64 clés et aucun compteur ne mord. Le vhost agrégeait
+      # déjà ses files, l'application non — les deux remparts partageaient la même
+      # faiblesse (relevé par la conv Formation le 11/11/2026).
+      - name: Garde-fou — l'origine comptée par les freins est un préfixe
+        run: |
+          sortie=$(php demo/lab/tests/sanity_cle_frein.php 2>&1) && rc=0 || rc=$?
+          echo "$sortie"
+          [ "$rc" = 0 ] || { echo "::error::le banc de la clé de frein a échoué"; exit 1; }
+          echo "$sortie" | grep -qE '^OK — 21/21 ' \
+            || { echo "::error::le banc de la clé de frein n'a pas joué ses 21 cas"; exit 1; }
+
+      - name: Canari — le banc rougit si l'origine redevient une adresse entière
+        run: |
+          # @plante
+          # On retire le masque : la fonction rend alors l'adresse telle quelle,
+          # soit l'état d'avant le 11/11. Le banc doit rougir SUR LE CAS DU /64
+          # partagé, pas sur un contretemps de chargement.
+          B=demo/lab/lib/bootstrap.php
+          cp -p "$B" /tmp/bootstrap-avant-canari.php
+          sed -i 's/^    \$garde = strlen(\$paquet) === 4 ? 3 : 8;$/    $garde = strlen($paquet);/' "$B"
+          # -F : le motif porte un « $ » au milieu. Sans lui, le grep de certains
+          # postes (ugrep en mode BRE) rend 0 sur une ligne qui est pourtant là, et
+          # ce canari refuserait de prouver quoi que ce soit — mesuré le 11/11.
+          grep -qF 'garde = strlen($paquet);' "$B" \
+            || { cp -p /tmp/bootstrap-avant-canari.php "$B"
+                 echo "::error::la plantation n'a rien changé — ce canari ne prouve rien"; exit 1; }
+          sortie=$(php demo/lab/tests/sanity_cle_frein.php 2>&1) && rc=0 || rc=$?
+          cp -p /tmp/bootstrap-avant-canari.php "$B"
+          cmp -s "$B" /tmp/bootstrap-avant-canari.php \
+            || { echo "::error::le fichier n'a pas été restauré à l'identique"; exit 1; }
+          rm -f /tmp/bootstrap-avant-canari.php
+          [ "$rc" != 0 ] || { echo "$sortie"
+                              echo "::error::le banc reste VERT sans le masque — il ne mesure rien"; exit 1; }
+          echo "$sortie" | grep -qF '✗ ⭐ deux adresses d'"'"'un même /64 rendent LA MÊME clé' \
+            || { echo "$sortie"
+                 echo "::error::le banc a rougi, mais PAS sur le cas du /64 partagé"; exit 1; }
+          echo "✓ le banc rougit sur le /64 partagé, et le fichier est restauré"
 
       # Un blob chiffré n'est lisible que là où il a été écrit. Sans contexte, qui
       # obtient une écriture recopie un blob dans une ligne qu'il a le droit de lire
