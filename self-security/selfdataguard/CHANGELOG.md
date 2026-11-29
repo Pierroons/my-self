@@ -42,7 +42,7 @@ and `Verdict` change: an integration upgrades as *Upgrading from 0.9.x* says.
 - **A case reference is text** (`CaseRef`): 1 to 128 bytes of UTF-8, no control character, at every door that opens
   a read — the façade, the ceremony, the signed consent, `bin/escrow-ceremony.php` (exit 3). `EscrowKeeper` requires
   it at `announce()`, `release()` and `consent()`: a keeper of your own refuses the rest, and the conformance plays it
-  (`case-ref-is-text`). An objection takes any case reference an attestation can carry — UTF-8, not empty —, and a
+  (`case-ref-is-text`). An objection takes any case reference an attestation can carry — UTF-8, the empty one included —, and a
   keeper's `object()` any case it holds announced (`objection-as-wide-as-announcement`).
 - **Each comparison is announced on its own** under a keeper: case `X` as `X#cmp-n`, `n` one more than the highest
   comparison of `X` the keeper attests it handed back. The holder sees and objects to each; once `X` itself is
@@ -54,7 +54,7 @@ and `Verdict` change: an integration upgrades as *Upgrading from 0.9.x* says.
 - **The check of the pepper covers every usage it serves** (`Pepper::USAGES`), on the same 32 bytes (`Pepper::PROBE`),
   which carry zero bytes and bytes that are not UTF-8: a source that answers two usages alike is refused on any
   database; one right under one usage and wrong under another is refused at its first use on a database that recorded
-  the right check, and on an empty database its check is the one recorded — `bin/pepper-conformance.php` plays a
+  the right check, and on a database that has recorded no check yet — empty, or from 0.9.x at its first pass — its check is the one recorded — `bin/pepper-conformance.php` plays a
   source before it serves. A remote source pays five computations once per
   façade for it, then the same two at every door, for every account and every lock.
 - `consentToEscrowRead()` refuses, under the reason the view gives the row (`absent`, `unreadable`,
@@ -103,7 +103,8 @@ and `Verdict` change: an integration upgrades as *Upgrading from 0.9.x* says.
   `unlayer` is refused, and `status` says so. `bin/pepper.php adopt` run under `DATAGUARD_PEPPER_FORMS=layered-only`
   takes the upgrade as over even where that record was removed.
 - `PepperConformance` and `bin/pepper-conformance.php`: the host's source, built on a vector's pepper, played usage by
-  usage, and a source that cannot answer, which must throw.
+  usage, and a source that cannot answer, which must throw. Its vectors carry pre-images that begin with a zero byte,
+  and others that end with a byte a trim removes.
 - `KeeperConformance` goes from 23 cases to 40. The consent: `consent-under-the-escrow-key`, `consent-names-the-keeper`,
   `consent-needs-no-announcement`, `consent-is-its-own-message`, `consent-lifts-no-objection`,
   `consent-is-for-its-case`. The box and its due date: `announcement-holds-the-box` (in place of
@@ -165,7 +166,7 @@ and exits 0 on a retention below it when run without `--ancre`. Keep the archive
   secrets beneath offline at the cost of one Argon2id per candidate. The passphrase lock is not under the pepper: drawn
   by SelfRecover, it holds about 77.5 bits. A pepper written by hand is forced from the database alone, at one HMAC
   per candidate.
-- On an empty database, the check recorded is that of the source the first façade is given: a source wrong in a
+- On a database that has recorded no check yet — empty, or from 0.9.x at its first pass —, the check recorded is that of the source it is given: a source wrong in a
   stable way under one usage is recorded, and only `bin/pepper-conformance.php` tells it apart.
 - The end of the upgrade is a setting of the database: whoever writes the database can remove it.
   `bin/pepper.php adopt` holds it under `DATAGUARD_PEPPER_FORMS=layered-only`; `unlayer` does not read that value.
@@ -199,13 +200,13 @@ and exits 0 on a retention below it when run without `--ancre`. Keep the archive
   the current file only.
 - The conformance suites play one caller at a time, and their case references follow one pattern: a keeper or a source that tells the
   suite apart from a real deployment passes it, and proves nothing. Some cases prove a bound, not the duty: a keeper
-  that forgets an objection beyond twelve on one escrow, or past fifty other cases, passes, and so does a witness's
+  that forgets an objection beyond twelve on one escrow, or past fifty other cases, or a release beyond sixty-four, passes, and so does a witness's
   store that keeps its last lines only, more than 1 000 of them.
 - Under `OpenWithConsent`, code changed on the machine that serves skips the check of the consent.
 
 ### Tests
 
-1 608 checks across 18 suites (1 067 across 14 in 0.9.1), counted on PHP 8.4 on 28 November 2026; 1 596 under PHP
+1 638 checks across 18 suites (1 067 across 14 in 0.9.1), counted on PHP 8.4 on 29 November 2026; 1 626 under PHP
 8.1, where `#[\SensitiveParameter]` does nothing and twelve trace checks become declared limits. `sanity_pepper`,
 `sanity_upgrade`, `sanity_throttle` and `sanity_witness` are new, and `tests/vecteurs_poivre.py` recomputes the
 pepper's vectors. The demo gains `demo/selfdataguard/tests/sanity_mot.js`, and `sanity_sessions.php` grows to 53

@@ -337,14 +337,15 @@ final class AuditLog
      * segment-missing: the entries left are verified all the same.
      *
      * @return array{ok: bool, count: int, total: int, brokenAt: ?int, reason: ?string,
-     *               head: ?array{seq: int, hmac: string}, quarantined: int, segments: int}
-     *         as verify(); brokenAt null for an archive the chain does not reach
+     *               head: ?array{seq: int, hmac: string}, quarantined: int, segments: int, olderKept: int}
+     *         as verify(); brokenAt null for an archive the chain does not reach; olderKept counts the
+     *         archives on disk older than a missing one — none after a retention, which removes from the oldest
      */
     public function verifyAll(): array
     {
         return $this->readLocked(function (): array {
             $walk   = $this->segments(null);
-            $report = self::report($walk, null) + ['segments' => count($walk['segments'])];
+            $report = self::report($walk, null) + ['segments' => count($walk['segments']), 'olderKept' => 0];
             if ($walk['reason'] === null || $walk['reason'] === 'segment-missing') {
                 // An archive older than the one the host removed is no longer reached, and stands outside by right.
                 $walked  = array_column($walk['segments'], 'file');
@@ -356,6 +357,9 @@ final class AuditLog
                 foreach ($this->archives() as $n => $archive) {
                     if (!in_array($archive, $walked, true) && $n > $missing) {
                         return ['ok' => false, 'brokenAt' => null, 'reason' => 'segment-mismatch'] + $report;
+                    }
+                    if (!in_array($archive, $walked, true) && $n < $missing) {
+                        $report['olderKept']++;
                     }
                 }
             }

@@ -639,6 +639,76 @@ $r = run(['verify-log'], '', ['DATAGUARD_AUDIT_LOG' => $retLog, 'DATAGUARD_WITNE
 $r['code'] === 0 && str_contains($r['out'], 'rétention')
     ? ok('a retention that keeps every archive from the witness head: verify-log says so, and exits 0')
     : ko('verify-log took a retention that keeps what the rule says for a missing archive', "{$r['code']} {$r['out']} {$r['err']}");
+// A log broken elsewhere than at the witness's head keeps its own verdict: the head is there, no archive was removed.
+$tailLog = "{$ws}/tail-audit.log";
+$tailAudit = new AuditLog($tailLog, $auditSecret);
+$tailAudit->append(['action' => 'first']);
+$tailHead = $tailAudit->append(['action' => 'second']);
+file_put_contents($tailLog, "not an entry\n", FILE_APPEND);
+$r = run(['verify-log'], '', ['DATAGUARD_AUDIT_LOG' => $tailLog, 'DATAGUARD_WITNESS_FILE' => $vlWitness("{$tailHead['seq']}:{$tailHead['hmac']}")] + $env);
+$r['code'] === 1 && str_contains($r['err'], 'QUEUE NON SIGNÉE') && !str_contains($r['err'], 'aucun fichier')
+    ? ok('an unsigned tail under a witness whose head the log holds: 1, named as an unsigned tail')
+    : ko('verify-log under a witness called an unsigned tail a removed archive', "{$r['code']} {$r['err']}");
+$cutLog = "{$ws}/cut-audit.log";
+$cutAudit = new AuditLog($cutLog, $auditSecret);
+$cutFirst = $cutAudit->append(['action' => 'first']);
+$cutAudit->append(['action' => 'second']);
+$cutAudit->append(['action' => 'third']);
+file_put_contents($cutLog, str_replace('"third"', '"3rd"', (string) file_get_contents($cutLog)));
+$r = run(['verify-log'], '', ['DATAGUARD_AUDIT_LOG' => $cutLog, 'DATAGUARD_WITNESS_FILE' => $vlWitness("{$cutFirst['seq']}:{$cutFirst['hmac']}")] + $env);
+$r['code'] === 1 && str_contains($r['err'], 'ROMPU') && !str_contains($r['err'], 'aucun fichier')
+    ? ok('an entry rewritten after the witness head: 1, named as a break at that entry')
+    : ko('verify-log under a witness called a break after its head a removed archive', "{$r['code']} {$r['err']}");
+$shortLog = "{$ws}/short-audit.log";
+$shortAudit = new AuditLog($shortLog, $auditSecret);
+$shortAudit->append(['action' => 'first']);
+$shortHead = $shortAudit->append(['action' => 'second']);
+$shortLines = file($shortLog);
+file_put_contents($shortLog, implode('', array_slice($shortLines, 0, -1)));
+$r = run(['verify-log', '--ancre', "{$shortHead['seq']}:{$shortHead['hmac']}"], '', ['DATAGUARD_AUDIT_LOG' => $shortLog, 'DATAGUARD_WITNESS_FILE' => $vlWitness("{$shortHead['seq']}:{$shortHead['hmac']}")] + $env);
+$r['code'] === 1 && str_contains($r['err'], 'TRONQUÉ')
+    ? ok('a log cut before its anchor, under a witness: 1, named as truncated')
+    : ko('verify-log --ancre under a witness hid a truncation', "{$r['code']} {$r['err']}");
+$mute = "{$ws}/witness-mute.php";
+file_put_contents($mute, sprintf(
+    "<?php\nrequire_once %s;\nreturn new class implements Pierroons\\SelfDataGuard\\Escrow\\HeadWitness {\n"
+    . "    public function witness(int \$seq, string \$hmac): void {}\n"
+    . "    public function lastHead(): ?string { throw new RuntimeException('the store does not answer'); }\n};\n",
+    var_export(__DIR__ . '/../src/autoload.php', true)
+));
+$r = run(['verify-log'], '', ['DATAGUARD_AUDIT_LOG' => $cutLog, 'DATAGUARD_WITNESS_FILE' => $mute] + $env);
+$r['code'] === 1 && str_contains($r['err'], 'ROMPU')
+    ? ok('a broken log under a witness that does not answer: 1, the verdict of the log')
+    : ko('a witness that does not answer hid a broken log', "{$r['code']} {$r['err']}");
+$r = run(['verify-log'], '', ['DATAGUARD_AUDIT_LOG' => $vlLog, 'DATAGUARD_WITNESS_FILE' => $mute] + $env);
+$r['code'] === 3 && str_contains($r['err'], 'témoin')
+    ? ok('an intact log under a witness that does not answer: 3, and the message names the witness')
+    : ko('verify-log passed an intact log whose witness does not answer', "{$r['code']} {$r['out']} {$r['err']}");
+$deepLog   = "{$ws}/deep.log";
+$deepAudit = new AuditLog($deepLog, $auditSecret, rotateAfter: 2);
+$deepFirst = $deepAudit->append(['action' => 'deep-0']);
+for ($i = 1; $i < 6; $i++) {
+    $deepHead = $deepAudit->append(['action' => "deep-{$i}"]);
+}
+$deepArchives = glob("{$ws}/deep.*.log") ?: [];
+sort($deepArchives, SORT_NATURAL);
+file_put_contents($deepArchives[1], str_replace('"deep-', '"d33p-', (string) file_get_contents($deepArchives[1])));
+$r = run(['verify-log', '--ancre', "{$deepHead['seq']}:{$deepHead['hmac']}"], '', ['DATAGUARD_AUDIT_LOG' => $deepLog, 'DATAGUARD_WITNESS_FILE' => $vlWitness("{$deepFirst['seq']}:{$deepFirst['hmac']}")] + $env);
+$r['code'] === 1 && !str_contains($r['out'], 'intègre')
+    ? ok('an archive rewritten between the witness head and the anchor: 1, though the log reads from the anchor on')
+    : ko('verify-log --ancre passed a log broken between the witness head and the anchor', "{$r['code']} {$r['out']} {$r['err']}");
+$midLog   = "{$ws}/middle.log";
+$midAudit = new AuditLog($midLog, $auditSecret, rotateAfter: 2);
+for ($i = 0; $i < 8; $i++) {
+    $midHead = $midAudit->append(['action' => "middle-{$i}"]);
+}
+$midArchives = glob("{$ws}/middle.*.log") ?: [];
+sort($midArchives, SORT_NATURAL);
+unlink($midArchives[1]);
+$r = run(['verify-log'], '', ['DATAGUARD_AUDIT_LOG' => $midLog, 'DATAGUARD_WITNESS_FILE' => $vlWitness("{$midHead['seq']}:{$midHead['hmac']}")] + $env);
+$r['code'] === 1 && str_contains($r['err'], 'ARCHIVE MANQUE') && !str_contains($r['out'], 'rétention')
+    ? ok('an archive removed between two that are kept is no retention: 1, an archive is missing')
+    : ko('verify-log took an archive removed in the middle for a retention', "{$r['code']} {$r['out']} {$r['err']}");
 $r = run(['unlock', 'alice', 'L3-open', 'contact_secours'], ADMIN_PASS . "\n", ['DATAGUARD_AUDIT_LOG' => $vlLog, 'DATAGUARD_WITNESS_FILE' => $vlWitness('999:' . str_repeat('b', 64))] + $env);
 $r['code'] === 1
     ? ok('unlock behind a witness head the log no longer holds: 1, a log to examine, as the table of exits says')

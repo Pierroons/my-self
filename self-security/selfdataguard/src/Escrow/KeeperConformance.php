@@ -28,7 +28,8 @@ use Throwable;
  * against the others is the contract's (EscrowKeeper), not played here.
  * Some cases prove a bound, not the duty: objections-hold-each-case plays
  * twelve objections on one escrow, holds-fifty-cases an objection past fifty
- * other cases, and a keeper that forgets beyond passes.
+ * other cases, attestation-lists-every-release sixty-four releases, and a
+ * keeper that forgets beyond passes.
  *
  * It takes a factory, `$make(int $delay, callable $clock): EscrowKeeper`: each
  * call returns a keeper on a store of its own, which the suite fills and
@@ -547,9 +548,11 @@ final class KeeperConformance
     }
 
     /**
-     * The attestation lists every release, not some: five, of three cases.
-     * The ceremony counts the comparisons of a case by it, and answers no
-     * comparison whose release it does not find there.
+     * The attestation lists every release, not some, and not its last ones
+     * only: sixty-four, of three cases. The ceremony counts the comparisons
+     * of a case by it, and answers no comparison whose release it does not
+     * find there. A bound, not the duty: a keeper that forgets a release
+     * past sixty-four passes.
      */
     private function attestationListsEveryRelease(): void
     {
@@ -558,7 +561,8 @@ final class KeeperConformance
             $this->now = $this->announce($box, $case);
         }
         $made = [];
-        foreach (['K-every-a', 'K-every-b', 'K-every-c', 'K-every-a', 'K-every-b'] as $case) {
+        for ($i = 0; $i < 64; $i++) {
+            $case = ['K-every-a', 'K-every-b', 'K-every-c'][$i % 3];
             $this->keeper->release($box['escrowId'], $box['outer'], $case, ++$this->seq, 'h');
             $made[] = [$case, $this->seq];
         }
@@ -570,9 +574,10 @@ final class KeeperConformance
 
     /**
      * Two case references are the same only when equal to the byte: a keeper
-     * that cuts one at a '#' or at a length, or folds the case of its letters
-     * or its normal form, lets one ride the announcement and the delay of
-     * another — a comparison, the delay of the read of its case.
+     * that cuts one at a '#' or at a length, trims its trailing spaces, or
+     * folds the case of its letters or its normal form, lets one ride the
+     * announcement and the delay of another — a comparison, the delay of the
+     * read of its case.
      */
     private function caseDiffersToTheByte(): void
     {
@@ -585,6 +590,7 @@ final class KeeperConformance
         foreach ([
             $long . '#cmp-1' => 'a suffix after a #', $long . '-other' => 'what follows its first forty bytes',
             'K-BYTE-' . str_repeat('x', 40) => 'the case of its letters', "K-nf-e\u{301}" => 'its normal form',
+            $long . '  ' => 'its trailing spaces',
         ] as $case => $what) {
             $due = $this->announce($box, (string) $case);
             $this->assert($due >= $this->now + self::DELAY, "a case that differs by {$what} rides the announcement of another: due at {$due}");

@@ -567,12 +567,6 @@ final class SelfDataGuard
     }
 
     /**
-     * The shared fields as the database records them: sorted, without
-     * duplicates, JSON.
-     *
-     * @param array<mixed> $sharedIndexes
-     */
-    /**
      * Field names and values are strings: an array key "5" is an integer to
      * PHP, and a host that passes a form as it came would reach the cipher
      * with one — refused here, before anything is written.
@@ -588,6 +582,12 @@ final class SelfDataGuard
         }
     }
 
+    /**
+     * The shared fields as the database records them: sorted, without
+     * duplicates, JSON.
+     *
+     * @param array<mixed> $sharedIndexes
+     */
     private static function sharedList(array $sharedIndexes): string
     {
         foreach ($sharedIndexes as $fieldName) {
@@ -1741,8 +1741,8 @@ final class SelfDataGuard
      * `objection-partial` when others did, the message naming both —, or when
      * none holds it.
      *
-     * It takes any case reference an attestation can carry — UTF-8, not empty
-     * (CaseRef::assertObjectable()) —, whatever its length or its characters:
+     * It takes any case reference an attestation can carry — UTF-8, the empty one
+     * included (CaseRef::assertObjectable()) —, whatever its length or its characters:
      * InvalidArgumentException otherwise, before any keeper is asked. An
      * objection to a case covers each of its comparisons, "‹case›#cmp-‹n›"
      * (EscrowCeremony::COMPARISON).

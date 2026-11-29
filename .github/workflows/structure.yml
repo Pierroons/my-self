@@ -1248,9 +1248,9 @@ jobs:
       - name: SelfDataGuard — sanity
         run: |
           declare -A total=(
-            [sanity_archive]=121 [sanity_audit]=70 [sanity_ceremony]=91 [sanity_conformance]=123 [sanity_escrow]=119
-            [sanity_facade]=220 [sanity_fields]=26 [sanity_keeper]=305 [sanity_keys]=30 [sanity_migration]=46 [sanity_primitives]=56
-            [sanity_storage]=79 [sanity_vault]=64 [sanity_vecteurs]=9 [sanity_witness]=22 [sanity_pepper]=100 [sanity_upgrade]=81 [sanity_throttle]=46
+            [sanity_archive]=121 [sanity_audit]=70 [sanity_ceremony]=98 [sanity_conformance]=123 [sanity_escrow]=119
+            [sanity_facade]=220 [sanity_fields]=26 [sanity_keeper]=311 [sanity_keys]=30 [sanity_migration]=46 [sanity_primitives]=56
+            [sanity_storage]=79 [sanity_vault]=64 [sanity_vecteurs]=9 [sanity_witness]=22 [sanity_pepper]=116 [sanity_upgrade]=82 [sanity_throttle]=46
           )
           rc=0
           for t in self-security/selfdataguard/tests/sanity_*.php; do
@@ -3571,6 +3571,97 @@ jobs:
             $BC '❌ change-admin wrote the database while its log could not take the act'
           canari self-security/selfdataguard/src/Vault/LockPepper.php "        #[\\SensitiveParameter] ?callable \$onWrong = null" "        ?callable \$onWrong = null" \
             $BFA '❌ a callable that may close over a secret is not marked'
+
+      # SelfDataGuard 0.10.0 : le verdict du journal, la remise unique et les suites. verify-log garde
+      # le verdict d'un journal rompu sous un témoin, juge la tête sur un journal qui se lit jusqu'à
+      # elle, ne cache rien derrière un témoin muet, et ne prend pour une rétention que des archives
+      # retirées depuis la plus ancienne ; l'objection prend le dossier vide ; une comparaison ne répond
+      # que si le gardien atteste sa remise seule, à sa tête, son annonce encore listée ; la suite du
+      # gardien joue soixante-quatre remises et les espaces de fin, celle du poivre une donnée qui
+      # finit par un blanc ; une passe dont l'inscription a été réécrite entre-temps le dit.
+      - name: Canaris — le verdict du journal, la remise unique et les suites de conformité rougissent quand une garde en sort
+        run: |
+          # @plante
+          canari() {  # canari <fichier> <avant> <après> <banc> <ligne rouge attendue>
+            F="$1"; cp "$F" /tmp/canari.intact; avant=$(md5sum "$F" | cut -d" " -f1)
+            python3 -c 'import sys; f,a,b=sys.argv[1:4]; s=open(f).read(); n=s.count(a); sys.exit("motif trouvé %d fois" % n) if n != 1 else open(f,"w").write(s.replace(a,b))' "$F" "$2" "$3" \
+              || { echo "::error::canari non planté dans $F"; exit 1; }
+            if sortie=$(php -d memory_limit=256M "$4" 2>&1); then
+              cp /tmp/canari.intact "$F"; echo "$sortie"
+              echo "::error::$4 reste VERT sans la garde"; exit 1
+            fi
+            cp /tmp/canari.intact "$F"
+            echo "$sortie" | grep -qF "$5" || { echo "$sortie"; echo "::error::rouge, mais pas sur « $5 »"; exit 1; }
+            [ "$(md5sum "$F" | cut -d" " -f1)" = "$avant" ] || { echo "::error::$F non restauré"; exit 1; }
+            echo "✓ $(basename "$4") rougit sur « $5 »"
+          }
+          BC=self-security/selfdataguard/tests/sanity_ceremony.php
+          BK=self-security/selfdataguard/tests/sanity_keeper.php
+          BP=self-security/selfdataguard/tests/sanity_pepper.php
+          BU=self-security/selfdataguard/tests/sanity_upgrade.php
+          canari self-security/selfdataguard/bin/escrow-ceremony.php "    if (\$tete !== null && (\$r['ok'] || \$r['reason'] === 'segment-missing')) {" "    if (\$tete !== null) {" \
+            $BC '❌ verify-log --ancre under a witness hid a truncation'
+          canari self-security/selfdataguard/bin/escrow-ceremony.php "            \$r = \$v;
+          " "" \
+            $BC '❌ verify-log --ancre passed a log broken between the witness head and the anchor'
+          canari self-security/selfdataguard/bin/escrow-ceremony.php "            \$muet = \$e->getMessage();" "            throw \$e;" \
+            $BC '❌ a witness that does not answer hid a broken log'
+          canari self-security/selfdataguard/bin/escrow-ceremony.php "        if (\$muet !== null) {" "        if (false) {" \
+            $BC '❌ verify-log passed an intact log whose witness does not answer'
+          canari self-security/selfdataguard/bin/escrow-ceremony.php " && (\$r['olderKept'] ?? 0) === 0
+          " "
+          " \
+            $BC '❌ verify-log took an archive removed in the middle for a retention'
+          canari self-security/selfdataguard/src/Escrow/CaseRef.php "        if (!mb_check_encoding(\$caseRef, 'UTF-8')) {
+                      throw new InvalidArgumentException('An objection names" "        if (\$caseRef === '' || !mb_check_encoding(\$caseRef, 'UTF-8')) {
+                      throw new InvalidArgumentException('An objection names" \
+            $BK '❌ a read announced under an empty reference could not be objected to'
+          canari self-security/selfdataguard/src/Escrow/CaseRef.php "        if (!mb_check_encoding(\$caseRef, 'UTF-8')) {
+                      throw new InvalidArgumentException('An objection names" "        if (false) {
+                      throw new InvalidArgumentException('An objection names" \
+            $BK '❌ objectToEscrowRead() '
+          canari self-security/selfdataguard/src/Escrow/EscrowCeremony.php " || !\$listed) {" ") {" \
+            $BK '❌ a comparison answered, or was refused otherwise, under a keeper that attests no announcement once it handed its box back'
+          canari self-security/selfdataguard/src/Escrow/EscrowCeremony.php " || \$releases[0]['seq'] !== \$seq" "" \
+            $BK '❌ a comparison answered, or was refused otherwise, under a keeper that attests the release at another head'
+          canari self-security/selfdataguard/src/Escrow/EscrowCeremony.php "            throw new EscrowKeeperException('comparison-raced', \"The keeper does not attest the release of {\$announced}: the comparison answers nothing\", \$e);" "            throw \$e;" \
+            $BK '❌ a comparison answered, or was refused otherwise, under a keeper that does not attest once it handed the box back'
+          canari self-security/selfdataguard/src/Escrow/KeeperConformance.php "        for (\$i = 0; \$i < 64; \$i++) {" "        for (\$i = 0; \$i < 5; \$i++) {" \
+            $BK '❌ LastFiveReleasesKeeper passed a case it breaks'
+          canari self-security/selfdataguard/src/Escrow/KeeperConformance.php "            \$long . '  ' => 'its trailing spaces',
+          " "" \
+            $BK '❌ TrimCaseKeeper passed a case it breaks'
+          canari self-security/selfdataguard/src/Pepper/vecteurs-poivre.json ",
+              {
+                \"nom\": \"pre-images that end with a byte a trim removes\",
+                \"poivre_hex\": \"3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b\",
+                \"sel_compte_hex\": \"54fa6a7d387851b2fd53270b97f0536c\",
+                \"mot_de_passe\": \"mot de passe queue 26\",
+                \"mot_memorise\": \"edaedcc6c53dfed5790fcdbbf029c16815ec4a75b9339f49845c6ba58aab379b\",
+                \"fichier\": \"myself-pepper/v1:3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b\\n\",
+                \"attendu_sonde\": {
+                  \"check\": \"90b91172710f0b3bc86eaf2312df750cb4fafa232904f1f4e038d2ff021b16e8\",
+                  \"selfdataguard/wrap-pwd\": \"bcdd21cabe901d6a52d124a9d82779e77bb2a361de24573f532be01afd26e8ff\",
+                  \"selfdataguard/wrap-recov\": \"2c1aee8af607ff1f512043b077d4a3d9abafcc3c9f5205a3e9675ec7a04ae9ec\",
+                  \"selfdataguard/wrap-pwd-layer\": \"e45365bb364e4c1a9d07656d5829dcf18efc95908685af415e6d6b67e90fb5c9\",
+                  \"selfdataguard/wrap-recov-layer\": \"f3f677c8b4dea6004be755c208cceabb337992729397fe639638c83b7322d285\"
+                },
+                \"attendu_check\": \"1ac094781e82b8a64767aff7c38cb1e3\",
+                \"attendu_pre_mot_de_passe\": \"21707227a38c0e88e5c504426d7e8fa85fd495829ddec92d2b0c61e61f07000d\",
+                \"attendu_pre_mot_memorise\": \"4826bae626b7c113d0f8301f2f039a465d9310c3f8771021e7e36253ce475609\",
+                \"attendu_pre_couche\": \"7aa987c27754fe32cb6f7ee36d9e9644e7d3f5a67417e7b937a4656979a15e20\",
+                \"attendu_entree_wrap_pwd\": \"18fb70755d3e078679047e2bd6566513f3ccea70592e7e1874f049f776e1340c\",
+                \"attendu_entree_wrap_recov\": \"d078b0e0dee9973fd0a7a9fb907c2f7f84b41d584c387def745b41ff24af8155\",
+                \"attendu_cle_wrap_pwd\": \"5b687a6d72a78f3965d8f0a1cd4b73e1e56ed89daf2ece717acb065070dd18a3\",
+                \"attendu_cle_wrap_recov\": \"fb86f3f9ee016c593dae8abaa58f772c5c8c137847f0f12cb8d86637d33af670\",
+                \"attendu_cle_couche_wrap_pwd\": \"d5114ded8f20808365bab527378e9f10dedc847408b77491ad511a5d2cf2c07f\",
+                \"attendu_cle_couche_wrap_recov\": \"fcd7280bb46b8f27878d7687caef14e8732387123cd5c2e6b1904efecc206c19\"
+              }" "" \
+            $BP '❌ a source that trims the end of its data was taken for conformant'
+          canari self-security/selfdataguard/src/SelfDataGuard.php "        if (!\$done) {
+                      throw new RuntimeException('Another pass ran meanwhile: run it again');" "        if (false) {
+                      throw new RuntimeException('Another pass ran meanwhile: run it again');" \
+            $BU '❌ a pass whose record of what it left was rewritten meanwhile said nothing'
 
   selfrecover-1:
     needs: modules

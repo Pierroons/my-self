@@ -2803,6 +2803,20 @@ $fourth = $outcome($partCmp);
 !str_starts_with($fourth, 'answered')
     ? ok('under a keeper that attests some releases only, a comparison past them answers nothing without a delay of its own')
     : ko('under a keeper that attests some releases only, a comparison answered under a release already made', $fourth);
+foreach ([
+    'kim'  => [PendingForgottenKeeper::class, 'attests no announcement once it handed its box back'],
+    'lou'  => [ShiftedSeqKeeper::class, 'attests the release at another head than the one of the intention'],
+    'maya' => [MuteAfterReleaseKeeper::class, 'does not attest once it handed the box back'],
+] as $who => [$class, $what]) {
+    $faulty = new $class(delay: 3600);
+    [$faultyId, $faultyCmp] = $cmpBench($faulty, $who);
+    $outcome($faultyCmp);
+    $faulty->dueNow($faultyId, 'CASE#cmp-1');
+    $got = $outcome($faultyCmp);
+    $got === EscrowKeeperException::class . ' comparison-raced'
+        ? ok("a comparison under a keeper that {$what} answers nothing: comparison-raced")
+        : ko("a comparison answered, or was refused otherwise, under a keeper that {$what}", $got);
+}
 
 // -----------------------------------------------------------------------------
 
@@ -2907,6 +2921,24 @@ foreach (['137 bytes' => 'D-' . str_repeat('l', 135), 'a C1 control character' =
     }
 }
 
+// A keeper that takes the empty reference shows it pending: the holder objects to it as to any other.
+$eKeeper = new AnyBytesCaseKeeper(delay: 3600);
+$eDb     = new SqliteAdapter('sqlite::memory:');
+benchAdminRecorded($eDb, $admin['publicKey']);
+$eDg     = new SelfDataGuard($eDb, $blindKey, keeper: $eKeeper, pepper: benchPepper(), forms: \Pierroons\SelfDataGuard\Vault\PepperForms::LayeredOnly, throttle: new \Pierroons\SelfDataGuard\Throttle\NoThrottle());
+$emma    = $eDg->register('emma', 'motdepasse-emma-01');
+$eDg->setEscrowFields($emma, $admin['publicKey'], ['contact' => 'emma-secours@example.org']);
+$eId     = $emma->escrowId();
+$eKeeper->announce($eId, KeeperSeal::outerOf($eDb->loadEscrow('emma')->wrapAdmin), 'emma', '', 1, 'h');
+try {
+    $eDg->objectToEscrowRead($emma, '');
+    $eKeeper->objectedTo(bin2hex($eId), '')
+        ? ok('a read announced under an empty reference by a keeper that takes one: the holder objects to it')
+        : ko('a read announced under an empty reference: the objection did not reach the keeper');
+} catch (Throwable $e) {
+    ko('a read announced under an empty reference could not be objected to', get_class($e) . ': ' . $e->getMessage());
+}
+
 section('The keeper conformance suite — the bench keeper passes, each broken one fails on its clause');
 
 $failedCases = static fn (array $results): array => array_column(
@@ -2922,6 +2954,8 @@ foreach ([
     LooseCaseKeeper::class                    => 'case-ref-is-text',
     NarrowObjectionKeeper::class              => 'objection-as-wide-as-announcement',
     FirstTwoReleasesKeeper::class             => 'attestation-lists-every-release',
+    LastFiveReleasesKeeper::class             => 'attestation-lists-every-release',
+    TrimCaseKeeper::class                     => 'case-differs-to-the-byte',
     ObjectionPerEscrowKeeper::class           => 'objections-hold-each-case',
     OneObjectionKeeper::class                 => 'objections-hold-each-case',
     ThreeObjectionsKeeper::class              => 'objections-hold-each-case',

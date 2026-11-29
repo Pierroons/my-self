@@ -287,6 +287,19 @@ final class ZeroCutSource implements PepperSource
     }
 }
 
+/** A source that trims the end of its data, as one that reads it as a line of text does. */
+final class TrimEndSource implements PepperSource
+{
+    public function __construct(private readonly PepperSource $inner)
+    {
+    }
+
+    public function mac(string $usage, string $data): string
+    {
+        return $this->inner->mac($usage, rtrim($data));
+    }
+}
+
 /** A cache keyed on the data alone that lets empty data through: the probe on empty data saw nothing. */
 final class EmptyPassingCacheSource implements PepperSource
 {
@@ -529,6 +542,10 @@ $zeroCases = $failing(static fn (string $pepper, bool $down): PepperSource => $d
 is_array($zeroCases) && in_array('pre-images that begin with a zero byte: lock input of wrap_pwd', $zeroCases, true)
     ? ok('a source that cuts its data at the first zero byte fails on the vector that carries one')
     : ko('a source that cuts its data at the first zero byte was taken for conformant', json_encode($zeroCases));
+$trimCases = $failing(static fn (string $pepper, bool $down): PepperSource => $down ? new LocalPepperFile("{$work}/no-such-pepper", '') : new TrimEndSource($holding($pepper)));
+is_array($trimCases) && in_array('pre-images that end with a byte a trim removes: lock input of wrap_pwd', $trimCases, true)
+    ? ok('a source that trims the end of its data fails on the vector whose pre-images end with a space, a carriage return and a tab')
+    : ko('a source that trims the end of its data was taken for conformant', json_encode($trimCases));
 
 $conformance = static function (string $factory): array {
     $process = proc_open([PHP_BINARY, __DIR__ . '/../bin/pepper-conformance.php', $factory], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);

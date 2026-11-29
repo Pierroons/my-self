@@ -66,6 +66,16 @@ CAS = [
         "mot_de_passe": "mot de passe nul 71",
         "mot_memorise": "9e2611bc3f84cc060c7acc109903d0d3617daf74ddc98af1c7848415b9c9ebce",
     },
+    {
+        # Searched once, then frozen: the pre-image of the layer ends with a space, the password's with a carriage
+        # return, the memorized word's with a tab — a source that trims the end of its data gives another
+        # computation here.
+        "nom": "pre-images that end with a byte a trim removes",
+        "poivre_hex": bytes(range(60, 92)).hex(),
+        "sel_compte_hex": "54fa6a7d387851b2fd53270b97f0536c",
+        "mot_de_passe": "mot de passe queue 26",
+        "mot_memorise": "edaedcc6c53dfed5790fcdbbf029c16815ec4a75b9339f49845c6ba58aab379b",
+    },
 ]
 
 REFUS = {

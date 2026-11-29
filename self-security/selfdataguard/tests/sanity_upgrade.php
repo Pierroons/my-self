@@ -610,6 +610,21 @@ verdict('replace on a database whose pass ran under a third pepper is refused, a
 
 // -----------------------------------------------------------------------------
 
+section('two passes at once: the one that lost says so');
+
+$twice = oldStore("{$work}/two-passes.sqlite", $key, ['r1']);
+SelfDataGuard::adoptPepper($twice, $key, benchPepper());
+try {
+    SelfDataGuard::adoptPepper(new PassLeftRaceStorage($twice), $key, benchPepper());
+    ko('a pass whose record of what it left was rewritten meanwhile said nothing', (string) $twice->loadSetting(SelfDataGuard::SETTING_PEPPER_PASS_LEFT));
+} catch (RuntimeException $e) {
+    str_contains($e->getMessage(), 'Another pass ran meanwhile')
+        ? ok('a pass whose record of what it left was rewritten meanwhile throws: run it again')
+        : ko('a pass whose record of what it left was rewritten meanwhile threw something else', $e->getMessage());
+}
+
+// -----------------------------------------------------------------------------
+
 section('bin/pepper.php adopt, status and unlayer');
 
 $pepperFile = "{$work}/bin-pepper";

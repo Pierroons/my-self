@@ -1183,6 +1183,19 @@ final class FrozenLocksOnLiveStorage extends DelegatingStorage
  * A write that fails at the last step of replaceLostPepper(): the check of the
  * pepper is never replaced, as when the process stops right before it.
  */
+/** Another pass rewrites what the last pass left between the read and the write of this one. */
+final class PassLeftRaceStorage extends DelegatingStorage
+{
+    public function replaceSetting(string $n, string $e, string $v): bool
+    {
+        if ($n === \Pierroons\SelfDataGuard\SelfDataGuard::SETTING_PEPPER_PASS_LEFT) {
+            $this->inner->replaceSetting($n, $e, '["another pass"]');
+            return false;
+        }
+        return $this->inner->replaceSetting($n, $e, $v);
+    }
+}
+
 final class PepperCheckCutStorage extends DelegatingStorage
 {
     public function replaceSetting(string $n, string $e, string $v): bool

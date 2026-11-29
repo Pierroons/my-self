@@ -79,6 +79,31 @@
       "attendu_cle_wrap_recov": "effeb94164ade1cf175e2c62c49457e275ca1598953f9b6272e5d40abdf7c98a",
       "attendu_cle_couche_wrap_pwd": "e409d1bf64fb950bf66c4eb5ea23dc646e253e7a28463423ddac9ba879ccafb0",
       "attendu_cle_couche_wrap_recov": "461c31c880c838845ec521a52c07ac2c051ecc76c80c5553c113eb0cf7289da0"
+    },
+    {
+      "nom": "pre-images that end with a byte a trim removes",
+      "poivre_hex": "3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b",
+      "sel_compte_hex": "54fa6a7d387851b2fd53270b97f0536c",
+      "mot_de_passe": "mot de passe queue 26",
+      "mot_memorise": "edaedcc6c53dfed5790fcdbbf029c16815ec4a75b9339f49845c6ba58aab379b",
+      "fichier": "myself-pepper/v1:3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b\n",
+      "attendu_sonde": {
+        "check": "90b91172710f0b3bc86eaf2312df750cb4fafa232904f1f4e038d2ff021b16e8",
+        "selfdataguard/wrap-pwd": "bcdd21cabe901d6a52d124a9d82779e77bb2a361de24573f532be01afd26e8ff",
+        "selfdataguard/wrap-recov": "2c1aee8af607ff1f512043b077d4a3d9abafcc3c9f5205a3e9675ec7a04ae9ec",
+        "selfdataguard/wrap-pwd-layer": "e45365bb364e4c1a9d07656d5829dcf18efc95908685af415e6d6b67e90fb5c9",
+        "selfdataguard/wrap-recov-layer": "f3f677c8b4dea6004be755c208cceabb337992729397fe639638c83b7322d285"
+      },
+      "attendu_check": "1ac094781e82b8a64767aff7c38cb1e3",
+      "attendu_pre_mot_de_passe": "21707227a38c0e88e5c504426d7e8fa85fd495829ddec92d2b0c61e61f07000d",
+      "attendu_pre_mot_memorise": "4826bae626b7c113d0f8301f2f039a465d9310c3f8771021e7e36253ce475609",
+      "attendu_pre_couche": "7aa987c27754fe32cb6f7ee36d9e9644e7d3f5a67417e7b937a4656979a15e20",
+      "attendu_entree_wrap_pwd": "18fb70755d3e078679047e2bd6566513f3ccea70592e7e1874f049f776e1340c",
+      "attendu_entree_wrap_recov": "d078b0e0dee9973fd0a7a9fb907c2f7f84b41d584c387def745b41ff24af8155",
+      "attendu_cle_wrap_pwd": "5b687a6d72a78f3965d8f0a1cd4b73e1e56ed89daf2ece717acb065070dd18a3",
+      "attendu_cle_wrap_recov": "fb86f3f9ee016c593dae8abaa58f772c5c8c137847f0f12cb8d86637d33af670",
+      "attendu_cle_couche_wrap_pwd": "d5114ded8f20808365bab527378e9f10dedc847408b77491ad511a5d2cf2c07f",
+      "attendu_cle_couche_wrap_recov": "fcd7280bb46b8f27878d7687caef14e8732387123cd5c2e6b1904efecc206c19"
     }
   ],
   "refus": {

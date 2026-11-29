@@ -43,15 +43,15 @@ final class CaseRef
 
     /**
      * What an objection takes: any case reference an attestation can carry —
-     * UTF-8, not empty —, whatever its length or its characters, so that the
-     * holder objects to every read a keeper shows pending.
+     * UTF-8, the empty one included —, whatever its length or its characters,
+     * so that the holder objects to every read a keeper shows pending.
      *
-     * @throws InvalidArgumentException when $caseRef is empty or not UTF-8
+     * @throws InvalidArgumentException when $caseRef is not UTF-8
      */
     public static function assertObjectable(string $caseRef): void
     {
-        if ($caseRef === '' || !mb_check_encoding($caseRef, 'UTF-8')) {
-            throw new InvalidArgumentException('An objection names a case reference an attestation carries: UTF-8, not empty');
+        if (!mb_check_encoding($caseRef, 'UTF-8')) {
+            throw new InvalidArgumentException('An objection names a case reference an attestation carries: UTF-8');
         }
     }
 }

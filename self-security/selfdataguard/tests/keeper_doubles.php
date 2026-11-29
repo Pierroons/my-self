@@ -628,6 +628,63 @@ final class HashFoldKeeper extends BenchKeeper
     }
 }
 
+/** Attests its last five releases only: an older one leaves the attestation, and the count of comparisons with it. */
+final class LastFiveReleasesKeeper extends BenchKeeper
+{
+    public function attest(string $escrowId, string $nonce): string
+    {
+        $saved = $this->releases;
+        foreach ($this->releases as $hex => $list) { $this->releases[$hex] = array_slice($list, -5); }
+        try { return parent::attest($escrowId, $nonce); } finally { $this->releases = $saved; }
+    }
+}
+
+/** Files an announcement under its case without the trailing spaces. */
+final class TrimCaseKeeper extends BenchKeeper
+{
+    protected function keyOf(string $escrowId, string $caseRef, string $outerBox): string
+    {
+        return parent::keyOf($escrowId, rtrim($caseRef, ' '), $outerBox);
+    }
+}
+
+/** Attests no announcement once it handed its box back. */
+final class PendingForgottenKeeper extends BenchKeeper
+{
+    public function attest(string $escrowId, string $nonce): string
+    {
+        $saved    = $this->pending;
+        $released = array_column($this->releases[bin2hex($escrowId)] ?? [], 'case');
+        $this->pending = array_filter($this->pending, static fn (array $held): bool => !in_array($held['case'], $released, true));
+        try { return parent::attest($escrowId, $nonce); } finally { $this->pending = $saved; }
+    }
+}
+
+/** Attests each release one head later than the one it was asked under. */
+final class ShiftedSeqKeeper extends BenchKeeper
+{
+    public function attest(string $escrowId, string $nonce): string
+    {
+        $saved = $this->releases;
+        foreach ($this->releases as $hex => $list) {
+            $this->releases[$hex] = array_map(static fn (array $r): array => ['seq' => $r['seq'] + 1] + $r, $list);
+        }
+        try { return parent::attest($escrowId, $nonce); } finally { $this->releases = $saved; }
+    }
+}
+
+/** Attests nothing more once it handed a box back. */
+final class MuteAfterReleaseKeeper extends BenchKeeper
+{
+    public function attest(string $escrowId, string $nonce): string
+    {
+        if (($this->releases[bin2hex($escrowId)] ?? []) !== []) {
+            throw new RuntimeException('the keeper does not answer');
+        }
+        return parent::attest($escrowId, $nonce);
+    }
+}
+
 /** Files an announcement under the first forty bytes of its case. */
 final class Truncate40Keeper extends BenchKeeper
 {
