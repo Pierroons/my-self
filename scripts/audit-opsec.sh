@@ -213,13 +213,13 @@ ok_si_lu() { if [ "$PLAGE_VIDE" = "1" ]; then note "$2"; else ok "$1"; fi; }
 #     SIGPIPE et rend 141, que `set -o pipefail` fait porter au tube entier : le
 #     `if` lit « pas trouvé » pendant que grep a trouvé.
 #
-#     ⚠️ Ce n'est pas un seuil, c'est une COURSE, et l'écrire comme un seuil
-#     fait rendre vert un essai sur deux. Tant que l'entrée tient dans le tampon
-#     de tube (65 536 octets, `F_GETPIPE_SZ`) le producteur a fini d'écrire et
-#     rien n'est perdu ; au-delà, c'est une course entre lui et `grep -q`, que la
-#     taille et la charge de la machine arbitrent. Mesuré sur ce poste, dix
-#     lancements par taille : 1 perte sur 10 à 65 556 octets, 0 sur 10 à 70 020,
-#     10 sur 10 à 200 014. Un essai unique autour du tampon ne prouve donc rien.
+#     ⚠️ Ce n'est pas un seuil, c'est une COURSE entre le producteur et
+#     `grep -q`, et aucune taille n'en protège. Elle se perd environ une fois
+#     sur dix bien SOUS la capacité d'un tube : 193 pertes sur 2 000 à 55 594
+#     octets avec `echo`, 182 avec `printf`, motif en ligne 6 — et 0 sur 2 000
+#     sans tube. Elle devient systématique vers 200 Ko. Ce qui protège un tube,
+#     c'est un motif en DERNIÈRE ligne de l'entrée, ou une entrée de quelques
+#     centaines d'octets. À l'unité elle ne se voit pas : dix essais passent.
 #
 # Les deux formes qui ferment les deux, parce qu'elles n'engendrent aucun tube :
 #
