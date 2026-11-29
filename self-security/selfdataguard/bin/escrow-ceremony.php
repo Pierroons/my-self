@@ -343,20 +343,20 @@ if ($cmd === 'verify-log') {
     }
     // La tête que le témoin a prise en dernier, jugée par son seq ET son hmac : la cérémonie suivante
     // remonte jusqu'à elle, et une tête au bon numéro sous un autre hmac est un journal réécrit.
-    // Un témoin qui ne répond pas ne cache pas le verdict du journal.
+    // Un témoin qui ne répond pas, ou qui ne se construit pas, ne cache pas le verdict du journal.
     $tete = null;
     $muet = null;
     if ((string) getenv('DATAGUARD_WITNESS_FILE') !== '') {
-        $temoin = objectFrom('DATAGUARD_WITNESS_FILE', HeadWitness::class);
         try {
-            $tete = $temoin->lastHead();
+            $tete = objectFrom('DATAGUARD_WITNESS_FILE', HeadWitness::class)->lastHead();
         } catch (\Throwable $e) {
             $muet = $e->getMessage();
         }
     }
     $fichier = null;
-    // Un journal rompu garde son verdict, plus bas : la tête ne se juge que sur un journal qui se lit jusqu'à elle.
-    if ($tete !== null && ($r['ok'] || $r['reason'] === 'segment-missing')) {
+    // Un journal rompu garde son verdict, plus bas : la tête ne se juge que sur un journal qui se lit jusqu'à elle —
+    // sain, en rétention, ou suivi d'une queue non signée, qui ne cache pas une tête perdue.
+    if ($tete !== null && ($r['ok'] || $r['reason'] === 'segment-missing' || $r['reason'] === 'unsigned-tail')) {
         $v = $auditLog->verify($tete);
         if (!$v['ok']) {
             if ($v['reason'] === 'rewritten') {
@@ -407,13 +407,19 @@ if ($cmd === 'verify-log') {
             : "DÉSACCORDÉ : l'archive que l'entrée #{$r['brokenAt']} scelle ne finit plus comme elle le dit",
         default     => "ROMPU à l'entrée #{$r['brokenAt']}",
     };
+    // Sans la tête du témoin, une archive qui manque ne se dit ni rétention ni trou.
+    if ($r['reason'] === 'segment-missing' && $muet !== null) {
+        fwrite(STDERR, "⛔ le témoin ne répond pas ({$muet}) : une archive manque avant l'entrée #" . ((int) $r['brokenAt'] + 1)
+            . ", et sans sa tête rien ne dit si c'est une rétention\n");
+        exit(3);
+    }
     // Une rétention conforme : les archives retirées sont toutes d'avant la tête vérifiée du témoin, et aucune
     // archive plus ancienne ne reste — une archive retirée entre deux gardées est un trou, pas une rétention.
     if ($r['reason'] === 'segment-missing' && $ancre === null && $fichier !== null && ($r['olderKept'] ?? 0) === 0
         && (int) explode(':', (string) $tete)[0] > (int) $r['brokenAt']) {
         echo "✅ rétention : les entrées jusqu'à #{$r['brokenAt']} sont retirées, et la tête du témoin ({$tete}) est dans "
             . basename($fichier) . " — ce qui suit est vérifié ({$r['count']} entrée(s)).\n"
-            . "   Garde chaque archive depuis celle-ci, et celle de l'ancre que tu as notée.\n";
+            . "   Garde chaque archive depuis celle-ci, ou depuis celle de l'ancre que tu as notée si elle est plus ancienne.\n";
         exit(0);
     }
     fwrite(STDERR, "❌ journal d'audit {$raison} ({$r['count']} entrée(s) vérifiée(s) sur {$r['total']})\n");

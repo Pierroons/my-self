@@ -1232,7 +1232,7 @@ Version mineure : le constructeur de la façade et le contrat de stockage change
   chaque usage, une source distante s'éprouve par `bin/pepper-conformance.php`, et le nombre de calculs qu'on lui demande ne dit plus si un compte existe ni quelles serrures il porte. Chaque comparaison s'annonce sous son propre dossier, avec son délai, et ne répond que si le gardien atteste sa remise comme la seule de son annonce ; une objection au dossier, une fois celui-ci annoncé, arrête chacune de ses comparaisons. Les traces d'exception taisent
   les fermetures qui portent un secret. L'exploitant garde chaque archive du journal depuis celle qui porte la dernière tête du témoin, et celle de l'ancre notée ; `verify-log` nomme l'archive de la tête du témoin. La démo dit ce qu'elle chiffre, et n'exécute que ses routes.
 
-1 638 contrôles sur 18 suites. Le détail, la montée, les intégrateurs à suivre et les limites déclarées :
+1 642 contrôles sur 18 suites. Le détail, la montée, les intégrateurs à suivre et les limites déclarées :
 [`self-security/selfdataguard/CHANGELOG.md`](./self-security/selfdataguard/CHANGELOG.md).
 
 ---

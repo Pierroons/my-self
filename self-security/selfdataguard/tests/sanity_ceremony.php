@@ -684,6 +684,25 @@ $r = run(['verify-log'], '', ['DATAGUARD_AUDIT_LOG' => $vlLog, 'DATAGUARD_WITNES
 $r['code'] === 3 && str_contains($r['err'], 'témoin')
     ? ok('an intact log under a witness that does not answer: 3, and the message names the witness')
     : ko('verify-log passed an intact log whose witness does not answer', "{$r['code']} {$r['out']} {$r['err']}");
+$r = run(['verify-log'], '', ['DATAGUARD_AUDIT_LOG' => $retLog, 'DATAGUARD_WITNESS_FILE' => $mute] + $env);
+$r['code'] === 3 && str_contains($r['err'], 'témoin')
+    ? ok('an archive missing under a witness that does not answer: 3, and the message names the witness — a retention cannot be told without its head')
+    : ko('verify-log under a witness that does not answer judged a missing archive without naming the witness', "{$r['code']} {$r['out']} {$r['err']}");
+$lostLog = "{$ws}/lost-audit.log";
+$lostAudit = new AuditLog($lostLog, $auditSecret);
+$lostAudit->append(['action' => 'first']);
+$lostHead = $lostAudit->append(['action' => 'second']);
+file_put_contents($lostLog, implode('', array_slice(file($lostLog), 0, -1)) . "not an entry\n");
+$r = run(['verify-log'], '', ['DATAGUARD_AUDIT_LOG' => $lostLog, 'DATAGUARD_WITNESS_FILE' => $vlWitness("{$lostHead['seq']}:{$lostHead['hmac']}")] + $env);
+$r['code'] === 1 && str_contains($r['err'], 'aucun fichier')
+    ? ok('a log cut before the witness head, then an unsigned line: 1, and the head lost is named before the tail')
+    : ko('verify-log named an unsigned tail where the witness head is lost', "{$r['code']} {$r['err']}");
+$unbuilt = "{$ws}/witness-unbuilt.php";
+file_put_contents($unbuilt, "<?php\nthrow new RuntimeException('the witness cannot be built');\n");
+$r = run(['verify-log'], '', ['DATAGUARD_AUDIT_LOG' => $cutLog, 'DATAGUARD_WITNESS_FILE' => $unbuilt] + $env);
+$r['code'] === 1 && str_contains($r['err'], 'ROMPU')
+    ? ok('a broken log under a witness that cannot be built: 1, the verdict of the log')
+    : ko('a witness that cannot be built hid a broken log', "{$r['code']} {$r['err']}");
 $deepLog   = "{$ws}/deep.log";
 $deepAudit = new AuditLog($deepLog, $auditSecret, rotateAfter: 2);
 $deepFirst = $deepAudit->append(['action' => 'deep-0']);

@@ -639,6 +639,20 @@ final class LastFiveReleasesKeeper extends BenchKeeper
     }
 }
 
+/** Attests the releases of its last hour only: an older one leaves the attestation, and the holder's view with it. */
+final class RecentReleasesKeeper extends BenchKeeper
+{
+    public function attest(string $escrowId, string $nonce): string
+    {
+        $saved = $this->releases;
+        $since = $this->time() - 3600;
+        foreach ($this->releases as $hex => $list) {
+            $this->releases[$hex] = array_values(array_filter($list, static fn (array $r): bool => $r['at'] > $since));
+        }
+        try { return parent::attest($escrowId, $nonce); } finally { $this->releases = $saved; }
+    }
+}
+
 /** Files an announcement under its case without the trailing spaces. */
 final class TrimCaseKeeper extends BenchKeeper
 {

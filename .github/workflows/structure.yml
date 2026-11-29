@@ -1248,8 +1248,8 @@ jobs:
       - name: SelfDataGuard — sanity
         run: |
           declare -A total=(
-            [sanity_archive]=121 [sanity_audit]=70 [sanity_ceremony]=98 [sanity_conformance]=123 [sanity_escrow]=119
-            [sanity_facade]=220 [sanity_fields]=26 [sanity_keeper]=311 [sanity_keys]=30 [sanity_migration]=46 [sanity_primitives]=56
+            [sanity_archive]=121 [sanity_audit]=70 [sanity_ceremony]=101 [sanity_conformance]=123 [sanity_escrow]=119
+            [sanity_facade]=220 [sanity_fields]=26 [sanity_keeper]=312 [sanity_keys]=30 [sanity_migration]=46 [sanity_primitives]=56
             [sanity_storage]=79 [sanity_vault]=64 [sanity_vecteurs]=9 [sanity_witness]=22 [sanity_pepper]=116 [sanity_upgrade]=82 [sanity_throttle]=46
           )
           rc=0
@@ -3578,7 +3578,9 @@ jobs:
       # retirées depuis la plus ancienne ; l'objection prend le dossier vide ; une comparaison ne répond
       # que si le gardien atteste sa remise seule, à sa tête, son annonce encore listée ; la suite du
       # gardien joue soixante-quatre remises et les espaces de fin, celle du poivre une donnée qui
-      # finit par un blanc ; une passe dont l'inscription a été réécrite entre-temps le dit.
+      # finit par un blanc ; une passe dont l'inscription a été réécrite entre-temps le dit. L'attestation
+      # se relit trente et un jours plus tard ; une queue non signée ne cache pas une tête perdue ; sous
+      # un témoin muet ou qui ne se construit pas, verify-log garde le verdict du journal et nomme le témoin.
       - name: Canaris — le verdict du journal, la remise unique et les suites de conformité rougissent quand une garde en sort
         run: |
           # @plante
@@ -3599,7 +3601,7 @@ jobs:
           BK=self-security/selfdataguard/tests/sanity_keeper.php
           BP=self-security/selfdataguard/tests/sanity_pepper.php
           BU=self-security/selfdataguard/tests/sanity_upgrade.php
-          canari self-security/selfdataguard/bin/escrow-ceremony.php "    if (\$tete !== null && (\$r['ok'] || \$r['reason'] === 'segment-missing')) {" "    if (\$tete !== null) {" \
+          canari self-security/selfdataguard/bin/escrow-ceremony.php "    if (\$tete !== null && (\$r['ok'] || \$r['reason'] === 'segment-missing' || \$r['reason'] === 'unsigned-tail')) {" "    if (\$tete !== null) {" \
             $BC '❌ verify-log --ancre under a witness hid a truncation'
           canari self-security/selfdataguard/bin/escrow-ceremony.php "            \$r = \$v;
           " "" \
@@ -3662,6 +3664,17 @@ jobs:
                       throw new RuntimeException('Another pass ran meanwhile: run it again');" "        if (false) {
                       throw new RuntimeException('Another pass ran meanwhile: run it again');" \
             $BU '❌ a pass whose record of what it left was rewritten meanwhile said nothing'
+          canari self-security/selfdataguard/src/Escrow/KeeperConformance.php "        foreach ([0 => 'the attestation', 31 * 86400 => 'the attestation thirty-one days later'] as \$later => \$where) {" "        foreach ([0 => 'the attestation'] as \$later => \$where) {" \
+            $BK '❌ RecentReleasesKeeper passed a case it breaks'
+          canari self-security/selfdataguard/bin/escrow-ceremony.php " || \$r['reason'] === 'unsigned-tail')) {" ")) {" \
+            $BC '❌ verify-log named an unsigned tail where the witness head is lost'
+          canari self-security/selfdataguard/bin/escrow-ceremony.php "    if (\$r['reason'] === 'segment-missing' && \$muet !== null) {" "    if (false) {" \
+            $BC '❌ verify-log under a witness that does not answer judged a missing archive without naming the witness'
+          canari self-security/selfdataguard/bin/escrow-ceremony.php "        try {
+                      \$tete = objectFrom('DATAGUARD_WITNESS_FILE', HeadWitness::class)->lastHead();" "        \$temoin = objectFrom('DATAGUARD_WITNESS_FILE', HeadWitness::class);
+                  try {
+                      \$tete = \$temoin->lastHead();" \
+            $BC '❌ a witness that cannot be built hid a broken log'
 
   selfrecover-1:
     needs: modules

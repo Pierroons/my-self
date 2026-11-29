@@ -2955,6 +2955,7 @@ foreach ([
     NarrowObjectionKeeper::class              => 'objection-as-wide-as-announcement',
     FirstTwoReleasesKeeper::class             => 'attestation-lists-every-release',
     LastFiveReleasesKeeper::class             => 'attestation-lists-every-release',
+    RecentReleasesKeeper::class               => 'attestation-lists-every-release',
     TrimCaseKeeper::class                     => 'case-differs-to-the-byte',
     ObjectionPerEscrowKeeper::class           => 'objections-hold-each-case',
     OneObjectionKeeper::class                 => 'objections-hold-each-case',

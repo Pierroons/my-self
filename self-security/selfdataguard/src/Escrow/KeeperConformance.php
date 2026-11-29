@@ -28,8 +28,8 @@ use Throwable;
  * against the others is the contract's (EscrowKeeper), not played here.
  * Some cases prove a bound, not the duty: objections-hold-each-case plays
  * twelve objections on one escrow, holds-fifty-cases an objection past fifty
- * other cases, attestation-lists-every-release sixty-four releases, and a
- * keeper that forgets beyond passes.
+ * other cases, attestation-lists-every-release sixty-four releases read
+ * again thirty-one days later, and a keeper that forgets beyond passes.
  *
  * It takes a factory, `$make(int $delay, callable $clock): EscrowKeeper`: each
  * call returns a keeper on a store of its own, which the suite fills and
@@ -551,8 +551,9 @@ final class KeeperConformance
      * The attestation lists every release, not some, and not its last ones
      * only: sixty-four, of three cases. The ceremony counts the comparisons
      * of a case by it, and answers no comparison whose release it does not
-     * find there. A bound, not the duty: a keeper that forgets a release
-     * past sixty-four passes.
+     * find there — thirty-one days later as on the day. A bound, not the
+     * duty: a keeper that forgets a release past sixty-four, or older than
+     * thirty-one days, passes.
      */
     private function attestationListsEveryRelease(): void
     {
@@ -566,9 +567,12 @@ final class KeeperConformance
             $this->keeper->release($box['escrowId'], $box['outer'], $case, ++$this->seq, 'h');
             $made[] = [$case, $this->seq];
         }
-        $listed = array_map(static fn (array $r): array => [$r['case'], $r['seq']], $this->attested($box['escrowId'])['releases']);
-        foreach ($made as [$case, $seq]) {
-            $this->assert(in_array([$case, $seq], $listed, true), "the release of {$case} at #{$seq} is missing from the attestation");
+        foreach ([0 => 'the attestation', 31 * 86400 => 'the attestation thirty-one days later'] as $later => $where) {
+            $this->now += $later;
+            $listed = array_map(static fn (array $r): array => [$r['case'], $r['seq']], $this->attested($box['escrowId'])['releases']);
+            foreach ($made as [$case, $seq]) {
+                $this->assert(in_array([$case, $seq], $listed, true), "the release of {$case} at #{$seq} is missing from {$where}");
+            }
         }
     }
 

@@ -18,7 +18,7 @@ use Throwable;
  * locks that nothing opens, without a sound at the time of writing. The check
  * the database records covers every usage: it refuses such a source at its
  * first use on a database that recorded the right check, and records the
- * source's own on an empty one. These cases name the usage it gets wrong,
+ * source's own on one that has recorded none yet. These cases name the usage it gets wrong,
  * before any database.
  *
  * It takes a factory, `$make(string $pepper, bool $down): PepperSource`: the

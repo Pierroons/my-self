@@ -154,7 +154,7 @@ pepper until it has run. Then record the admin key (`adopt-admin`) before the fi
 three new methods in a storage of your own, and refuse in it a case reference that is not text; play your head
 witness through `bin/witness-conformance.php`, and a pepper source of your own through `bin/pepper-conformance.php`.
 Keep every archive of the audit log from the one that holds the witness's last head: `verify-log` names that archive,
-and exits 0 on a retention below it when run without `--ancre`. Keep the archive of the anchor you noted as well:
+and exits 0 on a retention below it when run without `--ancre`. Keep every archive from the older of the two, that one or the one of the anchor you noted:
 `verify-log --ancre` exits 1 when that archive is gone.
 
 ### Limits, declared
@@ -167,7 +167,8 @@ and exits 0 on a retention below it when run without `--ancre`. Keep the archive
   by SelfRecover, it holds about 77.5 bits. A pepper written by hand is forced from the database alone, at one HMAC
   per candidate.
 - On a database that has recorded no check yet — empty, or from 0.9.x at its first pass —, the check recorded is that of the source it is given: a source wrong in a
-  stable way under one usage is recorded, and only `bin/pepper-conformance.php` tells it apart.
+  stable way under one usage is recorded, and only `bin/pepper-conformance.php` tells it apart. `replaceLostPepper()`
+  records the check of the source it is given the same way.
 - The end of the upgrade is a setting of the database: whoever writes the database can remove it.
   `bin/pepper.php adopt` holds it under `DATAGUARD_PEPPER_FORMS=layered-only`; `unlayer` does not read that value.
 - In remote mode, the pepper's machine receives at each opening a 32-byte SHA-256 of the account's salt and the
@@ -200,13 +201,13 @@ and exits 0 on a retention below it when run without `--ancre`. Keep the archive
   the current file only.
 - The conformance suites play one caller at a time, and their case references follow one pattern: a keeper or a source that tells the
   suite apart from a real deployment passes it, and proves nothing. Some cases prove a bound, not the duty: a keeper
-  that forgets an objection beyond twelve on one escrow, or past fifty other cases, or a release beyond sixty-four, passes, and so does a witness's
+  that forgets an objection beyond twelve on one escrow, or past fifty other cases, or a release beyond sixty-four or older than thirty-one days, passes, and so does a witness's
   store that keeps its last lines only, more than 1 000 of them.
 - Under `OpenWithConsent`, code changed on the machine that serves skips the check of the consent.
 
 ### Tests
 
-1 638 checks across 18 suites (1 067 across 14 in 0.9.1), counted on PHP 8.4 on 29 November 2026; 1 626 under PHP
+1 642 checks across 18 suites (1 067 across 14 in 0.9.1), counted on PHP 8.4 on 29 November 2026; 1 630 under PHP
 8.1, where `#[\SensitiveParameter]` does nothing and twelve trace checks become declared limits. `sanity_pepper`,
 `sanity_upgrade`, `sanity_throttle` and `sanity_witness` are new, and `tests/vecteurs_poivre.py` recomputes the
 pepper's vectors. The demo gains `demo/selfdataguard/tests/sanity_mot.js`, and `sanity_sessions.php` grows to 53
