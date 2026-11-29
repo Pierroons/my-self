@@ -111,6 +111,8 @@ tiennent en intégration continue.
 |---|---|
 | `scripts/check-paths.sh` | un chemin cité quelque part a-t-il encore sa cible — liens Markdown, code inline, blocs de code, règles d'exclusion, chemins de workflow et d'action locale |
 | `scripts/ci-modules.sh` | quels groupes de `structure.yml` un envoi doit jouer, d'après les chemins qu'il touche et les dépendances entre modules (sa table) ; avec `--verifier`, chaque job du workflow suit-il cette table |
+| `scripts/ci-vue.sh` | n'est pas un contrôle : il rend le texte de `structure.yml` avec les jobs de ses fichiers appelés remis à leur place (`structure-*.yml`), et c'est cette vue que lisent `check-canaris.sh` et `check-portes.sh` ; il refuse plutôt que de rendre une vue amputée |
+| `scripts/check-taille-workflows.sh` | chaque fichier de `.github/workflows/` tient-il sous la taille que la forge accepte de lancer (500 KB) — rouge à 450 000 octets, alerte à 400 000 |
 | `scripts/check-profil-unique.sh` | le profil de hachage est-il défini à un seul endroit ; ⚠️ son périmètre est l'index git, pas le disque |
 | `scripts/ecart-instance.sh` | ce qui est versionné et ce qui est servi disent-ils la même chose, sur chaque destination |
 | `self-right/selfjustice/tools/check_fraicheur.sh` | les bases consultées sont-elles à jour, et leur volume progresse-t-il — c'est la copie que l'instance exécute, et celle que la CI éprouve |
@@ -140,6 +142,15 @@ gardé ailleurs. Trois sens sont gardés, tous les trois vus rouges : une étape
 écrit dans le dépôt sans marqueur, un marqueur sans plantation visible, et une
 plantation glissée dans un `run:` d'une ligne, où le marqueur ne tiendrait pas.
 
+🔑 **Un workflow trop gros ne rougit pas : il ne démarre pas.** Le 29/11/2026,
+`structure.yml` a dépassé 500 KB et la forge a cessé de le lancer, sans un job —
+le contrôle exigé sur `main` s'est tu sur `dev`. Les jobs du groupe
+`selfdataguard` vivent depuis dans `structure-selfdataguard.yml`, que
+`structure.yml` appelle par un job du nom du groupe : le job final et
+`ci-modules.sh --verifier` le rangent comme ses lots `<groupe>-N`. Sortir un
+autre groupe suit la même forme, et `scripts/tests/test_ci_vue.sh` dit ce que la
+vue accepte.
+
 🔑 **Un contrôle de prose se borne, ou il crie.** `check-source-profil.sh` est le
 premier à juger une phrase et non un nombre, et sa première version exigeait de
 tout énoncé du profil qu'il nomme sa source : douze signalements, dont neuf faux
@@ -149,8 +160,9 @@ une **erreur nommée** qui ne doit pas revenir, et une **liste explicite** de
 porteurs à garder. Une heuristique sur la prose mesure le style ; une liste mesure
 une propriété.
 
-**Dix d'entre eux tournent en intégration continue** (`structure.yml`, job `transverse`,
-à chaque envoi) : les chemins cités, l'unicité du profil de hachage, les gabarits de
+**Onze d'entre eux tournent en intégration continue** (`structure.yml`, job `transverse`,
+à chaque envoi) : la taille des fichiers de workflow — mesurée aussi par `garde-ci.yml`, seul
+à pouvoir encore rougir le jour où `structure.yml` ne démarre plus —, les chemins cités, l'unicité du profil de hachage, les gabarits de
 vhost — ce dernier parce que le job installe nginx pour lui —, les liens de bibliothèque,
 le plancher de secret, la source du profil du navigateur, les porteurs de version,
 les portes de comptage, le périmètre déclaré des canaris — ce dernier par son

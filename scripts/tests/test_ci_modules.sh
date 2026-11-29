@@ -71,6 +71,8 @@ attendu "le transverse" "" scripts/check-paths.sh deploy/my-self/deploy.sh web/m
   modules.json demo/bi-self-duo/index.php self-security/selfrecover-luks/keyscript.sh .gitleaks.toml
 attendu "un autre workflow" "" .github/workflows/suivi.yml
 attendu "le workflow structure" "$TOUT" .github/workflows/structure.yml
+attendu "un fichier appelé par structure" "$TOUT" .github/workflows/structure-selfdataguard.yml
+attendu "la vue assemblée" "$TOUT" scripts/ci-vue.sh
 attendu "l'action de préparation" "$TOUT" .github/actions/preparer-php/action.yml
 attendu "la table elle-même" "$TOUT" scripts/ci-modules.sh
 attendu "un chemin hors table" "$TOUT" nouveau/inconnu.php
