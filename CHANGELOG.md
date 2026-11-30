@@ -1231,9 +1231,9 @@ ayant renoncé aux contrôles qui touchent au système.
 
 ---
 
-## [SelfDataGuard v0.10.0] — 24 novembre 2026
+## [SelfDataGuard v0.10.0] — 30 novembre 2026
 
-### SelfDataGuard 0.10.0 — un poivre hors de la base, un frein requis, et le titulaire qui s'oppose sans session — 24 novembre 2026
+### SelfDataGuard 0.10.0 — un poivre hors de la base, un frein requis, et le titulaire qui s'oppose sans session — 30 novembre 2026
 
 Version mineure : le constructeur de la façade et le contrat de stockage changent.
 
