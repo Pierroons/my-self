@@ -639,29 +639,32 @@ final class Db
         // sont au module (`monter()`, qui ne lit que le schéma quand rien ne manque). Les
         // tables, elles, naissent de `schema.sql`, avec les clés du lab : les deux
         // reprises qui suivent lui restent donc. Une passe qui a écrit rend ce qu'elle
-        // a fait et ce qu'elle ne répare pas : le lab le range à son journal d'erreurs.
+        // a fait : le lab le range à son journal d'erreurs, après ses reprises.
         require_once __DIR__ . '/../vendor/autoload.php';
         $montee = \Pierroons\SelfModerate\Moderate::monter(self::$pdo);
-        if ($montee !== []) {
-            error_log('SelfModerate, monter() : ' . json_encode($montee, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
-        }
 
         // SelfModerate — les signaux passent de la case à `mod_signaux`, UNE fois, par le module
         // (`migrerSignaux()`, qui dit ce qu'il reprend). La marque est au lab : rejouée à chaque
         // ouverture, la copie relirait le résumé que le moteur tient dans la case, et un écrivain
         // resté à l'ancienne forme y deviendrait un signal, sans un mot.
+        //
+        // Les deux reprises s'ouvrent par `beginTransaction()` : avant PHP 8.4, PDO ne voit
+        // pas une transaction ouverte en SQL, et le moteur la refuserait. Celle de PDO est
+        // différée : l'écriture qui ne touche rien prend le verrou avant la lecture de la
+        // marque, comme `BEGIN IMMEDIATE` — une transaction qui a lu ne peut plus l'attendre.
         if (self::$pdo->query("SELECT 1 FROM lab_migrations WHERE nom = 'signaux-en-table'")->fetchColumn() === false) {
             require_once __DIR__ . '/../vendor/autoload.php';
-            self::$pdo->exec('BEGIN IMMEDIATE');
+            self::$pdo->beginTransaction();
             try {
+                self::$pdo->exec('UPDATE lab_migrations SET nom = nom WHERE 0');
                 if (self::$pdo->query("SELECT 1 FROM lab_migrations WHERE nom = 'signaux-en-table'")->fetchColumn() === false) {
                     \Pierroons\SelfModerate\Moderate::migrerSignaux(self::$pdo);
                     self::$pdo->prepare("INSERT INTO lab_migrations (nom, faite_le) VALUES ('signaux-en-table', ?)")
                         ->execute([time()]);
                 }
-                self::$pdo->exec('COMMIT');
+                self::$pdo->commit();
             } catch (\Throwable $e) {
-                self::$pdo->exec('ROLLBACK');
+                self::$pdo->rollBack();
                 throw $e;
             }
         }
@@ -672,18 +675,29 @@ final class Db
         // évite de relire `member_moderation` à chaque ouverture.
         if (self::$pdo->query("SELECT 1 FROM lab_migrations WHERE nom = 'peines-en-table'")->fetchColumn() === false) {
             require_once __DIR__ . '/../vendor/autoload.php';
-            self::$pdo->exec('BEGIN IMMEDIATE');
+            self::$pdo->beginTransaction();
             try {
+                self::$pdo->exec('UPDATE lab_migrations SET nom = nom WHERE 0');
                 if (self::$pdo->query("SELECT 1 FROM lab_migrations WHERE nom = 'peines-en-table'")->fetchColumn() === false) {
                     \Pierroons\SelfModerate\Moderate::migrerBans(self::$pdo);
                     self::$pdo->prepare("INSERT INTO lab_migrations (nom, faite_le) VALUES ('peines-en-table', ?)")
                         ->execute([time()]);
                 }
-                self::$pdo->exec('COMMIT');
+                self::$pdo->commit();
             } catch (\Throwable $e) {
-                self::$pdo->exec('ROLLBACK');
+                self::$pdo->rollBack();
                 throw $e;
             }
+        }
+
+        // Ce que la passe ne répare pas se relit après les reprises, qui en ferment : lu
+        // avant, chaque montée d'une ancienne base dirait une reprise qui manque.
+        if ($montee !== []) {
+            $faites = array_values(array_filter($montee, static fn (array $e): bool => $e['etape'] !== 'constat'));
+            error_log('SelfModerate, monter() : ' . json_encode(
+                [...$faites, ...\Pierroons\SelfModerate\Moderate::monter(self::$pdo, true)],
+                JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES
+            ));
         }
 
         // Un coffre mémo sans `kdf` a été scellé par PBKDF2 : le client refuse de le relire.

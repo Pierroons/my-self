@@ -9998,6 +9998,75 @@ $aFaire272 === [] && $duLab272['colonnes'] === $duModule272['colonnes'] && $duLa
         'cles_du_lab' => $duLab272['cles'], 'cles_du_module' => $duModule272['cles'],
     ], JSON_UNESCAPED_UNICODE));
 
+// ── 273. ⭐ Le lab ouvre une base restée à une version publiée ────────────────────
+// Une copie de la base du banc, dont la modération est ramenée à la 0.6.0 ou à la
+// 0.8.0 (le schéma des fixtures du module) : l'ouverture la monte et joue ses deux
+// reprises, dans des transactions que PDO voit à toutes les versions ; elle range au
+// journal d'erreurs ce que la passe a fait, sans un constat que ses reprises
+// réparent. Ensuite, monter() à blanc n'a plus rien à dire.
+$cheminBanc273 = getenv('LAB_DB_PATH');
+$journalAvant273 = (string) ini_get('error_log');
+$mal273 = [];
+$ids273 = [];
+foreach (['un', 'deux', 'trois', 'quatre', 'cinq'] as $nom273) {
+    $ids273[] = membre($pdo, "v273-$nom273");
+}
+foreach (['0.6.0', '0.8.0'] as $version273) {
+    $base273 = "$dir/version-$version273.db";
+    $erreurs273 = "$dir/erreurs-$version273.log";
+    try {
+        $t273 = time();
+        $pdo->exec("VACUUM INTO '$base273'");
+        $brut273 = new PDO('sqlite:' . $base273);
+        $brut273->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+        foreach (['mod_peine_causes', 'mod_peines', 'mod_horloge', 'mod_signaux', 'mod_votes', 'mod_pack_flags', 'mod_sweeps', 'member_moderation'] as $table273) {
+            $brut273->exec("DROP TABLE IF EXISTS $table273");
+        }
+        $brut273->exec((string) file_get_contents(__DIR__ . '/../../../bi-self/selfmoderate/tests/fixtures/moderation-' . $version273 . '.sql'));
+        $brut273->exec(sprintf(
+            "INSERT INTO member_moderation (account_id, reputation, strikes, voting_rights, banned_until, ban_debut, ban_origine, ban_motif,
+                                            needs_review, review_reason, convalescent, updated_at)
+             VALUES (%d, 0, 1, 0, %d, %d, 'auto', 'reputation_zero', 1, 'ban_auto', 1, %d), (%d, 20, 0, 1, 0, 0, NULL, NULL, 1, 'salve_rapide', 0, %d)",
+            $ids273[3], $t273 + 3600, $t273 - 60, $t273 - 60, $ids273[4], $t273 - 30
+        ));
+        $vote273 = $brut273->prepare("INSERT INTO mod_votes (voter_id, target_type, target_id, target_author, value, reason, reason_code, effet, created_at)
+                                      VALUES (?, 'member', ?, ?, -1, ?, 'agressif', -7, ?)");
+        foreach (array_slice($ids273, 0, 3) as $votant273) {
+            $vote273->execute([$votant273, $ids273[3], $ids273[3], motif(), $t273 - 100]);
+        }
+        if ($version273 === '0.8.0') {
+            $brut273->exec(sprintf(
+                "INSERT INTO mod_signaux (account_id, cause, ouvert_le, derniere_le) VALUES (%d, 'ban_auto', %d, %d), (%d, 'salve_rapide', %d, %d)",
+                $ids273[3], $t273 - 60, $t273 - 60, $ids273[4], $t273 - 30, $t273 - 30
+            ));
+            $brut273->exec("DELETE FROM lab_migrations WHERE nom = 'peines-en-table'");
+        } else {
+            $brut273->exec("DELETE FROM lab_migrations WHERE nom IN ('peines-en-table', 'signaux-en-table')");
+        }
+        $brut273 = null;
+        putenv("LAB_DB_PATH=$base273");
+        Db::fermer();
+        ini_set('error_log', $erreurs273);
+        $p273 = Db::pdo();
+        ini_set('error_log', $journalAvant273);
+        $journal273 = (string) @file_get_contents($erreurs273);
+        $blanc273 = Moteur::monter($p273, true);
+        $marques273 = (int) $p273->query("SELECT COUNT(*) FROM lab_migrations WHERE nom IN ('peines-en-table', 'signaux-en-table')")->fetchColumn();
+        if (!str_contains($journal273, 'SelfModerate, monter()') || str_contains($journal273, 'reprise_') || $blanc273 !== [] || $marques273 !== 2) {
+            $mal273[$version273] = ['journal' => $journal273, 'à blanc' => $blanc273, 'marques' => $marques273];
+        }
+    } catch (Throwable $t273) {
+        $mal273[$version273] = get_class($t273) . ' : ' . $t273->getMessage();
+    } finally {
+        ini_set('error_log', $journalAvant273);
+        Db::fermer();
+        putenv("LAB_DB_PATH=$cheminBanc273");
+    }
+}
+$mal273 === []
+    ? ok('⭐ le lab ouvre une base restée à la 0.6.0 ou à la 0.8.0 : la passe et ses deux reprises jouent, son journal dit ce qu\'elle a fait sans une reprise qu\'il répare, et monter() à blanc n\'a plus rien à dire')
+    : nok('⭐ le lab n\'ouvre pas une base d\'une version publiée, ou son journal dit une reprise qu\'il répare : ' . json_encode($mal273, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+
 // ── Fin 1. ⭐ En fin de banc : un état et son signal vont ensemble, la case dit la table ─
 // Une transition qui oublierait de lever son signal le laisserait orphelin ; un
 // ban automatique en cours sans son signal échapperait à l'arbitre, comme une

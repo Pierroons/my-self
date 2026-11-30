@@ -823,55 +823,87 @@ try {
     casse('⭐ un compte que la base refuse est rendu à zéro', $t);
 }
 
-// ── ⭐ 18. La transaction qu'un hôte ouvre en SQL est la sienne, quoi que PDO en dise ──
-// Avant PHP 8.4, PDO ne voit pas une transaction ouverte par `exec('BEGIN')`. Sur
-// une connexion ordinaire comme sur une qui répond ainsi : monter() refuse d'y
-// créer ses tables et le dit ; une reprise s'y inscrit derrière un point de
-// reprise, que l'hôte annule ou valide ; et la connexion reste libre ensuite.
+// ── ⭐ 18. La transaction qu'un hôte ouvre en SQL ──────────────────────────────
+// Sous PHP 8.4, PDO la voit : monter() la refuse et le dit, une reprise et un vote
+// s'inscrivent derrière un point de reprise, un geste d'arbitre la refuse. Avant
+// 8.4, PDO ne la voit pas, et le moteur non plus : il la rencontre en ouvrant la
+// sienne, et lève en nommant la cause et beginTransaction(), sans rien avoir
+// écrit, ni en base ni au journal. `PdoDAvant` répond comme PDO avant 8.4 ; la
+// connexion ordinaire, comme le PHP qui joue le banc. Ouverte par
+// beginTransaction(), la transaction de l'hôte reçoit la reprise sur les deux.
+final class JournalCompte implements Journal
+{
+    public int $actes = 0;
+
+    public function inscrire(array $acte): void
+    {
+        $this->actes++;
+    }
+}
 try {
     Moderate::setConfig(Config::prod(SERVICE_HORS_MOTEUR));
+    $journal18 = new JournalCompte();
+    Moderate::setJournal($journal18);
     $mal18 = [];
     foreach ([PDO::class, PdoDAvant::class] as $classe) {
         $neuve = hote(':memory:', $classe);
         $neuve->exec('BEGIN IMMEDIATE');
+        $vue = $neuve->inTransaction();
         $refus = (string) leve(static fn () => Moderate::monter($neuve));
         $neuve->exec('ROLLBACK');
         $posees = (int) $neuve->query("SELECT COUNT(*) FROM main.sqlite_master WHERE name LIKE 'mod%'")->fetchColumn();
 
         $montee = hote(':memory:', $classe);
         Moderate::monter($montee);
+        $t = time();
+        $montee->exec(sprintf("INSERT INTO accounts (id, username, created_at) VALUES (1, 'un', %d), (2, 'deux', %d)", $t - 90 * 86400, $t - 90 * 86400));
         $montee->exec(sprintf(
             "INSERT INTO member_moderation (account_id, banned_until, ban_debut, ban_origine, updated_at) VALUES (11, %d, %d, 'admin', %d)",
-            time() + 3600,
-            time() - 10,
-            time()
+            $t + 3600,
+            $t - 10,
+            $t
         ));
         $peines = static fn (): int => (int) $montee->query('SELECT COUNT(*) FROM mod_peines')->fetchColumn();
+        $avant = empreinte($montee);
+        $journal18->actes = 0;
         $montee->exec('BEGIN IMMEDIATE');
-        $reprises = null;
-        $dans = leve(static function () use ($montee, &$reprises): void { $reprises = Moderate::migrerBans($montee); });
+        $reprises = $vote = $ban = null;
+        $dans  = leve(static function () use ($montee, &$reprises): void { $reprises = Moderate::migrerBans($montee); });
+        $voter = leve(static function () use ($montee, &$vote): void { $vote = Moderate::applyVote($montee, 1, 'member', 2, 1); });
+        $geste = leve(static function () use ($montee, &$ban): void { $ban = Moderate::adminBan($montee, 2, 1, 'un motif de banc assez long pour passer la borne', 600); });
+        $dedans = empreinte($montee);
+        $actes = $journal18->actes;
         $montee->exec('ROLLBACK');
         $annulee = $peines();
-        $montee->exec('BEGIN IMMEDIATE');
+        $montee->beginTransaction();
         Moderate::migrerBans($montee);
-        $montee->exec('COMMIT');
+        $montee->commit();
         $validee = $peines();
         $libre = leve(static function () use ($montee): void { $montee->exec('BEGIN IMMEDIATE'); $montee->exec('ROLLBACK'); });
-        if (!str_contains($refus, 'ne se joue pas dans la transaction d\'un hôte') || $posees !== 0 || $dans !== null || $reprises !== 1
-            || $annulee !== 0 || $validee !== 1 || $libre !== null) {
-            $mal18[$classe] = ['refus' => $refus, 'posées' => $posees, 'dans' => $dans, 'reprises' => $reprises, 'annulée' => $annulee, 'validée' => $validee, 'libre' => $libre];
+        $nomme = static fn (?string $leve): bool => str_contains((string) $leve, 'LogicException') && str_contains((string) $leve, 'PDO ne la voit pas')
+            && str_contains((string) $leve, 'beginTransaction()') && str_contains((string) $leve, 'Rien n\'a été écrit');
+        $tenu = $vue
+            ? str_contains($refus, 'ne se joue pas dans la transaction d\'un hôte') && $dans === null && $reprises === 1
+              && $voter === null && ($vote['ok'] ?? null) === true && $geste === null && ($ban['ok'] ?? null) === false
+            : $nomme($refus) && $nomme($dans) && $nomme($voter) && $nomme($geste) && $dedans === $avant && $actes === 0;
+        if (!$tenu || $posees !== 0 || $annulee !== 0 || $validee !== 1 || $libre !== null) {
+            $mal18[$classe] = ['vue' => $vue, 'monter' => $refus, 'reprise' => $dans ?? $reprises, 'vote' => $voter ?? $vote, 'geste' => $geste ?? $ban,
+                'écrit avant le refus' => $dedans !== $avant, 'actes' => $actes, 'posées' => $posees, 'annulée' => $annulee, 'validée' => $validee, 'libre' => $libre];
         }
     }
+    Moderate::setJournal(null);
     $mal18 === []
-        ? ok('⭐ dans une transaction que l\'hôte ouvre en SQL, vue de PDO ou non : monter() refuse et le dit, la reprise des bans s\'inscrit derrière un point de reprise que l\'hôte annule ou valide, et la connexion reste libre')
+        ? ok('⭐ dans une transaction que l\'hôte ouvre en SQL : vue de PDO, monter() la refuse, la reprise et le vote s\'y inscrivent, le geste la refuse ; invisible, la première écriture lève en nommant beginTransaction(), sans rien avoir écrit ; ouverte par beginTransaction(), elle reçoit la reprise')
         : nok('⭐ le moteur ne reconnaît pas la transaction qu\'un hôte ouvre en SQL : ' . dit($mal18));
 } catch (Throwable $t) {
+    Moderate::setJournal(null);
     casse('⭐ le moteur ne reconnaît pas la transaction qu\'un hôte ouvre en SQL', $t);
 }
 
 // ── ⭐ 19. Un script qui meurt dans la passe : le moteur défait sa transaction ──
 // Un autre processus monte une base nue et s'arrête par `exit()` au premier index
-// unique : ni `catch` ni `finally` ne tournent. Le dernier ordre que sa connexion
+// unique : ni `catch` ni `finally` ne tournent. Sa connexion répond comme PDO avant
+// PHP 8.4, qui ne voit pas la transaction ouverte en SQL. Le dernier ordre qu'elle
 // reçoit est le `ROLLBACK` du moteur, et la base reste nue.
 try {
     $enfant19 = $dossier . '/mourant.php';
@@ -894,6 +926,11 @@ try {
 
                 return parent::exec($statement);
             }
+
+            public function inTransaction(): bool
+            {
+                return false;
+            }
         }
         $p = new Mourante('sqlite:' . $argv[2]);
         $p->ordres = $argv[3];
@@ -908,6 +945,67 @@ try {
         : nok('⭐ la transaction du moteur survit au script qui meurt dedans : ' . dit(['code' => $code19, 'derniers ordres' => array_slice($ordres19, -3), 'restes' => $restes19, 'sortie' => $sortie19]));
 } catch (Throwable $t) {
     casse('⭐ la transaction du moteur survit au script qui meurt dedans', $t);
+}
+
+// ── ⭐ 19 bis. Mort une fois la base validée : le moteur ne défait rien de l'hôte ──
+// Le moteur valide sa passe, et le script meurt aussitôt. À l'arrêt, une fonction
+// de l'hôte armée avant le moteur ouvre une transaction, qu'une autre, armée après
+// lui, valide : la passe est faite, et la ligne de l'hôte reste.
+try {
+    $enfant19b = $dossier . '/validee.php';
+    $base19b   = $dossier . '/validee.sqlite';
+    file_put_contents($enfant19b, <<<'ENFANT'
+        <?php
+        declare(strict_types=1);
+        require $argv[1] . '/autoload.php';
+        final class Validee extends PDO
+        {
+            private bool $morte = false;
+
+            public function exec(string $statement): int|false
+            {
+                $rendu = parent::exec($statement);
+                if ($statement === 'COMMIT' && !$this->morte) {
+                    $this->morte = true;
+                    exit(0);
+                }
+
+                return $rendu;
+            }
+
+            public function inTransaction(): bool
+            {
+                return false;
+            }
+        }
+        $p = new Validee('sqlite:' . $argv[2]);
+        $p->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+        $p->exec('CREATE TABLE notes (id INTEGER PRIMARY KEY, texte TEXT)');
+        register_shutdown_function(static function () use ($p): void {
+            $p->exec('BEGIN');
+            $p->exec("INSERT INTO notes (texte) VALUES ('arrêt')");
+            register_shutdown_function(static function () use ($p): void {
+                try {
+                    $p->exec('COMMIT');
+                } catch (Throwable $t) {
+                    file_put_contents($GLOBALS['argv'][3], get_class($t) . ' : ' . $t->getMessage());
+                }
+            });
+        });
+        Pierroons\SelfModerate\Moderate::monter($p);
+        ENFANT);
+    $refus19b = $dossier . '/validee.refus';
+    exec(implode(' ', array_map('escapeshellarg', [PHP_BINARY, '-d', 'memory_limit=256M', $enfant19b, $racine, $base19b, $refus19b])) . ' 2>&1', $sortie19b, $code19b);
+    $lue19b = hote($base19b);
+    $notes19b = (int) $lue19b->query('SELECT COUNT(*) FROM notes')->fetchColumn();
+    $montee19b = Moderate::monter($lue19b, true);
+    $commit19b = (string) @file_get_contents($refus19b);
+    $code19b === 0 && $notes19b === 1 && $commit19b === '' && etapes($montee19b, 'table', 'colonne', 'index') === []
+        ? ok('⭐ un script qui meurt une fois la passe validée : la passe est faite, et la transaction que l\'hôte ouvre ensuite à l\'arrêt n\'est pas défaite par le moteur')
+        : nok('⭐ le moteur défait à l\'arrêt une transaction de l\'hôte, après avoir validé la sienne : '
+              . dit(['code' => $code19b, 'notes' => $notes19b, 'validation de l\'hôte' => $commit19b, 'à faire' => etapes($montee19b)]));
+} catch (Throwable $t) {
+    casse('⭐ le moteur défait à l\'arrêt une transaction de l\'hôte, après avoir validé la sienne', $t);
 }
 
 // ── 20. La reprise des signaux dit les cases qu'elle referme ──────────────────
@@ -934,7 +1032,7 @@ try {
 // ── ⭐ 21. Une lecture que la base refuse n'est pas « aucun désaccord » ─────────
 // Une case ouverte sans signal, que la liste de l'arbitre refuse de taire. Sous un
 // PDO silencieux, pendant qu'une autre connexion tient la base : la liste lève,
-// elle ne rend pas « rien à revoir ».
+// elle ne rend pas « rien à revoir », et dit la cause que la base a rendue.
 try {
     Moderate::setConfig(null);
     $chemin21 = $dossier . '/silencieuse.sqlite';
@@ -950,6 +1048,7 @@ try {
     $sous21 = (string) leve(static function () use ($arbitre21, &$rendu21): void { $rendu21 = Moderate::flaggedForReview($arbitre21); });
     $tient21->exec('ROLLBACK');
     str_contains($vue21, 'migrerSignaux') && $rendu21 === null && str_contains($sous21, 'a refusé de dire si une reprise manque')
+        && str_contains($sous21, 'locked')
         ? ok('⭐ sous un PDO silencieux, une liste de l\'arbitre que la base refuse de lire lève : elle ne rend pas « rien à revoir » sur une reprise oubliée')
         : nok('⭐ une lecture refusée se lit « aucun désaccord » : ' . dit(['lisible' => $vue21, 'refusée' => $sous21, 'rendu' => $rendu21]));
 } catch (Throwable $t) {
@@ -986,6 +1085,224 @@ try {
         : nok('le schéma posé par monter() a perdu une contrainte : ' . dit(['valeur' => $valeur23, 'cible' => $cible23, 'horloge' => $horloge23]));
 } catch (Throwable $t) {
     casse('le schéma posé par monter() a perdu une contrainte', $t);
+}
+
+// ── ⭐ 24. Le filtre d'un index partiel se lit comme SQLite le lit ─────────────
+// Entre guillemets doubles, un nom de colonne de la table est cette colonne ;
+// autre chose est une chaîne. `WHERE ""` fait un index partiel qui n'exclut rien,
+// `fin IS "NULL"` un index qui n'indexe rien : refusés, comme un index d'une autre
+// définition. Le filtre du moteur écrit autrement — collé à la parenthèse, sur
+// deux lignes, en minuscules, le nom de sa colonne entre guillemets ou crochets —
+// est le sien.
+try {
+    Moderate::setConfig(null);
+    $mal24 = [];
+    foreach ([
+        'votes, WHERE ""'      => ['idx_modvotes_unique', 'CREATE UNIQUE INDEX idx_modvotes_unique ON mod_votes(voter_id, target_type, target_id) WHERE ""', true],
+        'signaux, WHERE ""'    => ['idx_signaux_compte', 'CREATE UNIQUE INDEX idx_signaux_compte ON mod_signaux(account_id, cause) WHERE ""', true],
+        'fin IS "NULL"'        => ['idx_peines_ouverte', 'CREATE UNIQUE INDEX idx_peines_ouverte ON mod_peines(account_id) WHERE fin IS "NULL"', true],
+        '"fin IS NULL"'        => ['idx_peines_ouverte', 'CREATE UNIQUE INDEX idx_peines_ouverte ON mod_peines(account_id) WHERE "fin IS NULL"', true],
+        '"fin" IS NULL'        => ['idx_peines_ouverte', 'CREATE UNIQUE INDEX idx_peines_ouverte ON mod_peines(account_id) WHERE "fin" IS NULL', false],
+        'collé'                => ['idx_peines_ouverte', 'CREATE UNIQUE INDEX idx_peines_ouverte ON mod_peines(account_id)WHERE fin IS NULL', false],
+        'deux lignes, [FIN]'   => ['idx_peines_ouverte', "CREATE UNIQUE INDEX idx_peines_ouverte ON mod_peines(account_id)\n  where [FIN]\n  is null", false],
+    ] as $cas => [$index, $sql, $refuse]) {
+        $p = hote();
+        Moderate::monter($p);
+        $p->exec('DROP INDEX ' . $index);
+        $p->exec($sql);
+        $refuse24 = in_array('refus:' . $index, etapes(Moderate::monter($p, true), 'refus'), true);
+        if ($refuse24 !== $refuse) {
+            $mal24[$cas] = $refuse24 ? 'refusé à tort' : 'accepté';
+        }
+    }
+    $mal24 === []
+        ? ok('⭐ un filtre d\'index qui cache une chaîne entre guillemets doubles est refusé ; le filtre du moteur collé, sur deux lignes, en minuscules ou son nom entre guillemets est reconnu')
+        : nok('⭐ le filtre d\'un index se lit autrement que SQLite le lit : ' . dit($mal24));
+} catch (Throwable $t) {
+    casse('⭐ le filtre d\'un index se lit autrement que SQLite le lit', $t);
+}
+
+// ── ⭐ 25. Une colonne de l'hôte sur une table du moteur ───────────────────────
+// `NOT NULL` sans défaut — `DEFAULT NULL` n'en est pas un —, ou dans une clé
+// primaire composée : le moteur n'y inscrirait aucune ligne, monter() la refuse et
+// l'écriture lève. Avec un défaut, ou admettant `NULL`, elle ne gêne rien ; l'alias
+// du rowid non plus, que la base numérote seule. Une colonne générée qui vaut `NULL` sous `NOT NULL` échappe à
+// la lecture du schéma : la ligne d'un compte qui ne s'inscrit pas lève en le disant.
+try {
+    Moderate::setConfig(Config::prod(SERVICE_HORS_MOTEUR));
+    $mal25 = [];
+    foreach ([
+        'DEFAULT NULL'   => ['x INTEGER NOT NULL DEFAULT NULL', true],
+        'DEFAULT (NULL)' => ['x INTEGER NOT NULL DEFAULT (NULL)', true],
+        'DEFAULT 0'      => ['x INTEGER NOT NULL DEFAULT 0', false],
+        "DEFAULT ''"     => ["x TEXT NOT NULL DEFAULT ''", false],
+        'NULL admis'     => ['x INTEGER', false],
+    ] as $cas => [$colonne, $refuse]) {
+        $p = hote();
+        Moderate::monter($p);
+        $p->exec('ALTER TABLE member_moderation ADD COLUMN ' . $colonne);
+        $refuse25 = in_array('refus:member_moderation', etapes(Moderate::monter($p, true), 'refus'), true);
+        $ecrit25  = leve(static fn () => Moderate::migrerBans($p));
+        $ligne25  = $refuse ? null : leve(static fn () => Moderate::ensureRow($p, 9));
+        $tenu25   = $refuse
+            ? $refuse25 && str_contains((string) $ecrit25, 'NOT NULL et sans valeur par défaut')
+            : !$refuse25 && $ecrit25 === null && $ligne25 === null
+              && (int) $p->query('SELECT COUNT(*) FROM member_moderation WHERE account_id = 9')->fetchColumn() === 1;
+        if (!$tenu25) {
+            $mal25[$cas] = ['refusée' => $refuse25, 'écriture' => $ecrit25, 'ligne' => $ligne25];
+        }
+    }
+    $cle25 = hote();
+    $cle25->exec((string) preg_replace(
+        '/\)\s*$/',
+        ', PRIMARY KEY (account_id, locataire))',
+        str_replace('account_id INTEGER PRIMARY KEY', 'account_id INTEGER NOT NULL, locataire TEXT NOT NULL', creationPar('member_moderation'))
+    ));
+    if (!in_array('refus:member_moderation', etapes(Moderate::monter($cle25, true), 'refus'), true)) {
+        $mal25['clé composée'] = etapes(Moderate::monter($cle25, true));
+    }
+    $alias25 = hote();
+    $alias25->exec('CREATE TABLE mod_sweeps (rid INTEGER PRIMARY KEY NOT NULL, slot INTEGER UNIQUE)');
+    if (etapes(Moderate::monter($alias25, true), 'refus') !== []) {
+        $mal25['alias du rowid'] = etapes(Moderate::monter($alias25, true), 'refus');
+    }
+    $generee25 = hote();
+    Moderate::monter($generee25);
+    $generee25->exec('ALTER TABLE member_moderation ADD COLUMN g INTEGER AS (NULL) NOT NULL');
+    $ligneG25 = (string) leve(static fn () => Moderate::ensureRow($generee25, 9));
+    if (!str_contains($ligneG25, 'LogicException') || !str_contains($ligneG25, 'du compte 9 ne s\'inscrit pas')) {
+        $mal25['générée'] = $ligneG25;
+    }
+    $mal25 === []
+        ? ok('⭐ une colonne de l\'hôte NOT NULL sans défaut, DEFAULT NULL ou dans une clé composée est refusée ; avec un défaut, admettant NULL ou alias du rowid, elle ne gêne rien ; générée à NULL, la ligne qui ne s\'inscrit pas lève')
+        : nok('⭐ une colonne de l\'hôte qui interdit les lignes du moteur passe, ou une colonne inoffensive est refusée : ' . dit($mal25));
+} catch (Throwable $t) {
+    casse('⭐ une colonne de l\'hôte qui interdit les lignes du moteur passe, ou une colonne inoffensive est refusée', $t);
+}
+
+// ── ⭐ 26. Une table du moteur doublée, déplacée, ou nommée dans une autre casse ──
+// Une table temporaire en capitales, ou une vue temporaire, qui double une table du
+// moteur ; une table du moteur absente de la base principale et présente, en
+// capitales, dans la base temporaire : refusées. Une colonne du moteur que l'hôte a
+// posée dans une autre casse est la sienne : la passe ne la recrée pas.
+try {
+    Moderate::setConfig(null);
+    $mal26 = [];
+    foreach ([
+        'table temporaire en capitales' => ['CREATE TEMP TABLE MOD_VOTES (id INTEGER)', null, 'refus:mod_votes'],
+        'vue temporaire'                => ['CREATE TEMP VIEW mod_votes AS SELECT * FROM main.mod_votes', null, 'refus:mod_votes'],
+        'ailleurs, en capitales'        => ['CREATE TEMP TABLE MOD_SIGNAUX (id INTEGER)', 'mod_signaux', 'refus:mod_signaux'],
+    ] as $cas => [$sql, $retiree, $attendu]) {
+        $p = hote();
+        Moderate::monter($p);
+        if ($retiree !== null) {
+            $p->exec('DROP TABLE ' . $retiree);
+        }
+        $p->exec($sql);
+        $refus26 = etapes(Moderate::monter($p, true), 'refus');
+        if (!in_array($attendu, $refus26, true)) {
+            $mal26[$cas] = $refus26;
+        }
+    }
+    Moderate::setConfig(Config::prod(SERVICE_HORS_MOTEUR));
+    $casse26 = ancienne('0.8.0');
+    $casse26->exec('ALTER TABLE member_moderation ADD COLUMN Chute_Soldee_Le INTEGER NOT NULL DEFAULT 0');
+    $prevu26 = etapes(Moderate::monter($casse26, true), 'colonne');
+    $leve26  = leve(static fn () => Moderate::monter($casse26));
+    if (in_array('colonne:member_moderation.chute_soldee_le', $prevu26, true) || $leve26 !== null || Moderate::monter($casse26) !== []) {
+        $mal26['colonne en capitales'] = ['prévu' => $prevu26, 'leve' => $leve26];
+    }
+    $mal26 === []
+        ? ok('⭐ une table temporaire en capitales ou une vue temporaire qui double une table du moteur, une table du moteur hors de la base principale, sont refusées ; une colonne du moteur posée dans une autre casse n\'est pas recréée')
+        : nok('⭐ un double, un déplacement ou une autre casse échappent à la lecture du schéma : ' . dit($mal26));
+} catch (Throwable $t) {
+    casse('⭐ un double, un déplacement ou une autre casse échappent à la lecture du schéma', $t);
+}
+
+// ── ⭐ 27. Sur une base non montée, les lectures de l'arbitre et le balayage nomment monter() ──
+// Sur une base 0.6.0 ou 0.8.0, les listes de l'arbitre et le balayage lèvent en
+// nommant ce qui manque et monter(), pas l'erreur de la base — table ou colonne
+// absente ; le balayage aussi quand aucun compte n'est dû, dans sa relecture des
+// quorums. Les listes aussi sur une base montée qui a perdu `mod_peines`, que le
+// balayage ne lit pas.
+try {
+    Moderate::setConfig(Config::prod(SERVICE_HORS_MOTEUR));
+    $mal27 = [];
+    $bases27 = [
+        '0.6.0'         => static fn (): PDO => ancienne('0.6.0'),
+        '0.8.0'         => static fn (): PDO => ancienne('0.8.0'),
+        '0.8.0, aucun compte dû' => static function (): PDO { $p = hote(); $p->exec(schemaDe('0.8.0')); return $p; },
+        'sans mod_peines' => static function (): PDO { $p = hote(); Moderate::monter($p); $p->exec('DROP TABLE mod_peines'); return $p; },
+    ];
+    foreach ($bases27 as $base => $ouvrir) {
+        foreach (['flaggedForReview', 'bansEnCours', 'signauxOuverts', ...($base === 'sans mod_peines' ? [] : ['balayerBansEchus'])] as $entree) {
+            $p = $ouvrir();
+            $leve27 = (string) leve(static fn () => Moderate::$entree($p));
+            if (!str_contains($leve27, 'n\'est pas au schéma du moteur') || !str_contains($leve27, 'Moderate::monter')) {
+                $mal27[$base . ' ' . $entree] = $leve27;
+            }
+        }
+    }
+    $mal27 === []
+        ? ok('⭐ sur une base 0.6.0, 0.8.0 ou privée d\'une table, les listes de l\'arbitre et le balayage nomment ce qui manque et monter(), pas l\'erreur de la base')
+        : nok('⭐ une lecture de l\'arbitre ou le balayage rend l\'erreur de la base sur une base non montée : ' . dit($mal27));
+} catch (Throwable $t) {
+    casse('⭐ une lecture de l\'arbitre ou le balayage rend l\'erreur de la base sur une base non montée', $t);
+}
+
+// ── ⭐ 28. Une écriture de l'hôte encore en cours n'est pas défaite en silence ──
+// L'hôte inscrit une ligne par `INSERT … RETURNING`, lit son identifiant et garde
+// la requête ouverte, puis appelle le moteur sur une connexion neuve. Ce qui
+// n'écrit rien — monter() sur une base montée, à blanc ou non, un balayage sans
+// compte dû, un vote refusé — laisse sa ligne.
+try {
+    Moderate::setConfig(Config::prod(SERVICE_HORS_MOTEUR));
+    $chemin28 = $dossier . '/en-vol.sqlite';
+    $base28 = hote($chemin28);
+    Moderate::monter($base28);
+    $base28->exec(sprintf("INSERT INTO accounts (id, username, created_at) VALUES (1, 'un', %d)", time() - 90 * 86400));
+    $base28 = null;
+    $mal28 = [];
+    foreach ([
+        'monter()'         => static fn (PDO $p): mixed => Moderate::monter($p),
+        'monter() à blanc' => static fn (PDO $p): mixed => Moderate::monter($p, true),
+        'balayage'         => static fn (PDO $p): mixed => Moderate::balayerBansEchus($p),
+        'vote refusé'      => static fn (PDO $p): mixed => Moderate::applyVote($p, 1, 'member', 1, 1),
+    ] as $appel => $jouer) {
+        $p = hote($chemin28);
+        $enVol = $p->prepare('INSERT INTO posts (account_id) VALUES (1) RETURNING id');
+        $enVol->execute();
+        $id28 = (int) $enVol->fetchColumn();
+        $leve28 = leve(static fn () => $jouer($p));
+        $enVol = null;
+        $la28 = (int) $p->query('SELECT COUNT(*) FROM posts WHERE id = ' . $id28)->fetchColumn();
+        if ($la28 !== 1 || $leve28 !== null) {
+            $mal28[$appel] = ['ligne' => $la28, 'leve' => $leve28];
+        }
+        $p->exec('DELETE FROM posts');
+        $p = null;
+    }
+    $mal28 === []
+        ? ok('⭐ une écriture de l\'hôte encore en cours survit à monter(), à blanc ou non, à un balayage sans compte dû et à un vote refusé')
+        : nok('⭐ le moteur défait en silence une écriture de l\'hôte encore en cours : ' . dit($mal28));
+} catch (Throwable $t) {
+    casse('⭐ le moteur défait en silence une écriture de l\'hôte encore en cours', $t);
+}
+
+// ── 29. Un préalable qui manque se dit une fois ────────────────────────────────
+// La passe qui reprend des bans sous `Messagerie::DM` exige l'index de la paire : son
+// refus entre dans celui de monter() sans son préfixe ni son point final.
+try {
+    Moderate::setConfig(Config::prod(Messagerie::DM));
+    $dm29 = ancienne('0.6.0');
+    $dm29->exec('CREATE TABLE dm (sender_id INTEGER, recipient_id INTEGER, created_at INTEGER)');
+    $leve29 = (string) leve(static fn () => Moderate::monter($dm29));
+    substr_count($leve29, 'SelfModerate :') === 1 && !str_contains($leve29, '..') && str_contains($leve29, 'paire')
+        && str_contains($leve29, 'Rien n\'a été écrit')
+        ? ok('le préalable de l\'index de la paire entre dans le refus de monter() sans son préfixe ni son point final')
+        : nok('le refus de monter() emboîte le message d\'un préalable : ' . dit($leve29));
+} catch (Throwable $t) {
+    casse('le refus de monter() emboîte le message d\'un préalable', $t);
 }
 
 Moderate::setJournal(null);

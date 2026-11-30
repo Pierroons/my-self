@@ -330,7 +330,7 @@ court. Tu peux aussi l'appeler à chaque ouverture : quand rien ne manque, elle 
   `mod_votes`, `mod_signaux`, `mod_peines` ou `mod_pack_flags` qui n'est pas `AUTOINCREMENT` ; une table du moteur
   temporaire, doublée d'une table temporaire, ou dans une base attachée ; des doublons sous un index unique ; un
   index qui porte l'un de ses noms avec une autre définition ; une colonne à toi sur une table du moteur, `NOT NULL`
-  et sans valeur par défaut ; la transaction d'un hôte. Le moteur n'écrit pas non plus sur une base qu'elle refuse :
+  et sans valeur par défaut (`DEFAULT NULL` n'en est pas une) ; la transaction d'un hôte. Le moteur n'écrit pas non plus sur une base qu'elle refuse :
   sa première écriture lève en nommant le refus.
 - **Ce qui reste à toi** : `accounts`, `posts`, `dm` et son index de la paire, que `monter()` constate sans jamais
   le créer ; et tes clés étrangères. Les tables du module n'ont aucune clé vers `accounts`, qui peut être une vue :
@@ -349,12 +349,17 @@ court. Tu peux aussi l'appeler à chaque ouverture : quand rien ne manque, elle 
   voter_created_at IS NULL` — l'ordre que joue `monter()` : une date qui n'est ni un entier ni des chiffres ne
   donne rien.
 - **Les transactions.** Chaque écriture du moteur ouvre la sienne, ou s'inscrit derrière un point de reprise dans la
-  tienne — `monter()`, elle, refuse la tienne —, que tu l'aies ouverte par `beginTransaction()` ou en SQL : avant
-  PHP 8.4, PDO ne voit pas la seconde, et le moteur la demande à la base. Ne valide jamais, à l'arrêt du script ou
-  dans un gestionnaire d'erreurs, une transaction que tu n'as pas ouverte : une passe interrompue serait validée à
-  moitié, ses tables posées et ses reprises non jouées — `monter()` à blanc le compte alors, et le moteur nomme la
-  reprise à appeler. Un script qui meurt dans une transaction du moteur la voit défaite par le moteur à son arrêt.
-  Le moteur n'est pas éprouvé avec des connexions persistantes (`PDO::ATTR_PERSISTENT`) sous PHP 8.1 à 8.3.
+  tienne ; `monter()`, les gestes d'arbitre et `balayerBansEchus()` refusent la tienne. Ouvre-la par
+  `beginTransaction()` : sous PHP 8.1 à 8.3, PDO ne voit pas une transaction ouverte en SQL (`BEGIN`), et le moteur
+  non plus. Il la rencontre en ouvrant la sienne, et lève une `LogicException` qui le dit, sans avoir rien écrit.
+  Ferme tes requêtes avant d'appeler le moteur : une écriture encore en cours — un `INSERT … RETURNING` dont tu
+  gardes la requête ouverte — fait refuser la validation du moteur, et l'annulation qui suit la défait. Ne valide
+  jamais, à l'arrêt du script ou dans un gestionnaire d'erreurs, une transaction que tu n'as pas ouverte : une passe
+  interrompue serait validée à moitié, ses tables posées et ses reprises non jouées — `monter()` à blanc le compte
+  alors, et le moteur nomme la reprise à appeler. Un script qui meurt dans une transaction du moteur la voit défaite
+  par le moteur à son arrêt, après les fonctions d'arrêt que tu as armées avant lui : si l'une d'elles sort par
+  `exit()` ou lève, PHP n'appelle plus les suivantes, et le moteur ne la défait pas. Le moteur n'est pas éprouvé
+  avec des connexions persistantes (`PDO::ATTR_PERSISTENT`) sous PHP 8.1 à 8.3.
 
 **Ce que l'hôte règle en plus des seuils**, toujours dans `Config` : sa messagerie et son usage, à déclarer (voir [Les deux régimes](#les-deux-régimes)) ; le quorum aux seuils (`quorumAuxSeuils`, **actif** par défaut, et toujours en service ; éteint, la réputation seule décide), et ses deux bornes de travail (`quorumTravailMax`, `quorumRecherchesMax`) ; les messages publiés qui dispensent de l'ancienneté anti-Sybil (`messagesPourVoterAvantAge`, **1** par défaut ; 0 n'en dispense personne) ; le nombre de votants distincts à partir duquel `reasonsFor()` rend les motifs reçus (`motifsVotantsMin`, **1** par défaut ; sous ce nombre, un motif peut désigner son auteur, et rien n'est rendu). Le seuil se compte par sens, parmi les motifs que `reasonsFor()` rend : un critique seul parmi des soutiens ne voit pas son motif rendu, et des votants anciens ne le font pas franchir. Il compte des votants distincts dont le vote a porté : deux comparses dont les votes ont porté, puis ont été croisés, le franchissent, et le croisement rend à la cible les points qu'ils lui avaient coûtés.
 
@@ -398,7 +403,7 @@ fin arrondie comprise : elle dépasse son palier de moins d'un pas.
 `Config` perd `meuteLiensMin`, `meuteVotantsMax` et `meuteEpisodeCooldown`, qu'aucun code ne lit plus : une
 configuration qui les passe par nom lève à sa construction — passée par position, ses valeurs glisseraient sans erreur ;
 la passer par nom. Elle gagne `ageEtabliSecondes` (actif), `quorumAuxSeuils` (actif), `quorumTravailMax` et
-`quorumRecherchesMax`. Sur une base incomplète — une table, une colonne ou un index unique absents —, ou que `monter()` refuse — un index d'une autre définition, un identifiant sans `AUTOINCREMENT`, une table du moteur hors de la base principale ; les versions précédentes ne le vérifiaient pas —, la première écriture lève une
+`quorumRecherchesMax`. Sur une base incomplète — une table, une colonne ou un index unique absents —, ou que `monter()` refuse — un index d'une autre définition, un identifiant sans `AUTOINCREMENT`, une table du moteur hors de la base principale ou doublée d'une table temporaire, une colonne à toi `NOT NULL` sans valeur par défaut sur une table du moteur ; les versions précédentes ne le vérifiaient pas, et une base 0.8.0 qui portait une telle colonne servait les comptes déjà inscrits —, la première écriture lève une
 `LogicException` qui nomme ce qui manque et `monter()` ; sans l'index de la paire, ou avec des identifiants ou une date de `dm`
 déclarés en texte ou sans type, la première écriture aussi (le quorum aux seuils allumé, `Messagerie::DM` déclarée). Le schéma se vérifie une fois par connexion : une base qui perd
 la colonne ou l'index en cours de connexion n'est pas revue. Une messagerie datée en millisecondes rend la chute indécise et

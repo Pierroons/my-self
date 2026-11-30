@@ -327,7 +327,7 @@ schema, writes nothing and takes no lock, and returns an empty list.
   `mod_signaux`, `mod_peines` or `mod_pack_flags` that is not `AUTOINCREMENT`; an engine table that is temporary,
   shadowed by a temporary table, or in an attached database; duplicates under a unique index; an index that bears
   one of its names with another definition; a column of yours on an engine table that is `NOT NULL` with no
-  default; a host's transaction. The engine does not write to a database it refuses either: its first write raises
+  default (`DEFAULT NULL` is not one); a host's transaction. The engine does not write to a database it refuses either: its first write raises
   and names the refusal.
 - **What stays yours**: `accounts`, `posts`, `dm` and its pair index, which `monter()` reports and never creates;
   and your foreign keys. The module's tables hold no key to `accounts`, which may be a view: if you want some,
@@ -344,13 +344,18 @@ schema, writes nothing and takes no lock, and returns an empty list.
   FROM accounts a WHERE a.id = mod_votes.voter_id AND (typeof(a.created_at) = 'integer' OR (typeof(a.created_at) =
   'text' AND a.created_at <> '' AND a.created_at NOT GLOB '*[^0-9]*'))) WHERE voter_created_at IS NULL` — the
   statement `monter()` runs: a date that is neither an integer nor digits gives nothing.
-- **Transactions.** Every write of the engine opens its own, or goes behind a savepoint in yours — `monter()`, for
-  its part, refuses yours — whether you opened it with `beginTransaction()` or in SQL: before PHP 8.4, PDO does not
-  see the latter, and the engine asks the database. Never commit, at script shutdown or in an error handler, a
-  transaction you did not open: an interrupted pass would be committed halfway, its tables created and its
-  takeovers not run — a dry run of `monter()` then counts it, and the engine names the takeover to call. A script
-  that dies inside an engine transaction has it rolled back by the engine at shutdown. The engine is not tested
-  with persistent connections (`PDO::ATTR_PERSISTENT`) under PHP 8.1 to 8.3.
+- **Transactions.** Every write of the engine opens its own, or goes behind a savepoint in yours; `monter()`, the
+  arbiter's actions and `balayerBansEchus()` refuse yours. Open it with `beginTransaction()`: under PHP 8.1 to 8.3,
+  PDO does not see a transaction opened in SQL (`BEGIN`), and neither does the engine. It meets it when opening its
+  own, and raises a `LogicException` that says so, having written nothing. Close your statements before calling
+  the engine: a write still in progress — an `INSERT … RETURNING` whose statement you keep open — makes the
+  engine's commit fail, and the rollback that follows undoes it. Never commit, at script shutdown or in an error
+  handler, a transaction you did not open: an interrupted pass would be committed halfway, its tables created and
+  its takeovers not run — a dry run of `monter()` then counts it, and the engine names the takeover to call. A
+  script that dies inside an engine transaction has it rolled back by the engine at shutdown, after the shutdown
+  functions you registered before it: if one of them leaves through `exit()` or throws, PHP calls none of the
+  following ones, and the engine does not roll it back. The engine is not tested with persistent connections
+  (`PDO::ATTR_PERSISTENT`) under PHP 8.1 to 8.3.
 
 **What the host sets besides the thresholds**, still in `Config`: its messaging and its use, to be declared (see [The two regimes](#the-two-regimes)); the quorum at the thresholds (`quorumAuxSeuils`, **on** by default, and always in service; off, reputation alone decides), and its two work bounds (`quorumTravailMax`, `quorumRecherchesMax`); the published messages that waive the anti-Sybil age (`messagesPourVoterAvantAge`, **1** by default; 0 waives no one); the number of distinct voters from which `reasonsFor()` returns the reasons received (`motifsVotantsMin`, **1** by default; below it, a reason can point to its author, and nothing is returned). The threshold is counted per direction, among the reasons `reasonsFor()` returns: a lone critic among supporters does not have their reason returned, and older voters do not carry it over. It counts distinct voters whose vote counted: two accomplices whose votes counted, then were crossed, pass it, and the crossing gives the target back the points they had cost it.
 
@@ -394,7 +399,7 @@ rounded end included: it exceeds its tier by less than one step.
 `Config` loses `meuteLiensMin`, `meuteVotantsMax` and `meuteEpisodeCooldown`, which no code reads any more: a
 configuration that passes them by name throws on construction — passed by position, its values would shift without an
 error; pass it by name. It gains `ageEtabliSecondes` (on), `quorumAuxSeuils` (on), `quorumTravailMax` and
-`quorumRecherchesMax`. On an incomplete database — a table, a column or a unique index missing — or one that `monter()` refuses — an index with another definition, an identifier without `AUTOINCREMENT`, an engine table outside the main database; earlier versions did not check this — the first write raises a
+`quorumRecherchesMax`. On an incomplete database — a table, a column or a unique index missing — or one that `monter()` refuses — an index with another definition, an identifier without `AUTOINCREMENT`, an engine table outside the main database or shadowed by a temporary table, a column of yours on an engine table that is `NOT NULL` with no default; earlier versions did not check this, and a 0.8.0 database that carried such a column served the accounts already registered — the first write raises a
 `LogicException` that names what is missing and `monter()`; without the pair index, or with `dm` identifiers or a `dm` date
 declared as text or with no type, the first write does too (with the quorum at the thresholds on and `Messagerie::DM` declared). The schema is checked once per connection: a database that loses
 the column or the index during a connection is not checked again. A messaging table dated in milliseconds makes the fall

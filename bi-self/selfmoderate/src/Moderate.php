@@ -369,12 +369,29 @@ class Moderate
             : null;
     }
 
-    /** Crée la ligne de modération si absente. */
+    /**
+     * Crée la ligne de modération si absente. `OR IGNORE` tait aussi le refus d'une
+     * contrainte de l'hôte — une colonne `NOT NULL` sans défaut que `Schema` n'a pas
+     * pu voir, un `CHECK` : une ligne qui ne s'est pas inscrite lève.
+     */
     public static function ensureRow(PDO $pdo, int $accountId): void
     {
-        $pdo->prepare(
-            'INSERT OR IGNORE INTO member_moderation (account_id, reputation, updated_at) VALUES (?, ?, ?)'
-        )->execute([$accountId, self::config()->reputationInitiale, self::maintenant()]);
+        $pose = $pdo->prepare('INSERT OR IGNORE INTO member_moderation (account_id, reputation, updated_at) VALUES (?, ?, ?)');
+        $pose->execute([$accountId, self::config()->reputationInitiale, self::maintenant()]);
+        if ($pose->rowCount() > 0) {
+            return;
+        }
+        $existe = $pdo->prepare('SELECT 1 FROM member_moderation WHERE account_id = ?');
+        $existe->execute([$accountId]);
+        $la = $existe->fetchColumn() !== false;
+        $existe->closeCursor();
+        if (!$la) {
+            throw new \LogicException(sprintf(
+                'SelfModerate : la ligne de modération du compte %d ne s\'inscrit pas — une contrainte de member_moderation la refuse : '
+                . 'une colonne de l\'hôte NOT NULL sans valeur par défaut, ou un CHECK.',
+                $accountId
+            ));
+        }
     }
 
     /**
@@ -769,7 +786,8 @@ class Moderate
         if (self::dansLaTransactionDeLHote($pdo)) {
             throw new \LogicException('SelfModerate : balayerBansEchus() s\'appelle hors de la transaction de l\'hôte — une fin inscrite au journal y survivrait à son annulation.');
         }
-        $stmt = $pdo->prepare(
+        $stmt = self::lireOuNommer(
+            $pdo,
             "SELECT account_id FROM member_moderation m
               WHERE (banned_until > 0 AND banned_until <= :t)
                  OR (convalescent = 1 AND (last_regen_at <= 0 OR last_regen_at <= :t - :i OR reputation >= :sortie
@@ -778,14 +796,16 @@ class Moderate
            ORDER BY EXISTS (SELECT 1 FROM mod_signaux s WHERE s.account_id = m.account_id AND s.cause = 'journal_en_panne'),
                     (SELECT s.derniere_le FROM mod_signaux s WHERE s.account_id = m.account_id AND s.cause = 'journal_en_panne'),
                     banned_until = 0, banned_until
-              LIMIT :n"
+              LIMIT :n",
+            [
+                't'      => self::maintenant(),
+                'i'      => self::config()->intervalleConvalescenceSecondes,
+                'sortie' => self::config()->sortieConvalescence(),
+                'vote'   => self::config()->perteDroitDeVoteSous,
+                'n'      => $limite,
+            ],
+            entiers: true
         );
-        $stmt->bindValue('t', self::maintenant(), PDO::PARAM_INT);
-        $stmt->bindValue('i', self::config()->intervalleConvalescenceSecondes, PDO::PARAM_INT);
-        $stmt->bindValue('sortie', self::config()->sortieConvalescence(), PDO::PARAM_INT);
-        $stmt->bindValue('vote', self::config()->perteDroitDeVoteSous, PDO::PARAM_INT);
-        $stmt->bindValue('n', $limite, PDO::PARAM_INT);
-        $stmt->execute();
 
         $clos        = 0;
         $refuse      = null;
@@ -1190,50 +1210,45 @@ class Moderate
      */
     private static ?\Throwable $transactionDefaitePar = null;
 
-    /** Une transaction court-elle sur cette connexion, la nôtre ou celle de l'hôte ? */
+    /**
+     * Une transaction court-elle sur cette connexion, la nôtre ou celle de l'hôte ?
+     * Avant PHP 8.4, PDO ne voit que celles qu'il a ouvertes lui-même : celle qu'un
+     * hôte ouvre en SQL lui échappe, et le `BEGIN IMMEDIATE` du moteur la rencontre
+     * (`ouvrir()`).
+     */
     private static function enTransaction(PDO $pdo): bool
     {
-        return self::$transactionOuverteSur === $pdo || self::transactionOuverte($pdo);
+        return self::$transactionOuverteSur === $pdo || $pdo->inTransaction();
     }
 
-    /** @var \WeakMap<PDO, true>|null Les connexions dont PDO montre une transaction ouverte en SQL. */
-    private static ?\WeakMap $pdoVoitLeSql = null;
-
     /**
-     * Une transaction court-elle sur cette connexion ? PDO ne le dit pas toujours :
-     * avant PHP 8.4, il ne voit que celles qu'il a ouvertes lui-même, et celle
-     * qu'un hôte ouvre en SQL lui échappe. Quand il dit non, la base répond : un
-     * `BEGIN` y est refusé si une transaction court. Accepté, il n'a pris aucun
-     * verrou ni rien lu, et il est défait aussitôt — par `ROLLBACK`, qui ne valide
-     * rien. Une connexion dont PDO a vu ce `BEGIN` n'est plus sondée.
+     * Ouvre la transaction du moteur. Refusée parce qu'une transaction court déjà
+     * alors que PDO n'en montrait aucune, elle lève une erreur qui le nomme : le
+     * moteur n'a encore rien lu sous son verrou ni rien écrit, en base comme au
+     * journal. Tout autre refus remonte tel que la base l'a rendu.
      */
-    private static function transactionOuverte(PDO $pdo): bool
+    private static function ouvrir(PDO $pdo): void
     {
-        if ($pdo->inTransaction()) {
-            return true;
-        }
-        self::$pdoVoitLeSql ??= new \WeakMap();
-        if (isset(self::$pdoVoitLeSql[$pdo])) {
-            return false;
-        }
+        $leve = null;
         try {
-            $refus = @$pdo->exec('BEGIN') === false ? (string) ($pdo->errorInfo()[2] ?? '') : null;
+            if ($pdo->exec('BEGIN IMMEDIATE') !== false) {
+                return;
+            }
+            $refus = (string) ($pdo->errorInfo()[2] ?? '');
         } catch (\PDOException $e) {
+            $leve  = $e;
             $refus = $e->getMessage();
         }
-        if ($refus === null) {
-            if ($pdo->inTransaction()) {
-                self::$pdoVoitLeSql[$pdo] = true;
-            }
-            self::ordonner($pdo, 'ROLLBACK');
-
-            return false;
+        if (str_contains($refus, 'within a transaction')) {
+            throw new \LogicException(
+                'SelfModerate : une transaction court déjà sur cette connexion, et PDO ne la voit pas — ouverte en SQL (BEGIN) sous PHP 8.1 à 8.3, '
+                . 'ou laissée ouverte par un script interrompu sur une connexion persistante. Ouvre la tienne par $pdo->beginTransaction(), '
+                . 'que PDO voit à toutes les versions. Rien n\'a été écrit (README, « Les transactions »).',
+                0,
+                $leve
+            );
         }
-        if (!str_contains($refus, 'within a transaction')) {
-            throw new \RuntimeException('SelfModerate : la base n\'a pas dit si une transaction court sur cette connexion (' . $refus . ').');
-        }
-
-        return true;
+        throw $leve ?? new \RuntimeException('SelfModerate : l\'ordre « BEGIN IMMEDIATE » a été refusé par la base.');
     }
 
     private static bool $arretArme = false;
@@ -1244,7 +1259,9 @@ class Moderate
      * connexion se ferme avec lui, la base défait seule. Gardée par le serveur
      * pour la requête suivante, sous un PDO qui ne voit pas cette transaction,
      * elle la garderait ouverte, verrou tenu : le moteur la défait donc lui-même
-     * à l'arrêt du script.
+     * à l'arrêt du script. Il passe après les fonctions d'arrêt que l'hôte a
+     * armées avant lui ; si l'une d'elles sort ou lève, PHP n'appelle plus les
+     * suivantes, et il ne passe pas.
      */
     private static function defaireALArret(): void
     {
@@ -1272,7 +1289,7 @@ class Moderate
      */
     private static function dansLaTransactionDeLHote(PDO $pdo): bool
     {
-        return self::$transactionOuverteSur !== $pdo && self::transactionOuverte($pdo);
+        return $pdo->inTransaction() && self::$transactionOuverteSur !== $pdo;
     }
 
     /**
@@ -1309,10 +1326,12 @@ class Moderate
     {
         $propre = !self::enTransaction($pdo);
         $point  = $propre ? null : 'selfmoderate_' . ++self::$pointsDeReprise;
-        self::ordonner($pdo, $propre ? 'BEGIN IMMEDIATE' : 'SAVEPOINT ' . $point);
         if ($propre) {
+            self::ouvrir($pdo);
             self::$transactionOuverteSur = $pdo;
             self::defaireALArret();
+        } else {
+            self::ordonner($pdo, 'SAVEPOINT ' . $point);
         }
         self::$ecritures++;
         try {
@@ -1327,7 +1346,20 @@ class Moderate
             }
             $resultat = $ecriture();
             self::avancerHorloge($pdo);
-            self::ordonner($pdo, $propre ? 'COMMIT' : 'RELEASE SAVEPOINT ' . $point);
+            if ($propre) {
+                // Le marqueur tombe avant la validation, et revient si elle est refusée : un
+                // script qui meurt une fois la base validée ne le laisse pas au compagnon de
+                // l'arrêt, qui défairait une transaction que l'hôte ouvre ensuite.
+                self::$transactionOuverteSur = null;
+                try {
+                    self::ordonner($pdo, 'COMMIT');
+                } catch (\Throwable $refus) {
+                    self::$transactionOuverteSur = $pdo;
+                    throw $refus;
+                }
+            } else {
+                self::ordonner($pdo, 'RELEASE SAVEPOINT ' . $point);
+            }
 
             return $resultat;
         } catch (\Throwable $e) {
@@ -1350,9 +1382,15 @@ class Moderate
             throw $e;
         } finally {
             self::$ecritures--;
-            if ($propre) {
-                self::$transactionOuverteSur = null;
-            }
+            self::fermee($propre);
+        }
+    }
+
+    /** La transaction que le moteur tenait est validée ou défaite : le compagnon de l'arrêt n'a plus rien à défaire. */
+    private static function fermee(bool $propre): void
+    {
+        if ($propre) {
+            self::$transactionOuverteSur = null;
         }
     }
 
@@ -1391,15 +1429,23 @@ class Moderate
 
     /**
      * Une lecture préparée et jouée, hors de toute transaction du moteur : le
-     * schéma n'y a pas encore été exigé.
+     * schéma n'y a pas encore été exigé. `$entiers` lie chaque valeur, par son
+     * nom, comme un entier.
      *
-     * @param list<mixed> $valeurs
+     * @param array<int|string, mixed> $valeurs
      */
-    private static function lireOuNommer(PDO $pdo, string $sql, array $valeurs): \PDOStatement
+    private static function lireOuNommer(PDO $pdo, string $sql, array $valeurs, bool $entiers = false): \PDOStatement
     {
         try {
             $stmt = $pdo->prepare($sql);
-            $stmt->execute($valeurs);
+            if ($entiers) {
+                foreach ($valeurs as $nom => $valeur) {
+                    $stmt->bindValue($nom, $valeur, PDO::PARAM_INT);
+                }
+                $stmt->execute();
+            } else {
+                $stmt->execute($valeurs);
+            }
 
             return $stmt;
         } catch (\PDOException $e) {
@@ -1788,16 +1834,16 @@ class Moderate
             return $sansReprise;
         }
         $t = self::maintenant();
-        $stmt = $pdo->prepare(
+        $stmt = self::lireOuNommer(
+            $pdo,
             "SELECT m.account_id FROM member_moderation m
               WHERE m.soutien_lu_le >= :depuis
                  OR EXISTS (SELECT 1 FROM mod_signaux s WHERE s.account_id = m.account_id AND s.cause = 'quorum_tenu')
            ORDER BY m.soutien_lu_le
-              LIMIT :n"
+              LIMIT :n",
+            ['depuis' => $t - 2 * self::config()->balayagePeriodeSecondes, 'n' => $limite],
+            entiers: true
         );
-        $stmt->bindValue('depuis', $t - 2 * self::config()->balayagePeriodeSecondes, PDO::PARAM_INT);
-        $stmt->bindValue('n', $limite, PDO::PARAM_INT);
-        $stmt->execute();
         foreach (array_map('intval', $stmt->fetchAll(PDO::FETCH_COLUMN)) as $id) {
             try {
                 self::transaction($pdo, static function () use ($pdo, $id, $t): void {
@@ -2853,7 +2899,8 @@ class Moderate
             }
             if (!$lue) {
                 throw new \RuntimeException(
-                    'SelfModerate : la base a refusé de dire si une reprise manque (' . implode(' ', $pdo->errorInfo()) . ') ; rien n\'est rendu à sa place.'
+                    'SelfModerate : la base a refusé de dire si une reprise manque ('
+                    . implode(' ', ($premier === false ? $pdo : $premier)->errorInfo()) . ') ; rien n\'est rendu à sa place.'
                 );
             }
             $compte = $premier->fetchColumn();

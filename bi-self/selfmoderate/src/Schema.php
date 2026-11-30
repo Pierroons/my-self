@@ -184,18 +184,34 @@ final class Schema
                 $maitre[strtolower((string) $l['name'])] = $l;
             }
         }
-        $colonnes = $sansDefaut = [];
+        // Une colonne `NOT NULL` sans défaut refuse toute ligne que le moteur inscrit sans
+        // la nommer. `DEFAULT NULL` n'est pas un défaut ; la seule colonne qui s'en passe
+        // est l'alias du rowid, l'unique clé primaire déclarée `INTEGER`. Une colonne
+        // générée n'est pas lue ici : son refus lève à l'écriture (`ensureRow()`).
+        $colonnes = $candidates = $cles = [];
         foreach (self::lignes(
             $pdo,
-            "SELECT m.name AS t, p.name AS c, p.\"notnull\" AS n, p.dflt_value AS d, p.pk AS k
+            "SELECT m.name AS t, p.name AS c, p.type AS y, p.\"notnull\" AS n, p.dflt_value AS d, p.pk AS k
                FROM main.sqlite_master m, pragma_table_info(m.name, 'main') p
               WHERE m.type = 'table' AND lower(m.name) IN (" . $dans($tables) . ')',
             $tables
         ) as $l) {
             $table = strtolower((string) $l['t']);
             $colonnes[$table][] = strtolower((string) $l['c']);
-            if ((int) $l['n'] === 1 && $l['d'] === null && (int) $l['k'] === 0) {
-                $sansDefaut[$table][] = strtolower((string) $l['c']);
+            if ((int) $l['k'] > 0) {
+                $cles[$table] = ($cles[$table] ?? 0) + 1;
+            }
+            if ((int) $l['n'] === 1 && ($l['d'] === null || preg_match('/^[\s(]*NULL[\s)]*$/i', (string) $l['d']) === 1)) {
+                $candidates[$table][] = $l;
+            }
+        }
+        $sansDefaut = [];
+        foreach ($candidates as $table => $lues) {
+            foreach ($lues as $l) {
+                $aliasDuRowid = (int) $l['k'] === 1 && $cles[$table] === 1 && strtoupper(trim((string) $l['y'])) === 'INTEGER';
+                if (!$aliasDuRowid) {
+                    $sansDefaut[$table][] = strtolower((string) $l['c']);
+                }
             }
         }
         $index = [];
@@ -312,7 +328,7 @@ final class Schema
             $lu = $index[$nom] ?? null;
             $conforme = $objet['type'] === 'index' && strtolower((string) $objet['tbl_name']) === $table && $lu !== null
                 && $lu['colonnes'] === $sur && $lu['unique'] === $unique && $lu['partiel'] === ($filtre !== null)
-                && self::filtreDe((string) $objet['sql']) === self::filtreNormal($filtre);
+                && self::filtreDe((string) $objet['sql'], $table) === self::filtreNormal($filtre, $table);
             if (!$conforme) {
                 $refus[] = ['objet' => $nom, 'detail' => sprintf(
                     '« %s » existe avec une autre définition que celle du moteur (%s%s(%s)%s) : retire-le ou renomme-le, monter() pose le sien',
@@ -409,14 +425,35 @@ final class Schema
      * comparable. Il se lit à la parenthèse qui ferme les colonnes, avec ou sans
      * espace : un `WHERE` écrit plus loin, dans une chaîne, n'est pas le filtre.
      */
-    private static function filtreDe(string $sql): string
+    private static function filtreDe(string $sql, string $table): string
     {
-        return preg_match('/\)\s*WHERE\b(.*)$/is', self::sansCommentaires($sql), $lu) === 1 ? self::filtreNormal($lu[1]) : '';
+        return preg_match('/\)\s*WHERE\b(.*)$/is', self::sansCommentaires($sql), $lu) === 1 ? self::filtreNormal($lu[1], $table) : '';
     }
 
-    private static function filtreNormal(?string $filtre): string
+    /**
+     * Sans espaces, sans parenthèses, sans casse, et sans les guillemets d'un nom
+     * de colonne de la table. Les autres restent : SQLite lit `"NULL"`, ou `""`,
+     * comme une chaîne quand aucune colonne ne porte ce nom.
+     */
+    private static function filtreNormal(?string $filtre, string $table): string
     {
-        return strtolower((string) preg_replace('/[\s()"`\[\]]+/', '', (string) $filtre));
+        $colonnes = array_keys(self::TABLES[$table]);
+        $noms = (string) preg_replace_callback(
+            '/\'(?:[^\']|\'\')*\'|"((?:[^"]|"")*)"|`((?:[^`]|``)*)`|\[([^\]]*)\]/',
+            static function (array $m) use ($colonnes): string {
+                $nom = $m[1] ?? $m[2] ?? $m[3];
+                if ($nom === null) {
+                    return $m[0];
+                }
+                $nom = str_replace(['""', '``'], ['"', '`'], $nom);
+
+                return in_array(strtolower($nom), $colonnes, true) ? $nom : $m[0];
+            },
+            (string) $filtre,
+            flags: PREG_UNMATCHED_AS_NULL
+        );
+
+        return strtolower((string) preg_replace('/[\s()]+/', '', $noms));
     }
 
     /** `sqlite_master` garde le texte de création tel qu'il a été écrit, commentaires compris. */
