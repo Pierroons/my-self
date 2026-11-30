@@ -462,16 +462,17 @@ class Moderate
      */
     private static function ligne(PDO $pdo, int $accountId): ?array
     {
-        $stmt = $pdo->prepare(
+        $stmt = self::lireOuNommer(
+            $pdo,
             'SELECT reputation, strikes, strikes_admin, voting_rights, banned_until, ban_debut, ban_origine, ban_motif,
                     convalescent, last_regen_at, vote_muted_until, needs_review,
                     EXISTS (SELECT 1 FROM mod_signaux s WHERE s.account_id = m.account_id) AS signale,
                     EXISTS (SELECT 1 FROM mod_peines p WHERE p.account_id = m.account_id AND p.fin IS NULL) AS peine_ouverte,
                     EXISTS (SELECT 1 FROM mod_peines p WHERE p.account_id = m.account_id AND p.fin IS NULL
                                AND p.debut = m.ban_debut AND p.echeance = m.banned_until) AS peine_accordee
-               FROM member_moderation m WHERE account_id = ?'
+               FROM member_moderation m WHERE account_id = ?',
+            [$accountId]
         );
-        $stmt->execute([$accountId]);
         $row = $stmt->fetch();
         if ($row !== false && (int) $row['needs_review'] && !(int) $row['signale']) {
             throw self::repriseManquante($accountId);
@@ -1192,7 +1193,76 @@ class Moderate
     /** Une transaction court-elle sur cette connexion, la nôtre ou celle de l'hôte ? */
     private static function enTransaction(PDO $pdo): bool
     {
-        return self::$transactionOuverteSur === $pdo || $pdo->inTransaction();
+        return self::$transactionOuverteSur === $pdo || self::transactionOuverte($pdo);
+    }
+
+    /** @var \WeakMap<PDO, true>|null Les connexions dont PDO montre une transaction ouverte en SQL. */
+    private static ?\WeakMap $pdoVoitLeSql = null;
+
+    /**
+     * Une transaction court-elle sur cette connexion ? PDO ne le dit pas toujours :
+     * avant PHP 8.4, il ne voit que celles qu'il a ouvertes lui-même, et celle
+     * qu'un hôte ouvre en SQL lui échappe. Quand il dit non, la base répond : un
+     * `BEGIN` y est refusé si une transaction court. Accepté, il n'a pris aucun
+     * verrou ni rien lu, et il est défait aussitôt — par `ROLLBACK`, qui ne valide
+     * rien. Une connexion dont PDO a vu ce `BEGIN` n'est plus sondée.
+     */
+    private static function transactionOuverte(PDO $pdo): bool
+    {
+        if ($pdo->inTransaction()) {
+            return true;
+        }
+        self::$pdoVoitLeSql ??= new \WeakMap();
+        if (isset(self::$pdoVoitLeSql[$pdo])) {
+            return false;
+        }
+        try {
+            $refus = @$pdo->exec('BEGIN') === false ? (string) ($pdo->errorInfo()[2] ?? '') : null;
+        } catch (\PDOException $e) {
+            $refus = $e->getMessage();
+        }
+        if ($refus === null) {
+            if ($pdo->inTransaction()) {
+                self::$pdoVoitLeSql[$pdo] = true;
+            }
+            self::ordonner($pdo, 'ROLLBACK');
+
+            return false;
+        }
+        if (!str_contains($refus, 'within a transaction')) {
+            throw new \RuntimeException('SelfModerate : la base n\'a pas dit si une transaction court sur cette connexion (' . $refus . ').');
+        }
+
+        return true;
+    }
+
+    private static bool $arretArme = false;
+
+    /**
+     * Un script qui meurt dans une transaction du moteur — `exit()`, une erreur
+     * fatale — ne passe ni par son `catch` ni par son `finally`. Quand la
+     * connexion se ferme avec lui, la base défait seule. Gardée par le serveur
+     * pour la requête suivante, sous un PDO qui ne voit pas cette transaction,
+     * elle la garderait ouverte, verrou tenu : le moteur la défait donc lui-même
+     * à l'arrêt du script.
+     */
+    private static function defaireALArret(): void
+    {
+        if (self::$arretArme) {
+            return;
+        }
+        self::$arretArme = true;
+        register_shutdown_function(static function (): void {
+            $pdo = self::$transactionOuverteSur;
+            self::$transactionOuverteSur = null;
+            if ($pdo !== null) {
+                try {
+                    @$pdo->exec('ROLLBACK');
+                } catch (\Throwable) {
+                    // Déjà défaite par la base, ou validée par l'hôte dans sa propre fonction d'arrêt.
+                }
+            }
+        });
     }
 
     /**
@@ -1202,7 +1272,7 @@ class Moderate
      */
     private static function dansLaTransactionDeLHote(PDO $pdo): bool
     {
-        return $pdo->inTransaction() && self::$transactionOuverteSur !== $pdo;
+        return self::$transactionOuverteSur !== $pdo && self::transactionOuverte($pdo);
     }
 
     /**
@@ -1242,6 +1312,7 @@ class Moderate
         self::ordonner($pdo, $propre ? 'BEGIN IMMEDIATE' : 'SAVEPOINT ' . $point);
         if ($propre) {
             self::$transactionOuverteSur = $pdo;
+            self::defaireALArret();
         }
         self::$ecritures++;
         try {
@@ -1300,14 +1371,50 @@ class Moderate
         if (isset(self::$schemaVerifie[$pdo])) {
             return;
         }
-        $manque = Schema::exiges(Schema::lire($pdo));
-        if ($manque !== []) {
-            throw new \LogicException(
-                'SelfModerate : la base n\'est pas au schéma du moteur — ' . implode(' ; ', $manque) . '. Moderate::monter($pdo) crée ce qui manque '
-                . 'et dit ce qu\'elle a fait ; avec true en second argument, elle le dit sans rien écrire (README, « Installer et monter »).'
-            );
+        $incomplet = self::schemaIncomplet($pdo);
+        if ($incomplet !== null) {
+            throw $incomplet;
         }
         self::$schemaVerifie[$pdo] = true;
+    }
+
+    /** L'erreur qui nomme ce qui manque au schéma et `monter()`, ou null si rien ne manque. */
+    private static function schemaIncomplet(PDO $pdo): ?\LogicException
+    {
+        $manque = Schema::exiges(Schema::lire($pdo));
+
+        return $manque === [] ? null : new \LogicException(
+            'SelfModerate : la base n\'est pas au schéma du moteur — ' . implode(' ; ', $manque) . '. Moderate::monter($pdo) crée ce qui manque '
+            . 'et dit ce qu\'elle a fait ; avec true en second argument, elle le dit sans rien écrire (README, « Installer et monter »).'
+        );
+    }
+
+    /**
+     * Une lecture préparée et jouée, hors de toute transaction du moteur : le
+     * schéma n'y a pas encore été exigé.
+     *
+     * @param list<mixed> $valeurs
+     */
+    private static function lireOuNommer(PDO $pdo, string $sql, array $valeurs): \PDOStatement
+    {
+        try {
+            $stmt = $pdo->prepare($sql);
+            $stmt->execute($valeurs);
+
+            return $stmt;
+        } catch (\PDOException $e) {
+            throw self::nommer($pdo, $e);
+        }
+    }
+
+    /**
+     * Ce que devient une lecture que la base refuse avant toute transaction : si
+     * c'est un objet du schéma qui manque, l'erreur qui le nomme avec `monter()` ;
+     * sinon elle-même.
+     */
+    private static function nommer(PDO $pdo, \PDOException $refus): \Throwable
+    {
+        return (preg_match('/no such (table|column)/', $refus->getMessage()) === 1 ? self::schemaIncomplet($pdo) : null) ?? $refus;
     }
 
     /** Un ordre de transaction, dont le refus ne passe jamais inaperçu, même sous un PDO silencieux. */
@@ -2732,13 +2839,23 @@ class Moderate
     /**
      * La même garde pour les listes de l'arbitre, qui lisent les tables sans
      * passer par la ligne d'un compte : sans elle, une reprise oubliée s'y lirait
-     * « rien à revoir ».
+     * « rien à revoir ». Une lecture que la base refuse lève, même sous un PDO
+     * silencieux : elle ne vaut pas « aucun désaccord ».
      */
     private static function exigerRepriseFaite(PDO $pdo): void
     {
         foreach (self::DESACCORDS as $reprise => $comptes) {
-            $premier = $pdo->prepare($comptes . ' LIMIT 1');
-            $premier->execute();
+            try {
+                $premier = $pdo->prepare($comptes . ' LIMIT 1');
+                $lue     = $premier !== false && $premier->execute();
+            } catch (\PDOException $e) {
+                throw self::nommer($pdo, $e);
+            }
+            if (!$lue) {
+                throw new \RuntimeException(
+                    'SelfModerate : la base a refusé de dire si une reprise manque (' . implode(' ', $pdo->errorInfo()) . ') ; rien n\'est rendu à sa place.'
+                );
+            }
             $compte = $premier->fetchColumn();
             $premier->closeCursor();
             if ($compte !== false) {
@@ -2925,8 +3042,9 @@ class Moderate
     /**
      * Pose le schéma du moteur dans la base de l'hôte, ou complète celui d'une
      * version depuis la 0.6 : tables, colonnes, index (`Schema`). Relancée, elle
-     * finit ; quand rien ne manque, elle ne fait que lire, sans transaction ni
-     * verrou. `$aBlanc` : elle dit ce qu'elle ferait, et n'écrit rien.
+     * finit ; quand rien ne manque, elle ne fait que lire le schéma, sans rien
+     * écrire ni prendre de verrou. `$aBlanc` : elle dit ce qu'elle ferait, et
+     * n'écrit rien.
      *
      * Elle ne touche à rien de ce que l'hôte possède — `accounts`, `posts`, `dm`
      * et son index, ses clés — et ne répare rien en silence :
@@ -2935,7 +3053,8 @@ class Moderate
      *   `mod_peines` sur une base qui portait déjà `member_moderation` ; l'hôte
      *   qui crée ses tables lui-même les appelle lui-même ;
      * - une colonne ajoutée reçoit ses valeurs dans la même transaction : le vote
-     *   soldé d'une chute déjà soldée, la date de création des votants ;
+     *   soldé d'une chute déjà soldée, la date de création des votants ; et la
+     *   passe écrit l'instant de `mod_horloge`, comme toute écriture du moteur ;
      * - ce qui ne se déduit pas de la base est compté et rendu, un constat : à
      *   blanc sur un schéma complet, et à la fin d'une passe qui a écrit — pas
      *   quand il n'y a rien à faire, où `monter()` ne lit que le schéma ;
@@ -2949,10 +3068,12 @@ class Moderate
      * La connexion passe en `ERRMODE_EXCEPTION` le temps de la passe, pour
      * qu'aucun ordre refusé ne soit validé, puis retrouve son mode.
      *
-     * @return list<array{etape: string, objet: string, fait: bool, detail?: string, comptes?: int}>
+     * @return list<array{etape: string, objet: string, fait: bool, detail?: string, comptes?: int, cases_fermees?: int}>
      *         `etape` : `table`, `colonne`, `index`, `reprise` — fait, ou à faire
      *         à blanc ; `refus`, `prealable` — à blanc seulement, une passe réelle
-     *         lève ; `constat` — à l'hôte de voir.
+     *         lève ; `constat` — à l'hôte de voir. La reprise des signaux dit aussi
+     *         `cases_fermees` : les cases ouvertes dont l'état ne tenait plus, et
+     *         qu'elle a refermées sans signal (`migrerSignaux()`).
      */
     public static function monter(PDO $pdo, bool $aBlanc = false): array
     {
@@ -3011,12 +3132,16 @@ class Moderate
                     $faites[] = $faite;
                 }
                 foreach (self::reprisesDeMontee($lu) as $reprise) {
-                    $faites[] = [
-                        'etape'   => 'reprise',
-                        'objet'   => $reprise,
-                        'fait'    => true,
-                        'comptes' => $reprise === 'signaux' ? self::migrerSignaux($pdo) : self::migrerBans($pdo),
-                    ];
+                    $faite = ['etape' => 'reprise', 'objet' => $reprise, 'fait' => true];
+                    if ($reprise === 'signaux') {
+                        $ouvertes = static fn (): int => (int) $pdo->query('SELECT COUNT(*) FROM member_moderation WHERE needs_review = 1')->fetchColumn();
+                        $avant    = $ouvertes();
+                        $faite['comptes']       = self::migrerSignaux($pdo);
+                        $faite['cases_fermees'] = max(0, $avant - $ouvertes());
+                    } else {
+                        $faite['comptes'] = self::migrerBans($pdo);
+                    }
+                    $faites[] = $faite;
                 }
 
                 return [...$faites, ...self::constatsDeMontee($pdo)];
@@ -3081,12 +3206,18 @@ class Moderate
                 try {
                     self::exigerIndexPaire($pdo);
                 } catch (\LogicException | \PDOException $e) {
-                    $empeche[] = ['etape' => 'prealable', 'objet' => 'index_dm', 'fait' => false, 'detail' => $e->getMessage()];
+                    $empeche[] = ['etape' => 'prealable', 'objet' => 'index_dm', 'fait' => false, 'detail' => self::sansEnveloppe($e->getMessage())];
                 }
             }
         }
 
         return $empeche;
+    }
+
+    /** Le message d'une erreur du moteur sans son préfixe ni son point final : il entre dans une autre phrase. */
+    private static function sansEnveloppe(string $message): string
+    {
+        return rtrim((string) preg_replace('/^SelfModerate : /', '', $message), '.');
     }
 
     /** @param list<array{detail: string}> $empeche */
@@ -3103,7 +3234,8 @@ class Moderate
      * Sur un schéma complet, ce que la base dit et que `monter()` ne répare pas :
      * les désaccords d'une reprise oubliée, un ban automatique sans le signal que
      * l'arbitre lit, une colonne ajoutée sans ses valeurs, l'index de la paire que
-     * la configuration posée demanderait.
+     * la configuration posée demanderait. Un compte qui n'a pas pu se faire —
+     * `accounts` ne se lit pas — est dit, il n'est pas rendu à zéro.
      *
      * @return list<array{etape: string, objet: string, fait: bool, comptes?: int, detail: string}>
      */
@@ -3142,13 +3274,18 @@ class Moderate
                 'des chutes soldées n\'ont pas leur vote soldé, quand des votes les précèdent : la colonne chute_soldee_vote a été ajoutée sans ses valeurs '
                 . '(README, « Installer et monter »)'];
         }
-        try {
-            $n = $compter(
-                'SELECT v.id FROM mod_votes v JOIN accounts a ON a.id = v.voter_id
-                  WHERE v.voter_created_at IS NULL AND ' . self::dateDeCompteEnSql('a.created_at')
-            );
-        } catch (\PDOException) {
-            $n = 0;
+        $n = 0;
+        if ($compter('SELECT 1 FROM mod_votes WHERE voter_created_at IS NULL LIMIT 1') > 0) {
+            try {
+                $n = $compter(
+                    'SELECT v.id FROM mod_votes v JOIN accounts a ON a.id = v.voter_id
+                      WHERE v.voter_created_at IS NULL AND ' . self::dateDeCompteEnSql('a.created_at')
+                );
+            } catch (\PDOException $e) {
+                $constats[] = ['etape' => 'constat', 'objet' => 'accounts', 'fait' => false, 'detail' =>
+                    '« accounts » ne se lit pas sur cette connexion (' . $e->getMessage() . ') : des votes n\'ont pas la date de création de leur votant, '
+                    . 'et ceux dont le compte la porte ne sont pas comptés — relis monter() à blanc là où tes comptes sont exposés'];
+            }
         }
         if ($n > 0) {
             $constats[] = ['etape' => 'constat', 'objet' => 'votes_sans_date', 'fait' => false, 'comptes' => $n, 'detail' =>
@@ -3159,7 +3296,7 @@ class Moderate
             try {
                 self::exigerIndexPaire($pdo);
             } catch (\LogicException | \PDOException $e) {
-                $constats[] = ['etape' => 'constat', 'objet' => 'index_dm', 'fait' => false, 'detail' => $e->getMessage()];
+                $constats[] = ['etape' => 'constat', 'objet' => 'index_dm', 'fait' => false, 'detail' => self::sansEnveloppe($e->getMessage())];
             }
         }
 

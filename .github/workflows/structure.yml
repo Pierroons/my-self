@@ -5630,7 +5630,7 @@ jobs:
             if sortie=$(SM_SRC="$PLANTE/src" php bi-self/selfmoderate/tests/sanity_motif.php 2>&1); then
               echo "$sortie"; echo "::error::le banc reste VERT avec la plantation « $cas »"; exit 1
             fi
-            if echo "$sortie" | grep -qE 'Fatal error|Uncaught'; then
+            if grep -qE 'Fatal error|Uncaught' <<<"$sortie"; then
               echo "$sortie"; echo "::error::la plantation « $cas » casse le banc au lieu de le faire rougir — ce canari ne prouve rien"; exit 1
             fi
             case $cas in
@@ -5640,7 +5640,7 @@ jobs:
               longueur) attendu='borne haute du motif' ;;
               plancher) attendu='borne basse du motif' ;;
             esac
-            echo "$sortie" | grep -q "$attendu" \
+            grep -q "$attendu" <<<"$sortie" \
               || { echo "$sortie"; echo "::error::rouge, mais pas sur le cas « $cas »"; exit 1; }
             echo "✓ plantation « $cas » : le banc rougit, et sur son cas"
           done
@@ -5649,8 +5649,8 @@ jobs:
         run: |
           sortie=$(php bi-self/selfmoderate/tests/sanity_installation.php 2>&1) || { echo "$sortie"; exit 1; }
           echo "$sortie"
-          grep -qx '✅ 18/18 contrôles passés' <<< "$sortie" \
-            || { echo "::error::le banc de l'installation n'a pas joué ses 18 contrôles"; exit 1; }
+          grep -qx '✅ 32/32 contrôles passés' <<< "$sortie" \
+            || { echo "::error::le banc de l'installation n'a pas joué ses 32 contrôles"; exit 1; }
 
       - name: Canari — SelfModerate oublie une étape de l'installation, écrit sans rien avoir à faire, ou avale un refus
         run: |
@@ -5662,9 +5662,21 @@ jobs:
           # avoir à écrire, un à-blanc qui écrit, chaque refus avalé et chaque préalable
           # oublié, la transaction d'un hôte, la marque de connexion gardée après un
           # échec, le mode de la connexion, ce que le moteur exige, un constat tu.
+          # Puis les constats d'une passe qui a
+          # écrit, les reprises annoncées à blanc, le refus relu sous le verrou, les
+          # contraintes du schéma posé, les comptes d'un remplissage ; les formes d'hôte
+          # que la lecture du schéma prenait mal ; la transaction qu'un hôte ouvre en
+          # SQL et que PDO ne montre pas, celle du moteur qu'un script laisse en mourant ;
+          # un compte et une lecture refusés, rendus pour un zéro.
+          # `filtre_lu` et `drapeau_partiel` gardent le même refus : la première rend
+          # l'ancienne lecture du filtre, la seconde y ajoute le drapeau partiel non
+          # comparé — aucune forme d'index ne sépare les deux gardes.
           for cas in colonne index_unique remplissage solde reprise_signaux reprise_bans relecture sans_verrou a_blanc \
                      refus_avale autoincrement hors_de_main doublons autre_definition transaction_hote marque errmode mode_rendu \
-                     exige_index exige_schema constat prealable_config prealable_comptes; do
+                     exige_index exige_schema constat prealable_config prealable_comptes \
+                     constats_fin exige_refus a_blanc_reprises refus_sous_verrou check_valeur check_horloge comptes_dates \
+                     doublons_filtre doublons_nuls doublons_colonnes double_temp filtre_lu drapeau_partiel casse declencheur \
+                     ordre colonne_hote compte_tu sonde arret vote_nomme cases_fermees lecture_refusee; do
             PLANTE=$(mktemp -d)
             cp -r bi-self/selfmoderate/src "$PLANTE/src"
             CAS="$cas" PLANTE="$PLANTE" python3 - <<'PY'
@@ -5688,7 +5700,7 @@ jobs:
                                    "        if (false) {\n            throw new \\LogicException(\n                'SelfModerate : monter() ne peut pas monter cette base")],
               'autoincrement': [(S, "                && preg_match('/\\bAUTOINCREMENT\\b/i', self::sansCommentaires((string) $objet['sql'])) !== 1) {", "                && false) {")],
               'hors_de_main': [(S, "                $ou = self::ailleurs($pdo, $table);\n", "                $ou = null;\n")],
-              'doublons':     [(S, "$doublons = $unique && in_array($table, $presentes, true) ? self::doublons($pdo, $table, $sur, $filtre) : [];", "$doublons = [];")],
+              'doublons':     [(S, "$doublons = $unique && in_array($table, $completes, true) ? self::doublons($pdo, $table, $sur, $filtre) : [];", "$doublons = [];")],
               'autre_definition': [(S, "            if (!$conforme) {\n", "            if (false) {\n")],
               'transaction_hote': [(M, "        if (self::dansLaTransactionDeLHote($pdo)) {\n            throw new \\LogicException(\n                'SelfModerate : monter() ne se joue pas",
                                        "        if (false) {\n            throw new \\LogicException(\n                'SelfModerate : monter() ne se joue pas")],
@@ -5698,12 +5710,53 @@ jobs:
                                    "        try {\n            $lu      = Schema::lire($pdo);\n")],
               'mode_rendu':   [(M, "        } finally {\n            $pdo->setAttribute(PDO::ATTR_ERRMODE, $mode);\n        }\n", "        } finally {\n        }\n")],
               'exige_index':  [(S, "            if ($etape['etape'] === 'index' && !self::INDEX[$etape['objet']][2]) {\n", "            if ($etape['etape'] === 'index') {\n")],
-              'exige_schema': [(M, "        if ($manque !== []) {\n            throw new \\LogicException(\n                'SelfModerate : la base n\\'est pas au schéma du moteur",
-                                   "        if (false) {\n            throw new \\LogicException(\n                'SelfModerate : la base n\\'est pas au schéma du moteur")],
+              'exige_schema': [(M, "        if ($incomplet !== null) {\n            throw $incomplet;\n        }\n", "")],
               'constat':      [(M, "            'orpheline'  => 'des peines ouvertes n\\'ont plus de ban en cours, fermé hors du moteur : Moderate::migrerBans()',\n", "")],
               'prealable_config':  [(M, "            if (self::$config === null) {\n                $empeche[] = ['etape' => 'prealable', 'objet' => 'config',",
                                         "            if (false) {\n                $empeche[] = ['etape' => 'prealable', 'objet' => 'config',")],
               'prealable_comptes': [(M, "        if (in_array('mod_votes.voter_created_at', array_column($lu['a_faire'], 'objet'), true)) {\n", "        if (false) {\n")],
+              'constats_fin': [(M, "                return [...$faites, ...self::constatsDeMontee($pdo)];\n", "                return $faites;\n")],
+              'exige_refus':  [(S, "        $manque = array_column($lu['refus'], 'detail');\n", "        $manque = [];\n")],
+              'a_blanc_reprises': [(M, "                foreach (self::reprisesDeMontee($lu) as $reprise) {\n"
+                                       "                    $prevues[] = ['etape' => 'reprise', 'objet' => $reprise, 'fait' => false];\n"
+                                       "                }\n", "")],
+              'refus_sous_verrou': [(M, "                $lu = Schema::lire($pdo);\n                self::refuserLaMontee(self::empechementsDeMontee($pdo, $lu));\n",
+                                        "                $lu = Schema::lire($pdo);\n")],
+              'check_valeur':  [(S, "'INTEGER NOT NULL CHECK (value IN (-1, 1))'", "'INTEGER NOT NULL'")],
+              'check_horloge': [(S, "'INTEGER PRIMARY KEY CHECK (id = 1)'", "'INTEGER PRIMARY KEY'")],
+              'comptes_dates': [(M, "                        $faite['comptes'] = (int) $pdo->query('SELECT COUNT(*) FROM mod_votes WHERE voter_created_at IS NOT NULL')->fetchColumn();\n", "")],
+              'doublons_filtre':   [(S, '($filtre !== null ? " AND ($filtre)" : \'\')', "''")],
+              'doublons_nuls':     [(S, "array_map(static fn (string $c): string => $c . ' IS NOT NULL', $sur)", "['1']")],
+              'doublons_colonnes': [(S, "$doublons = $unique && in_array($table, $completes, true) ?", "$doublons = $unique && in_array($table, $presentes, true) ?")],
+              'double_temp':  [(S, "            if (in_array($table, $doubles, true)) {\n", "            if (false) {\n")],
+              'filtre_lu':    [(S, "    private static function filtreDe(string $sql): string\n    {\n"
+                                   "        return preg_match('/\\)\\s*WHERE\\b(.*)$/is', self::sansCommentaires($sql), $lu) === 1 ? self::filtreNormal($lu[1]) : '';\n",
+                                   "    private static function filtreDe(string $sql): string\n    {\n"
+                                   "        $sql = (string) preg_replace('/\\s+/', ' ', self::sansCommentaires($sql));\n"
+                                   "        $ou  = strripos($sql, ' WHERE ');\n\n"
+                                   "        return $ou === false ? '' : self::filtreNormal(substr($sql, $ou + 7));\n")],
+              'drapeau_partiel': [(S, "    private static function filtreDe(string $sql): string\n    {\n"
+                                   "        return preg_match('/\\)\\s*WHERE\\b(.*)$/is', self::sansCommentaires($sql), $lu) === 1 ? self::filtreNormal($lu[1]) : '';\n",
+                                   "    private static function filtreDe(string $sql): string\n    {\n"
+                                   "        $sql = (string) preg_replace('/\\s+/', ' ', self::sansCommentaires($sql));\n"
+                                   "        $ou  = strripos($sql, ' WHERE ');\n\n"
+                                   "        return $ou === false ? '' : self::filtreNormal(substr($sql, $ou + 7));\n"),
+                                  (S, " && $lu['partiel'] === ($filtre !== null)", "")],
+              'casse':        [(S, "                $maitre[strtolower((string) $l['name'])] = $l;\n", "                $maitre[(string) $l['name']] = $l;\n")],
+              'declencheur':  [(S, "              WHERE type IN ('table', 'view', 'index') AND lower(name) IN (", "              WHERE lower(name) IN (")],
+              'ordre':        [(S, "'a_faire' => [...$creer, ...$ajouter, ...$indexer]", "'a_faire' => [...$ajouter, ...$creer, ...$indexer]")],
+              'colonne_hote': [(S, "            if ($deLHote !== []) {\n", "            if (false) {\n")],
+              'compte_tu':    [(M, "                $constats[] = ['etape' => 'constat', 'objet' => 'accounts', 'fait' => false, 'detail' =>",
+                                   "                $tus[] = ['etape' => 'constat', 'objet' => 'accounts', 'fait' => false, 'detail' =>")],
+              'sonde':        [(M, "        return self::$transactionOuverteSur === $pdo || self::transactionOuverte($pdo);\n",
+                                   "        return self::$transactionOuverteSur === $pdo || $pdo->inTransaction();\n"),
+                               (M, "        return self::$transactionOuverteSur !== $pdo && self::transactionOuverte($pdo);\n",
+                                   "        return self::$transactionOuverteSur !== $pdo && $pdo->inTransaction();\n")],
+              'arret':        [(M, "            self::$transactionOuverteSur = $pdo;\n            self::defaireALArret();\n", "            self::$transactionOuverteSur = $pdo;\n")],
+              'vote_nomme':   [(M, "            return $stmt;\n        } catch (\\PDOException $e) {\n            throw self::nommer($pdo, $e);\n",
+                                   "            return $stmt;\n        } catch (\\PDOException $e) {\n            throw $e;\n")],
+              'cases_fermees': [(M, "                        $faite['cases_fermees'] = max(0, $avant - $ouvertes());\n", "")],
+              'lecture_refusee': [(M, "            if (!$lue) {\n", "            if (false) {\n")],
           }[os.environ['CAS']]
           for fichier, avant, apres in plantations:
               p = pathlib.Path(os.environ['PLANTE']) / 'src' / fichier
@@ -5724,8 +5777,23 @@ jobs:
               relecture)         attendu="✗ ⭐ la passe crée sous le verrou ce qu'elle avait lu absent avant lui" ;;
               sans_verrou)       attendu="✗ ⭐ monter() prend le verrou d'écriture sans rien avoir à écrire" ;;
               a_blanc)           attendu="✗ l'à-blanc ne dit pas ce que la passe fait, ou il écrit" ;;
-              refus_avale|autoincrement|hors_de_main|doublons|autre_definition)
+              refus_avale|autoincrement|hors_de_main|doublons|autre_definition|doublons_colonnes|double_temp|filtre_lu|drapeau_partiel|colonne_hote)
                                  attendu="✗ ⭐ une base qu'elle ne sait pas monter est montée quand même" ;;
+              constats_fin)      attendu="✗ ⭐ une passe qui a écrit tait ce qu'elle ne répare pas" ;;
+              exige_refus)       attendu="✗ le moteur écrit sur une base que monter() refuse" ;;
+              a_blanc_reprises)  attendu="✗ l'à-blanc tait une reprise que la passe joue" ;;
+              refus_sous_verrou) attendu="✗ ⭐ la passe monte une base qu'un empêchement apparu avant son verrou interdit" ;;
+              check_valeur|check_horloge) attendu="✗ le schéma posé par monter() a perdu une contrainte" ;;
+              comptes_dates)     attendu="✗ la date des votants n'est pas reprise" ;;
+              doublons_filtre|doublons_nuls|declencheur) attendu="✗ la passe est refusée à tort, ou des doublons vrais passent" ;;
+              casse)             attendu="✗ ⭐ un nom écrit dans une autre casse est pris pour un objet absent" ;;
+              ordre)             attendu="✗ ⭐ la passe remplit une colonne depuis une table qu'elle n'a pas encore créée" ;;
+              compte_tu)         attendu="✗ ⭐ un compte que la base refuse est rendu à zéro" ;;
+              sonde)             attendu="✗ ⭐ le moteur ne reconnaît pas la transaction qu'un hôte ouvre en SQL" ;;
+              arret)             attendu="✗ ⭐ la transaction du moteur survit au script qui meurt dedans" ;;
+              vote_nomme)        attendu="✗ ⭐ un vote ou un geste d'arbitre sur une base non montée rend l'erreur de la base" ;;
+              cases_fermees)     attendu="✗ la reprise des signaux referme une case sans le dire" ;;
+              lecture_refusee)   attendu="✗ ⭐ une lecture refusée se lit « aucun désaccord »" ;;
               transaction_hote)  attendu="✗ monter() crée ses tables dans la transaction d'un hôte" ;;
               marque)            attendu="✗ ⭐ un échec en cours de passe laisse une trace, se tait, ou marque la connexion" ;;
               errmode|mode_rendu) attendu="✗ sous un PDO silencieux, un ordre refusé est validé, ou la connexion change de mode" ;;
@@ -5744,8 +5812,9 @@ jobs:
           # @plante
           # `schema.sql` copie le schéma du module, pour ses clés. Un index que le lab
           # perd, une clé qu'il perd, une colonne qu'il déclare autrement, une clé que
-          # le module gagne : chacun doit faire rougir le cas qui tient les deux
-          # schémas d'accord. Témoin d'abord : le banc intact joue tous ses contrôles.
+          # le module gagne, une contrainte que l'un des deux perd : chacun doit faire
+          # rougir le cas qui tient les deux schémas d'accord. Témoin d'abord : le banc
+          # intact joue tous ses contrôles.
           S=bi-self/selfmoderate/src/Schema.php
           L=demo/lab/schema.sql
           sortie=$(php demo/lab/tests/sanity_moderate.php 2>&1) && rc=0 || rc=$?
@@ -5755,7 +5824,7 @@ jobs:
           cp "$S" /tmp/schemas.module.intact
           cp "$L" /tmp/schemas.lab.intact
           restaurer() { cp /tmp/schemas.module.intact "$S"; cp /tmp/schemas.lab.intact "$L"; }
-          for cas in index_perdu cle_perdue declaration cle_gagnee; do
+          for cas in index_perdu cle_perdue declaration cle_gagnee contrainte_du_lab contrainte_du_module; do
             CAS="$cas" python3 - <<'PY' || { restaurer; echo "::error::la plantation « $cas » n'a pas pris — elle ne prouve rien"; exit 1; }
           import os
           S, L = 'bi-self/selfmoderate/src/Schema.php', 'demo/lab/schema.sql'
@@ -5765,6 +5834,8 @@ jobs:
                                  "    detected_at   INTEGER NOT NULL\n);\nCREATE INDEX IF NOT EXISTS idx_packflags_voter"),
               'declaration': (L, "    reputation     INTEGER NOT NULL DEFAULT 20,\n", "    reputation     INTEGER NOT NULL DEFAULT 21,\n"),
               'cle_gagnee':  (S, "    private const CONTRAINTES = [\n", "    private const CONTRAINTES = [\n        'mod_sweeps' => ['FOREIGN KEY (slot) REFERENCES accounts(id)'],\n"),
+              'contrainte_du_lab':    (L, "    value          INTEGER NOT NULL CHECK (value IN (-1, 1)),\n", "    value          INTEGER NOT NULL,\n"),
+              'contrainte_du_module': (S, "'INTEGER PRIMARY KEY CHECK (id = 1)'", "'INTEGER PRIMARY KEY'"),
           }[os.environ['CAS']]
           s = open(f, encoding='utf-8').read()
           assert s.count(avant) == 1, 'plantation impossible'
@@ -6185,6 +6256,46 @@ jobs:
             || { echo "::error::le fichier n'a pas été restauré à l'identique"; exit 1; }
           echo "✓ le banc rougit quand la formule diverge"
 
+  # SelfModerate et le lab se déclarent pour PHP 8.1 et plus (composer.json), et les autres jobs
+  # du lab tournent en 8.4. Avant la 8.4, PDO ne montre pas une transaction ouverte en SQL : le
+  # moteur la demande alors à la base, et le lab, qui ouvre ainsi ses deux reprises, n'ouvre une
+  # base neuve que si cette sonde tient. Les trois bancs se jouent donc aussi sous ces versions.
+  lab-php-anciens:
+    needs: modules
+    if: needs.modules.outputs.lab == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['8.1', '8.2']
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+
+      - name: Préparer PHP ${{ matrix.php }} et l'autoload du lab
+        uses: ./.github/actions/preparer-php
+        with:
+          php-version: ${{ matrix.php }}
+
+      - name: Garde-fou — SelfModerate sous une version d'avant la 8.4, l'installation
+        run: |
+          php -v | head -1
+          sortie=$(php bi-self/selfmoderate/tests/sanity_installation.php 2>&1) || { echo "$sortie"; exit 1; }
+          grep -qx '✅ 32/32 contrôles passés' <<< "$sortie" \
+            || { echo "$sortie"; echo "::error::le banc de l'installation n'a pas joué ses 32 contrôles sous cette version"; exit 1; }
+
+      - name: Garde-fou — SelfModerate sous une version d'avant la 8.4, les promesses
+        run: |
+          sortie=$(php bi-self/selfmoderate/tests/sanity_promesses.php 2>&1) || { echo "$sortie"; exit 1; }
+          grep -qx '✅ 87/87 contrôles passés' <<< "$sortie" \
+            || { echo "$sortie"; echo "::error::le banc des promesses n'a pas joué ses 87 contrôles sous cette version"; exit 1; }
+
+      - name: Garde-fou — SelfModerate sous une version d'avant la 8.4, le banc du lab
+        run: |
+          sortie=$(php demo/lab/tests/sanity_moderate.php 2>&1) || { tail -n 30 <<< "$sortie"; exit 1; }
+          grep -qx '✅ 316/316 contrôles passés' <<< "$sortie" \
+            || { tail -n 30 <<< "$sortie"; echo "::error::le banc de modération n'a pas joué ses 316 contrôles sous cette version"; exit 1; }
+
   selfright:
     needs: modules
     if: needs.modules.outputs.selfright == 'true'
@@ -6380,6 +6491,7 @@ jobs:
       - lab-2
       - lab-3
       - lab-4
+      - lab-php-anciens
       - selfright
     runs-on: ubuntu-24.04
     timeout-minutes: 5

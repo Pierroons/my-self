@@ -638,9 +638,13 @@ final class Db
         // SelfModerate — les colonnes ajoutées après la 0.6, leurs valeurs et les index
         // sont au module (`monter()`, qui ne lit que le schéma quand rien ne manque). Les
         // tables, elles, naissent de `schema.sql`, avec les clés du lab : les deux
-        // reprises qui suivent lui restent donc.
+        // reprises qui suivent lui restent donc. Une passe qui a écrit rend ce qu'elle
+        // a fait et ce qu'elle ne répare pas : le lab le range à son journal d'erreurs.
         require_once __DIR__ . '/../vendor/autoload.php';
-        \Pierroons\SelfModerate\Moderate::monter(self::$pdo);
+        $montee = \Pierroons\SelfModerate\Moderate::monter(self::$pdo);
+        if ($montee !== []) {
+            error_log('SelfModerate, monter() : ' . json_encode($montee, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+        }
 
         // SelfModerate — les signaux passent de la case à `mod_signaux`, UNE fois, par le module
         // (`migrerSignaux()`, qui dit ce qu'il reprend). La marque est au lab : rejouée à chaque

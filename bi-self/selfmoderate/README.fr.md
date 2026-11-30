@@ -311,20 +311,27 @@ Deux index partiels servent les listes de l'arbitre et `bansEnCours()` : `member
 
 `Moderate::monter($pdo)` pose le schéma du moteur dans ta base, ou complète celui d'une version depuis la 0.6 : les
 tables, les colonnes et leurs valeurs, les index. Appelle-la sur la connexion que tu passes au moteur, **après** y
-avoir exposé `accounts` (table ou vue) et, si ta base porte déjà des comptes modérés, après `setConfig()`. Joue-la au
-déploiement ; tu peux aussi l'appeler à chaque ouverture : quand rien ne manque, elle ne lit que le schéma, sans
-transaction ni verrou, et rend une liste vide.
+avoir exposé `accounts` (table ou vue). Si ta base porte déjà les tables d'une version précédente, appelle-la aussi
+après `setConfig()` et, sous `Messagerie::DM`, après avoir créé l'index de la paire : sans ces préalables, elle
+refuse. Joue-la au déploiement : une passe qui écrit tient le verrou d'écriture le temps de son travail, qui croît
+avec le nombre de votes, et une autre connexion qui écrit pendant ce temps attend, ou lève si son délai est plus
+court. Tu peux aussi l'appeler à chaque ouverture : quand rien ne manque, elle ne lit que le schéma, sans rien
+écrire ni prendre de verrou, et rend une liste vide.
 
 - **Relancée, elle finit.** Tout se fait dans une transaction du moteur : un échec ne laisse rien dans la base, et
   l'erreur remonte telle quelle.
 - **À blanc**, `Moderate::monter($pdo, true)` rend ce qu'elle ferait, ce qu'elle refuse et le préalable qui manque,
   sans rien écrire ; sur un schéma complet, elle rend ses constats.
 - **Ce qu'elle rend** : une liste d'étapes `{etape, objet, fait}` — `table`, `colonne`, `index`, `reprise` —, avec
-  `comptes` quand des lignes ont été remplies ou reprises.
+  `comptes` quand des lignes ont été remplies ou reprises. La reprise des signaux dit aussi `cases_fermees` : les
+  cases ouvertes dont l'état ne tenait plus, qu'elle referme sans signal. La passe écrit enfin l'instant de
+  `mod_horloge`, comme toute écriture du moteur, sans en faire une étape.
 - **Ce qu'elle refuse**, avant toute écriture et en le nommant : une base d'avant la 0.6 ; un identifiant de
   `mod_votes`, `mod_signaux`, `mod_peines` ou `mod_pack_flags` qui n'est pas `AUTOINCREMENT` ; une table du moteur
-  temporaire, ou dans une base attachée ; des doublons sous un index unique ; un index qui porte l'un de ses noms
-  avec une autre définition ; la transaction d'un hôte.
+  temporaire, doublée d'une table temporaire, ou dans une base attachée ; des doublons sous un index unique ; un
+  index qui porte l'un de ses noms avec une autre définition ; une colonne à toi sur une table du moteur, `NOT NULL`
+  et sans valeur par défaut ; la transaction d'un hôte. Le moteur n'écrit pas non plus sur une base qu'elle refuse :
+  sa première écriture lève en nommant le refus.
 - **Ce qui reste à toi** : `accounts`, `posts`, `dm` et son index de la paire, que `monter()` constate sans jamais
   le créer ; et tes clés étrangères. Les tables du module n'ont aucune clé vers `accounts`, qui peut être une vue :
   si tu en veux, crée les tables toi-même avant d'appeler `monter()`, comme le lab. **Qui crée la table doit la
@@ -332,11 +339,22 @@ transaction ni verrou, et rend une liste vide.
   `mod_peines` ; si c'est toi qui les crées, c'est toi qui les appelles.
 - **Ses constats** : ce que la base dit et que `monter()` ne répare pas, compté — une case ouverte sans signal, un
   ban et sa peine en désaccord, un ban automatique sans son signal, une colonne ajoutée sans ses valeurs, l'index
-  de la paire absent. Elle les rend à blanc, et à la fin d'une passe qui a écrit. Une colonne ajoutée à la main
-  reçoit ses valeurs par `UPDATE member_moderation SET chute_soldee_vote = (SELECT COALESCE(MAX(v.id), 0) FROM
-  mod_votes v WHERE v.created_at <= member_moderation.chute_soldee_le) WHERE chute_soldee_le > 0 AND
-  chute_soldee_vote = 0`, et par `UPDATE mod_votes SET voter_created_at = (SELECT created_at FROM accounts WHERE id
-  = mod_votes.voter_id) WHERE voter_created_at IS NULL`.
+  de la paire absent. Elle les rend à blanc, et à la fin d'une passe qui a écrit. Quand `accounts` ne se lit pas
+  sur la connexion, elle dit que les votes sans date ne sont pas comptés : ce n'est pas un zéro. Une colonne
+  ajoutée à la main reçoit ses valeurs par `UPDATE member_moderation SET chute_soldee_vote = (SELECT
+  COALESCE(MAX(v.id), 0) FROM mod_votes v WHERE v.created_at <= member_moderation.chute_soldee_le) WHERE
+  chute_soldee_le > 0 AND chute_soldee_vote = 0`, et par `UPDATE mod_votes SET voter_created_at = (SELECT
+  CAST(a.created_at AS INTEGER) FROM accounts a WHERE a.id = mod_votes.voter_id AND (typeof(a.created_at) =
+  'integer' OR (typeof(a.created_at) = 'text' AND a.created_at <> '' AND a.created_at NOT GLOB '*[^0-9]*'))) WHERE
+  voter_created_at IS NULL` — l'ordre que joue `monter()` : une date qui n'est ni un entier ni des chiffres ne
+  donne rien.
+- **Les transactions.** Chaque écriture du moteur ouvre la sienne, ou s'inscrit derrière un point de reprise dans la
+  tienne — `monter()`, elle, refuse la tienne —, que tu l'aies ouverte par `beginTransaction()` ou en SQL : avant
+  PHP 8.4, PDO ne voit pas la seconde, et le moteur la demande à la base. Ne valide jamais, à l'arrêt du script ou
+  dans un gestionnaire d'erreurs, une transaction que tu n'as pas ouverte : une passe interrompue serait validée à
+  moitié, ses tables posées et ses reprises non jouées — `monter()` à blanc le compte alors, et le moteur nomme la
+  reprise à appeler. Un script qui meurt dans une transaction du moteur la voit défaite par le moteur à son arrêt.
+  Le moteur n'est pas éprouvé avec des connexions persistantes (`PDO::ATTR_PERSISTENT`) sous PHP 8.1 à 8.3.
 
 **Ce que l'hôte règle en plus des seuils**, toujours dans `Config` : sa messagerie et son usage, à déclarer (voir [Les deux régimes](#les-deux-régimes)) ; le quorum aux seuils (`quorumAuxSeuils`, **actif** par défaut, et toujours en service ; éteint, la réputation seule décide), et ses deux bornes de travail (`quorumTravailMax`, `quorumRecherchesMax`) ; les messages publiés qui dispensent de l'ancienneté anti-Sybil (`messagesPourVoterAvantAge`, **1** par défaut ; 0 n'en dispense personne) ; le nombre de votants distincts à partir duquel `reasonsFor()` rend les motifs reçus (`motifsVotantsMin`, **1** par défaut ; sous ce nombre, un motif peut désigner son auteur, et rien n'est rendu). Le seuil se compte par sens, parmi les motifs que `reasonsFor()` rend : un critique seul parmi des soutiens ne voit pas son motif rendu, et des votants anciens ne le font pas franchir. Il compte des votants distincts dont le vote a porté : deux comparses dont les votes ont porté, puis ont été croisés, le franchissent, et le croisement rend à la cible les points qu'ils lui avaient coûtés.
 
@@ -369,6 +387,8 @@ comptes qui arbitrent ; une commission de recours formée de membres n'entre pas
 **Monter depuis la 0.8.0** : appeler `Moderate::monter($pdo)` **avant** de servir le code de la 0.9.0 ([Installer et monter](#installer-et-monter)) — elle ajoute `chute_soldee_le`, `chute_soldee_vote`, `soutien_lu_le` et `voter_created_at` avec leurs valeurs, crée `mod_horloge`, `mod_peines`, `mod_peine_causes` et les index, et reprend les bans en cours ; l'index de la paire reste à créer par l'hôte (`CREATE INDEX IF NOT EXISTS idx_dm_paire ON dm(recipient_id, sender_id, created_at)`, sur la table que `dm` expose ; inutile sous `Messagerie::HORS_MOTEUR`). Sans elle, toute écriture du moteur lève en nommant ce qui manque.
 Monter service arrêté, ou relancer `migrerBans()` après
 la bascule : une peine que la 0.8.0 ferme, rouvre ou prolonge pendant la montée laisse une ligne qui ne la dit plus.
+Un vote que la 0.8.0 inscrit pendant la montée reste sans la date de son votant, et pèse comme celui d'un compte
+récent : `monter($pdo, true)` le compte (`votes_sans_date`), et l'ordre d'[Installer et monter](#installer-et-monter) la remplit.
 Passer aux gestes d'arbitre l'**identifiant** du compte qui les signe (un entier) : un nom, une chaîne numérique ou un
 booléen lèvent une `TypeError`, même hors du mode strict. Un `Journal` qui filtre les
 clés accepte `arbitre_id`.
@@ -378,9 +398,9 @@ fin arrondie comprise : elle dépasse son palier de moins d'un pas.
 `Config` perd `meuteLiensMin`, `meuteVotantsMax` et `meuteEpisodeCooldown`, qu'aucun code ne lit plus : une
 configuration qui les passe par nom lève à sa construction — passée par position, ses valeurs glisseraient sans erreur ;
 la passer par nom. Elle gagne `ageEtabliSecondes` (actif), `quorumAuxSeuils` (actif), `quorumTravailMax` et
-`quorumRecherchesMax`. Sur une base incomplète — une table, une colonne ou un index unique absents —, la première écriture lève une
-`LogicException` qui nomme ce qui manque et `monter()` ; sans l'index de la paire, ou avec des identifiants ou une date de `dm` qui
-ne sont pas déclarés entiers, la première écriture aussi (le quorum aux seuils allumé, `Messagerie::DM` déclarée). Le schéma se vérifie une fois par connexion : une base qui perd
+`quorumRecherchesMax`. Sur une base incomplète — une table, une colonne ou un index unique absents —, ou que `monter()` refuse — un index d'une autre définition, un identifiant sans `AUTOINCREMENT`, une table du moteur hors de la base principale ; les versions précédentes ne le vérifiaient pas —, la première écriture lève une
+`LogicException` qui nomme ce qui manque et `monter()` ; sans l'index de la paire, ou avec des identifiants ou une date de `dm`
+déclarés en texte ou sans type, la première écriture aussi (le quorum aux seuils allumé, `Messagerie::DM` déclarée). Le schéma se vérifie une fois par connexion : une base qui perd
 la colonne ou l'index en cours de connexion n'est pas revue. Une messagerie datée en millisecondes rend la chute indécise et
 signalée au lieu de ne lier personne. Un vote peut être neutralisé par la part des comptes récents (`blocked_reason` `comptes_recents`),
 et le membre visé signalé sous la même cause. Un ban d'arbitre ne retire plus le droit de vote.

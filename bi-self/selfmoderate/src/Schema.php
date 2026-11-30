@@ -149,9 +149,10 @@ final class Schema
 
     /**
      * L'état du schéma dans la base principale, lu sans rien écrire : les tables
-     * présentes, ce qu'il reste à faire dans l'ordre où cela se fait — table par
-     * table, sa création ou ses colonnes, puis les index —, et ce que `monter()`
-     * refuse de toucher.
+     * présentes, ce qu'il reste à faire dans l'ordre où cela se fait — les tables,
+     * puis les colonnes, dont le remplissage peut lire une table créée dans la même
+     * passe, puis les index —, et ce que `monter()` refuse de toucher. Les noms se
+     * comparent sans la casse, comme SQLite les compare.
      *
      * @return array{
      *     presentes: list<string>,
@@ -162,36 +163,57 @@ final class Schema
     public static function lire(PDO $pdo): array
     {
         $tables = array_keys(self::TABLES);
+        $noms   = [...$tables, ...array_keys(self::INDEX)];
         $dans   = static fn (array $noms): string => implode(', ', array_fill(0, count($noms), '?'));
-        $maitre = array_column(self::lignes(
-            $pdo,
-            'SELECT type, name, tbl_name, sql FROM main.sqlite_master WHERE name IN (' . $dans([...$tables, ...array_keys(self::INDEX)]) . ')',
-            [...$tables, ...array_keys(self::INDEX)]
-        ), null, 'name');
-        $colonnes = [];
+        // Un déclencheur a son propre espace de noms : lu ici, il prendrait la place de la table
+        // qui porte le sien. Une table ou une vue temporaire, elle, recouvre celle de `main` pour
+        // toute écriture sans schéma.
+        $maitre = $doubles = [];
         foreach (self::lignes(
             $pdo,
-            "SELECT m.name AS t, p.name AS c FROM main.sqlite_master m, pragma_table_info(m.name, 'main') p
-              WHERE m.type = 'table' AND m.name IN (" . $dans($tables) . ')',
+            "SELECT 'main' AS base, type, name, tbl_name, sql FROM main.sqlite_master
+              WHERE type IN ('table', 'view', 'index') AND lower(name) IN (" . $dans($noms) . ")
+              UNION ALL
+             SELECT 'temp', type, name, tbl_name, NULL FROM sqlite_temp_master
+              WHERE type IN ('table', 'view') AND lower(name) IN (" . $dans($tables) . ')',
+            [...$noms, ...$tables]
+        ) as $l) {
+            if ($l['base'] === 'temp') {
+                $doubles[] = strtolower((string) $l['name']);
+            } else {
+                $maitre[strtolower((string) $l['name'])] = $l;
+            }
+        }
+        $colonnes = $sansDefaut = [];
+        foreach (self::lignes(
+            $pdo,
+            "SELECT m.name AS t, p.name AS c, p.\"notnull\" AS n, p.dflt_value AS d, p.pk AS k
+               FROM main.sqlite_master m, pragma_table_info(m.name, 'main') p
+              WHERE m.type = 'table' AND lower(m.name) IN (" . $dans($tables) . ')',
             $tables
         ) as $l) {
-            $colonnes[$l['t']][] = $l['c'];
+            $table = strtolower((string) $l['t']);
+            $colonnes[$table][] = strtolower((string) $l['c']);
+            if ((int) $l['n'] === 1 && $l['d'] === null && (int) $l['k'] === 0) {
+                $sansDefaut[$table][] = strtolower((string) $l['c']);
+            }
         }
         $index = [];
         foreach (self::lignes(
             $pdo,
             "SELECT l.name AS i, l.\"unique\" AS u, l.partial AS p, x.name AS c
                FROM main.sqlite_master m, pragma_index_list(m.name, 'main') l, pragma_index_info(l.name, 'main') x
-              WHERE m.type = 'table' AND m.name IN (" . $dans($tables) . ')
+              WHERE m.type = 'table' AND lower(m.name) IN (" . $dans($tables) . ')
               ORDER BY l.name, x.seqno',
             $tables
         ) as $l) {
-            $index[$l['i']]['unique']     = (int) $l['u'] === 1;
-            $index[$l['i']]['partiel']    = (int) $l['p'] === 1;
-            $index[$l['i']]['colonnes'][] = $l['c'];
+            $nom = strtolower((string) $l['i']);
+            $index[$nom]['unique']     = (int) $l['u'] === 1;
+            $index[$nom]['partiel']    = (int) $l['p'] === 1;
+            $index[$nom]['colonnes'][] = strtolower((string) $l['c']);
         }
 
-        $presentes = $aFaire = $refus = [];
+        $presentes = $completes = $creer = $ajouter = $indexer = $refus = [];
         foreach (self::TABLES as $table => $declarees) {
             $objet = $maitre[$table] ?? null;
             if ($objet === null) {
@@ -203,13 +225,19 @@ final class Schema
                         $ou
                     )];
                 } else {
-                    $aFaire[] = ['etape' => 'table', 'objet' => $table, 'sql' => self::creation($table)];
+                    $creer[] = ['etape' => 'table', 'objet' => $table, 'sql' => self::creation($table)];
                 }
                 continue;
             }
             if ($objet['type'] !== 'table') {
                 $refus[] = ['objet' => $table, 'detail' => sprintf('« %s » existe dans la base principale et n\'est pas une table : le moteur y écrit', $table)];
                 continue;
+            }
+            if (in_array($table, $doubles, true)) {
+                $refus[] = ['objet' => $table, 'detail' => sprintf(
+                    'la table « %s » du moteur a un double temporaire sur cette connexion : une écriture sans schéma y partirait, et se perdrait avec elle',
+                    $table
+                )];
             }
             $presentes[] = $table;
             $inconnues   = [];
@@ -218,7 +246,7 @@ final class Schema
                     continue;
                 }
                 if (in_array($colonne, self::AJOUTEES[$table] ?? [], true)) {
-                    $aFaire[] = [
+                    $ajouter[] = [
                         'etape' => 'colonne',
                         'objet' => $table . '.' . $colonne,
                         'sql'   => sprintf('ALTER TABLE main.%s ADD COLUMN %s %s', $table, $colonne, $declaration),
@@ -235,6 +263,17 @@ final class Schema
                     $table,
                     implode(' », « ', $inconnues)
                 )];
+            } else {
+                $completes[] = $table;
+            }
+            $deLHote = array_values(array_diff($sansDefaut[$table] ?? [], array_keys($declarees)));
+            if ($deLHote !== []) {
+                $refus[] = ['objet' => $table, 'detail' => sprintf(
+                    'la table « %s » porte « %s », hors du schéma du moteur, NOT NULL et sans valeur par défaut : le moteur ne peut pas y inscrire '
+                    . 'une ligne — donne-lui un défaut',
+                    $table,
+                    implode(' », « ', $deLHote)
+                )];
             }
             if (str_contains(implode(' ', $declarees), 'AUTOINCREMENT')
                 && preg_match('/\bAUTOINCREMENT\b/i', self::sansCommentaires((string) $objet['sql'])) !== 1) {
@@ -248,7 +287,8 @@ final class Schema
         foreach (self::INDEX as $nom => [$table, $sur, $unique, $filtre]) {
             $objet = $maitre[$nom] ?? null;
             if ($objet === null) {
-                $doublons = $unique && in_array($table, $presentes, true) ? self::doublons($pdo, $table, $sur, $filtre) : [];
+                // Sur une table incomplète, les colonnes de l'index peuvent manquer : son refus est déjà rendu.
+                $doublons = $unique && in_array($table, $completes, true) ? self::doublons($pdo, $table, $sur, $filtre) : [];
                 if ($doublons !== []) {
                     $refus[] = ['objet' => $nom, 'detail' => sprintf(
                         'l\'index unique « %s » ne peut pas être créé : « %s » porte des doublons sur (%s) — %s',
@@ -258,7 +298,7 @@ final class Schema
                         implode(' ; ', $doublons)
                     )];
                 } else {
-                    $aFaire[] = ['etape' => 'index', 'objet' => $nom, 'sql' => sprintf(
+                    $indexer[] = ['etape' => 'index', 'objet' => $nom, 'sql' => sprintf(
                         'CREATE %sINDEX main.%s ON %s(%s)%s',
                         $unique ? 'UNIQUE ' : '',
                         $nom,
@@ -270,8 +310,8 @@ final class Schema
                 continue;
             }
             $lu = $index[$nom] ?? null;
-            $conforme = $objet['type'] === 'index' && $objet['tbl_name'] === $table && $lu !== null
-                && $lu['colonnes'] === $sur && $lu['unique'] === $unique
+            $conforme = $objet['type'] === 'index' && strtolower((string) $objet['tbl_name']) === $table && $lu !== null
+                && $lu['colonnes'] === $sur && $lu['unique'] === $unique && $lu['partiel'] === ($filtre !== null)
                 && self::filtreDe((string) $objet['sql']) === self::filtreNormal($filtre);
             if (!$conforme) {
                 $refus[] = ['objet' => $nom, 'detail' => sprintf(
@@ -285,7 +325,7 @@ final class Schema
             }
         }
 
-        return ['presentes' => $presentes, 'a_faire' => $aFaire, 'refus' => $refus];
+        return ['presentes' => $presentes, 'a_faire' => [...$creer, ...$ajouter, ...$indexer], 'refus' => $refus];
     }
 
     /**
@@ -331,7 +371,7 @@ final class Schema
                 continue;
             }
             $maitre = $base === 'temp' ? 'sqlite_temp_master' : '"' . str_replace('"', '""', (string) $base) . '".sqlite_master';
-            if (self::lignes($pdo, "SELECT 1 FROM $maitre WHERE name = ? LIMIT 1", [$nom]) !== []) {
+            if (self::lignes($pdo, "SELECT 1 FROM $maitre WHERE lower(name) = ? LIMIT 1", [$nom]) !== []) {
                 return (string) $base;
             }
         }
@@ -340,7 +380,8 @@ final class Schema
     }
 
     /**
-     * Les premiers groupes de lignes qui interdisent un index unique.
+     * Les premiers groupes de lignes qui interdisent un index unique. Une ligne
+     * qui porte un `NULL` n'en est jamais : un index unique en admet plusieurs.
      *
      * @param list<string> $sur
      * @return list<string>
@@ -348,10 +389,11 @@ final class Schema
     private static function doublons(PDO $pdo, string $table, array $sur, ?string $filtre): array
     {
         $colonnes = implode(', ', $sur);
+        $portees  = implode(' AND ', array_map(static fn (string $c): string => $c . ' IS NOT NULL', $sur));
         $trouves  = [];
         foreach (self::lignes(
             $pdo,
-            "SELECT $colonnes, COUNT(*) AS fois FROM main.$table" . ($filtre !== null ? " WHERE $filtre" : '')
+            "SELECT $colonnes, COUNT(*) AS fois FROM main.$table WHERE $portees" . ($filtre !== null ? " AND ($filtre)" : '')
             . " GROUP BY $colonnes HAVING COUNT(*) > 1 LIMIT 3"
         ) as $l) {
             $fois = (int) $l['fois'];
@@ -362,13 +404,14 @@ final class Schema
         return $trouves;
     }
 
-    /** Le filtre d'un index partiel, tel que la base le garde, ramené à une forme comparable. */
+    /**
+     * Le filtre d'un index partiel, tel que la base le garde, ramené à une forme
+     * comparable. Il se lit à la parenthèse qui ferme les colonnes, avec ou sans
+     * espace : un `WHERE` écrit plus loin, dans une chaîne, n'est pas le filtre.
+     */
     private static function filtreDe(string $sql): string
     {
-        $sql = (string) preg_replace('/\s+/', ' ', self::sansCommentaires($sql));
-        $ou  = strripos($sql, ' WHERE ');
-
-        return $ou === false ? '' : self::filtreNormal(substr($sql, $ou + 7));
+        return preg_match('/\)\s*WHERE\b(.*)$/is', self::sansCommentaires($sql), $lu) === 1 ? self::filtreNormal($lu[1]) : '';
     }
 
     private static function filtreNormal(?string $filtre): string

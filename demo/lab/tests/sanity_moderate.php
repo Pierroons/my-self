@@ -9929,10 +9929,11 @@ $lu271 === ['pose' => true, 'garde' => true, 'camp' => [0, 7], 'solde' => [1, 1]
 // ── 272. ⭐ Le schéma du lab est celui du module, à ses clés près ───────────────
 // `schema.sql` garde les tables du moteur pour leurs clés vers `accounts` : c'est une
 // copie du schéma du module. Chargé seul, `monter()` à blanc n'y trouve rien à faire ;
-// ses tables ont les colonnes et les index d'une base que le module monte seul, comparés
-// par nom et dans les deux sens ; et ses clés sont celles-ci, pas une de moins.
+// ses tables ont les colonnes, les index et les contraintes `CHECK` d'une base que le
+// module monte seul, comparés par nom et dans les deux sens ; et ses clés sont
+// celles-ci, pas une de moins.
 $forme272 = static function (PDO $p): array {
-    $forme = ['colonnes' => [], 'index' => [], 'cles' => []];
+    $forme = ['colonnes' => [], 'index' => [], 'cles' => [], 'contraintes' => []];
     foreach ($p->query("SELECT name FROM sqlite_master WHERE type = 'table' AND (name = 'member_moderation' OR name LIKE 'mod\\_%' ESCAPE '\\') ORDER BY name")
                  ->fetchAll(PDO::FETCH_COLUMN) as $table) {
         foreach ($p->query("PRAGMA table_info($table)")->fetchAll(PDO::FETCH_ASSOC) as $c) {
@@ -9947,10 +9948,21 @@ $forme272 = static function (PDO $p): array {
         foreach ($p->query("PRAGMA foreign_key_list($table)")->fetchAll(PDO::FETCH_ASSOC) as $k) {
             $forme['cles'][] = "$table.{$k['from']} → {$k['table']}({$k['to']}) {$k['on_delete']}";
         }
+        // Aucun pragma ne rend une contrainte `CHECK` : elle se lit dans le texte de création, d'une
+        // parenthèse à celle qui la ferme.
+        $texte = (string) preg_replace(['~/\*.*?\*/~s', '~--[^\n]*~'], ' ', (string) $p->query("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = '$table'")->fetchColumn());
+        for ($ou = 0; preg_match('/\bCHECK\s*\(/i', $texte, $lu, PREG_OFFSET_CAPTURE, $ou) === 1; $ou = $fin) {
+            $debut = $lu[0][1] + strlen($lu[0][0]);
+            for ($fin = $debut, $ouvertes = 1; $ouvertes > 0 && $fin < strlen($texte); $fin++) {
+                $ouvertes += ['(' => 1, ')' => -1][$texte[$fin]] ?? 0;
+            }
+            $forme['contraintes'][] = $table . ' : ' . strtolower((string) preg_replace('/\s+/', '', substr($texte, $debut, $fin - $debut - 1)));
+        }
     }
     ksort($forme['colonnes']);
     ksort($forme['index']);
     sort($forme['cles']);
+    sort($forme['contraintes']);
 
     return $forme;
 };
@@ -9964,6 +9976,8 @@ Moderate::monter($module272);
 $duLab272 = $forme272($lab272);
 $duModule272 = $forme272($module272);
 $aFaire272 === [] && $duLab272['colonnes'] === $duModule272['colonnes'] && $duLab272['index'] === $duModule272['index']
+    && $duLab272['contraintes'] === $duModule272['contraintes']
+    && $duModule272['contraintes'] === ['mod_horloge : id=1', "mod_votes : target_typein('post','member')", 'mod_votes : valuein(-1,1)']
     && count($duModule272['colonnes']) > 0 && $duModule272['cles'] === ['mod_peine_causes.peine_id → mod_peines(id) CASCADE']
     && $duLab272['cles'] === [
         'member_moderation.account_id → accounts(id) CASCADE',
@@ -9973,13 +9987,14 @@ $aFaire272 === [] && $duLab272['colonnes'] === $duModule272['colonnes'] && $duLa
         'mod_signaux.account_id → accounts(id) CASCADE',
         'mod_votes.voter_id → accounts(id) CASCADE',
     ]
-    ? ok('⭐ le schéma du lab est celui du module : monter() à blanc n\'y trouve rien à faire, les colonnes et les index sont les mêmes par nom, et le lab porte ses cinq clés vers accounts, que le module n\'a pas')
+    ? ok('⭐ le schéma du lab est celui du module : monter() à blanc n\'y trouve rien à faire, les colonnes, les index et les contraintes sont les mêmes par nom, et le lab porte ses cinq clés vers accounts, que le module n\'a pas')
     : nok('⭐ le schéma du lab et celui du module divergent, ou une clé du lab a bougé : ' . json_encode([
         'a_faire' => $aFaire272,
         'colonnes' => array_keys(array_diff_key($duLab272['colonnes'], $duModule272['colonnes']) + array_diff_key($duModule272['colonnes'], $duLab272['colonnes'])
             + array_filter($duLab272['colonnes'], static fn (array $c, string $n): bool => isset($duModule272['colonnes'][$n]) && $duModule272['colonnes'][$n] !== $c, ARRAY_FILTER_USE_BOTH)),
         'index' => array_keys(array_diff_key($duLab272['index'], $duModule272['index']) + array_diff_key($duModule272['index'], $duLab272['index'])
             + array_filter($duLab272['index'], static fn (array $i, string $n): bool => isset($duModule272['index'][$n]) && $duModule272['index'][$n] !== $i, ARRAY_FILTER_USE_BOTH)),
+        'contraintes_du_lab' => $duLab272['contraintes'], 'contraintes_du_module' => $duModule272['contraintes'],
         'cles_du_lab' => $duLab272['cles'], 'cles_du_module' => $duModule272['cles'],
     ], JSON_UNESCAPED_UNICODE));
 

@@ -308,20 +308,27 @@ Two partial indexes serve the arbiter's lists and `bansEnCours()`: `member_moder
 
 `Moderate::monter($pdo)` installs the engine's schema in your database, or completes that of any version since 0.6:
 the tables, the columns and their values, the indexes. Call it on the connection you pass to the engine, **after**
-exposing `accounts` there (a table or a view) and, if your database already holds moderated accounts, after
-`setConfig()`. Run it at deployment; you may also call it every time you open the database: when nothing is missing,
-it only reads the schema, with no transaction and no lock, and returns an empty list.
+exposing `accounts` there (a table or a view). If your database already holds the tables of an earlier version,
+call it after `setConfig()` too and, under `Messagerie::DM`, after creating the pair index: without these
+preconditions, it refuses. Run it at deployment: a pass that writes holds the write lock for as long as it works,
+which grows with the number of votes, and another connection that writes meanwhile waits, or raises if its timeout
+is shorter. You may also call it every time you open the database: when nothing is missing, it only reads the
+schema, writes nothing and takes no lock, and returns an empty list.
 
 - **Run again, it finishes.** Everything happens in one engine transaction: a failure leaves nothing in the
   database, and the error comes up as it is.
 - **Dry run**: `Moderate::monter($pdo, true)` returns what it would do, what it refuses and the precondition that is
   missing, and writes nothing; on a complete schema, it returns its findings.
 - **What it returns**: a list of steps `{etape, objet, fait}` — `table`, `colonne`, `index`, `reprise` — with
-  `comptes` when rows were filled or taken over.
+  `comptes` when rows were filled or taken over. The takeover of the flags also gives `cases_fermees`: the open
+  flag slots whose state no longer held, which it closes without a flag. The pass also writes the instant of
+  `mod_horloge`, as every write of the engine does, without making it a step.
 - **What it refuses**, before any write and by name: a database older than 0.6; an identifier of `mod_votes`,
-  `mod_signaux`, `mod_peines` or `mod_pack_flags` that is not `AUTOINCREMENT`; an engine table that is temporary, or
-  in an attached database; duplicates under a unique index; an index that bears one of its names with another
-  definition; a host's transaction.
+  `mod_signaux`, `mod_peines` or `mod_pack_flags` that is not `AUTOINCREMENT`; an engine table that is temporary,
+  shadowed by a temporary table, or in an attached database; duplicates under a unique index; an index that bears
+  one of its names with another definition; a column of yours on an engine table that is `NOT NULL` with no
+  default; a host's transaction. The engine does not write to a database it refuses either: its first write raises
+  and names the refusal.
 - **What stays yours**: `accounts`, `posts`, `dm` and its pair index, which `monter()` reports and never creates;
   and your foreign keys. The module's tables hold no key to `accounts`, which may be a view: if you want some,
   create the tables yourself before calling `monter()`, as the lab does. **Whoever creates the table owes the
@@ -329,11 +336,21 @@ it only reads the schema, with no transaction and no lock, and returns an empty 
   `mod_peines`; if you create them, you call them.
 - **Its findings**: what the database says and `monter()` does not repair, counted — an open flag slot without a
   flag, a ban and its penalty that disagree, an automatic ban without its flag, a column added without its values,
-  a missing pair index. It returns them on a dry run, and at the end of a pass that wrote. A column added by hand
-  gets its values with `UPDATE member_moderation SET chute_soldee_vote = (SELECT COALESCE(MAX(v.id), 0) FROM
-  mod_votes v WHERE v.created_at <= member_moderation.chute_soldee_le) WHERE chute_soldee_le > 0 AND
-  chute_soldee_vote = 0`, and with `UPDATE mod_votes SET voter_created_at = (SELECT created_at FROM accounts WHERE id
-  = mod_votes.voter_id) WHERE voter_created_at IS NULL`.
+  a missing pair index. It returns them on a dry run, and at the end of a pass that wrote. When `accounts` cannot
+  be read on the connection, it says that the votes without a date are not counted: that is not a zero. A column
+  added by hand gets its values with `UPDATE member_moderation SET chute_soldee_vote = (SELECT COALESCE(MAX(v.id),
+  0) FROM mod_votes v WHERE v.created_at <= member_moderation.chute_soldee_le) WHERE chute_soldee_le > 0 AND
+  chute_soldee_vote = 0`, and with `UPDATE mod_votes SET voter_created_at = (SELECT CAST(a.created_at AS INTEGER)
+  FROM accounts a WHERE a.id = mod_votes.voter_id AND (typeof(a.created_at) = 'integer' OR (typeof(a.created_at) =
+  'text' AND a.created_at <> '' AND a.created_at NOT GLOB '*[^0-9]*'))) WHERE voter_created_at IS NULL` — the
+  statement `monter()` runs: a date that is neither an integer nor digits gives nothing.
+- **Transactions.** Every write of the engine opens its own, or goes behind a savepoint in yours — `monter()`, for
+  its part, refuses yours — whether you opened it with `beginTransaction()` or in SQL: before PHP 8.4, PDO does not
+  see the latter, and the engine asks the database. Never commit, at script shutdown or in an error handler, a
+  transaction you did not open: an interrupted pass would be committed halfway, its tables created and its
+  takeovers not run — a dry run of `monter()` then counts it, and the engine names the takeover to call. A script
+  that dies inside an engine transaction has it rolled back by the engine at shutdown. The engine is not tested
+  with persistent connections (`PDO::ATTR_PERSISTENT`) under PHP 8.1 to 8.3.
 
 **What the host sets besides the thresholds**, still in `Config`: its messaging and its use, to be declared (see [The two regimes](#the-two-regimes)); the quorum at the thresholds (`quorumAuxSeuils`, **on** by default, and always in service; off, reputation alone decides), and its two work bounds (`quorumTravailMax`, `quorumRecherchesMax`); the published messages that waive the anti-Sybil age (`messagesPourVoterAvantAge`, **1** by default; 0 waives no one); the number of distinct voters from which `reasonsFor()` returns the reasons received (`motifsVotantsMin`, **1** by default; below it, a reason can point to its author, and nothing is returned). The threshold is counted per direction, among the reasons `reasonsFor()` returns: a lone critic among supporters does not have their reason returned, and older voters do not carry it over. It counts distinct voters whose vote counted: two accomplices whose votes counted, then were crossed, pass it, and the crossing gives the target back the points they had cost it.
 
@@ -366,7 +383,9 @@ the list of accounts that arbitrate; an appeals board made of members is not par
 **Upgrading from 0.8.0**: call `Moderate::monter($pdo)` **before** serving the 0.9.0 code ([Install and upgrade](#install-and-upgrade)) — it adds `chute_soldee_le`, `chute_soldee_vote`, `soutien_lu_le` and `voter_created_at` with their values, creates `mod_horloge`, `mod_peines`, `mod_peine_causes` and the indexes, and takes over the bans in progress; the pair index is still the host's to create (`CREATE INDEX IF NOT EXISTS idx_dm_paire ON dm(recipient_id, sender_id, created_at)`, on the table `dm` exposes; not needed under `Messagerie::HORS_MOTEUR`). Without it, every write of the engine raises and names what is missing.
 Upgrade with the service stopped, or run `migrerBans()` again
 after the switch: a penalty that 0.8.0 closes, reopens or extends during the upgrade leaves a row that no longer tells
-it. Pass the arbiter actions the **identifier** of the signing account (an integer): a name, a numeric string or a
+it. A vote that 0.8.0 records during the upgrade stays without its voter's date, and weighs as that of a recent
+account: `monter($pdo, true)` counts it (`votes_sans_date`), and the statement of [Install and upgrade](#install-and-upgrade) fills it.
+Pass the arbiter actions the **identifier** of the signing account (an integer): a name, a numeric string or a
 boolean raises a `TypeError`, even outside strict mode. A `Journal` that filters keys
 accepts `arbitre_id`.
 `Config` refuses a `dureesBan` tier, or a `dureeBanAdminSecondes`, of more than a century, and an
@@ -375,9 +394,9 @@ rounded end included: it exceeds its tier by less than one step.
 `Config` loses `meuteLiensMin`, `meuteVotantsMax` and `meuteEpisodeCooldown`, which no code reads any more: a
 configuration that passes them by name throws on construction — passed by position, its values would shift without an
 error; pass it by name. It gains `ageEtabliSecondes` (on), `quorumAuxSeuils` (on), `quorumTravailMax` and
-`quorumRecherchesMax`. On an incomplete database — a table, a column or a unique index missing — the first write raises a
+`quorumRecherchesMax`. On an incomplete database — a table, a column or a unique index missing — or one that `monter()` refuses — an index with another definition, an identifier without `AUTOINCREMENT`, an engine table outside the main database; earlier versions did not check this — the first write raises a
 `LogicException` that names what is missing and `monter()`; without the pair index, or with `dm` identifiers or a `dm` date
-that are not declared as integers, the first write does too (with the quorum at the thresholds on and `Messagerie::DM` declared). The schema is checked once per connection: a database that loses
+declared as text or with no type, the first write does too (with the quorum at the thresholds on and `Messagerie::DM` declared). The schema is checked once per connection: a database that loses
 the column or the index during a connection is not checked again. A messaging table dated in milliseconds makes the fall
 undecided and flagged instead of linking nobody. A vote can be neutralised by the recent accounts' share (`blocked_reason` `comptes_recents`), and
 the targeted member flagged under the same cause. An arbiter ban no longer removes the right to vote.
