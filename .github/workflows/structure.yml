@@ -5675,8 +5675,10 @@ jobs:
           # à raison ; les doubles, les déplacements et la casse ; une lecture qui rend
           # l'erreur de la base ; un message emboîté.
           # `filtre_lu` et `drapeau_partiel` gardent le même refus : la première rend
-          # l'ancienne lecture du filtre, la seconde y ajoute le drapeau partiel non
-          # comparé — aucune forme d'index ne sépare les deux gardes, `WHERE ""` compris.
+          # l'ancienne lecture du filtre, au dernier `WHERE`, la seconde y ajoute le
+          # drapeau partiel non comparé — aucune forme d'index ne sépare les deux gardes,
+          # `WHERE ""` compris. Le filtre collé à la parenthèse les fait rougir : un
+          # `WHERE` caché dans une chaîne laisse son guillemet fermant à cette lecture.
           for cas in colonne index_unique remplissage solde reprise_signaux reprise_bans relecture sans_verrou a_blanc \
                      refus_avale autoincrement hors_de_main doublons autre_definition transaction_hote marque errmode mode_rendu \
                      exige_index exige_schema constat prealable_config prealable_comptes \
@@ -5808,7 +5810,7 @@ jobs:
               relecture)         attendu="✗ ⭐ la passe crée sous le verrou ce qu'elle avait lu absent avant lui" ;;
               sans_verrou)       attendu="✗ ⭐ monter() prend le verrou d'écriture sans rien avoir à écrire" ;;
               a_blanc)           attendu="✗ l'à-blanc ne dit pas ce que la passe fait, ou il écrit" ;;
-              refus_avale|autoincrement|hors_de_main|doublons|autre_definition|doublons_colonnes|double_temp|filtre_lu|drapeau_partiel|colonne_hote)
+              refus_avale|autoincrement|hors_de_main|doublons|autre_definition|doublons_colonnes|double_temp|colonne_hote)
                                  attendu="✗ ⭐ une base qu'elle ne sait pas monter est montée quand même" ;;
               constats_fin)      attendu="✗ ⭐ une passe qui a écrit tait ce qu'elle ne répare pas" ;;
               exige_refus)       attendu="✗ le moteur écrit sur une base que monter() refuse" ;;
@@ -5825,7 +5827,8 @@ jobs:
               arret|compagnon_vu) attendu="✗ ⭐ la transaction du moteur survit au script qui meurt dedans" ;;
               marqueur_valide)   attendu="✗ ⭐ le moteur défait à l'arrêt une transaction de l'hôte, après avoir validé la sienne" ;;
               r7_cause)          attendu="✗ ⭐ une lecture refusée se lit « aucun désaccord »" ;;
-              guillemets|filtre_sans_s|filtre_espace) attendu="✗ ⭐ le filtre d'un index se lit autrement que SQLite le lit" ;;
+              guillemets|filtre_sans_s|filtre_espace|filtre_lu|drapeau_partiel)
+                                 attendu="✗ ⭐ le filtre d'un index se lit autrement que SQLite le lit" ;;
               default_null|defaut_zero|cle_composee|alias_rowid|ligne_tue)
                                  attendu="✗ ⭐ une colonne de l'hôte qui interdit les lignes du moteur passe, ou une colonne inoffensive est refusée" ;;
               casse_doubles|vue_temp|casse_ailleurs|casse_colonnes)
