@@ -756,8 +756,8 @@ jobs:
           # conteneurs LUKS de 32 Mo, ni root ni device-mapper.
           sortie=$(bash self-security/selfrecover-luks/tests/test_format_slot.sh)
           echo "$sortie"
-          echo "$sortie" | grep -qE '^✅ 40/40 ' \
-            || { echo "::error::le banc du format de slot n'a pas joué ses 40 cas"; exit 1; }
+          echo "$sortie" | grep -qE '^✅ 42/42 ' \
+            || { echo "::error::le banc du format de slot n'a pas joué ses 42 cas"; exit 1; }
 
       - name: Canari — le contrôle du format rougit quand il ne compare plus
         run: |

@@ -113,14 +113,28 @@ verdict "commentaire hex, ligne exécutée raw, racine hex" REFUSE "inamorçable
   verifier "$RACINE" "$KS_RAW" "$SKG"
 
 # Le cas de la machine installée avant le marqueur — et sa variante trompeuse : un
-# marqueur existe, mais pour le volume de DONNÉES.
+# marqueur existe, mais pour le volume de DONNÉES. Le keyscript y est ACTIF : une
+# ligne de la crypttab le nomme. La crypttab est toujours celle du banc : celle de
+# la machine qui lance le banc ne dit rien de ces conteneurs.
+CT_ACTIF="$BANC/crypttab-actif"
+printf 'racine_crypt UUID=%s none luks,keyscript=/etc/selfkeyguard/selfrecover-keyscript.sh\n' "$UUID_RACINE" > "$CT_ACTIF"
+CT_ORPHELIN="$BANC/crypttab-orphelin"
+printf '# racine_crypt UUID=%s none luks,keyscript=/etc/selfkeyguard/selfrecover-keyscript.sh\nracine_crypt UUID=%s none luks\n' \
+  "$UUID_RACINE" "$UUID_RACINE" > "$CT_ORPHELIN"
 : > "$SKG/format-slot"
 bash "$FMT" inscrire "$DONNEES" hex "$SKG" >/dev/null 2>&1
-verdict "keyscript en place, format de la racine inconnu" REFUSE "écrit nulle part" -- \
-  verifier "$RACINE" "$KS_DEPOT" "$SKG"
+verdict "keyscript actif, format de la racine inconnu" REFUSE "écrit nulle part" -- \
+  verifier "$RACINE" "$KS_DEPOT" "$SKG" "$CT_ACTIF"
 rm -f "$SKG/format-slot"
-verdict "keyscript en place, aucun marqueur du tout" REFUSE "écrit nulle part" -- \
-  verifier "$RACINE" "$KS_DEPOT" "$SKG"
+verdict "keyscript actif, aucun marqueur du tout" REFUSE "écrit nulle part" -- \
+  verifier "$RACINE" "$KS_DEPOT" "$SKG" "$CT_ACTIF"
+# L'installation arrêtée entre le keyscript et le slot : le keyscript est posé, la
+# crypttab ne le nomme pas (sa ligne commentée ne compte pas). Le démarrage ne
+# l'appelle pas ; la relance le reprend au lieu de se refuser elle-même.
+verdict "keyscript orphelin (nommé par aucune ligne active)" ACCEPTE "orphelin" -- \
+  verifier "$RACINE" "$KS_DEPOT" "$SKG" "$CT_ORPHELIN"
+verdict "keyscript en place, crypttab illisible" REFUSE "illisible" -- \
+  verifier "$RACINE" "$KS_DEPOT" "$SKG" "$BANC/crypttab-absente"
 
 printf '%s hexa\n' "$UUID_RACINE" > "$SKG/format-slot"
 verdict "marqueur illisible (« hexa »)" REFUSE "illisible" -- verifier "$RACINE" "$KS_DEPOT" "$SKG"

@@ -91,9 +91,9 @@ echo "▸ le câblage — install.sh et INSTALL.md passent par cle-amorcage.sh"
 verifier "install.sh exige cle-amorcage.sh parmi ses fichiers" oui \
   "$(grep -qE 'format-slot\.sh cle-amorcage\.sh; do' "$INSTALLSH" && echo oui || echo non)"
 verifier "install.sh borne par cle-amorcage.sh" oui \
-  "$(grep -qF 'cle-amorcage.sh" borner "$AK" "$SR_OPTS"' "$INSTALLSH" && echo oui || echo non)"
+  "$(grep -qF 'cle-amorcage.sh" borner "$SSH_PUBKEY" "$SR_OPTS"' "$INSTALLSH" && echo oui || echo non)"
 verifier "install.sh relit la ligne avant de remplacer le fichier" oui \
-  "$(grep -qF 'cle-amorcage.sh" verifier "$AK.nouveau"' "$INSTALLSH" && echo oui || echo non)"
+  "$(grep -qF 'cle-amorcage.sh" verifier "$TMP/ak.voulu"' "$INSTALLSH" && echo oui || echo non)"
 verifier "install.sh n'assemble plus la ligne lui-même" 0 "$(grep -cF 'print o ","' "$INSTALLSH")"
 verifier "la vérification finale exige le script de secours" oui \
   "$(grep -qF 'sbin/dropbear selfkeyguard/selfrecover-secours' "$INSTALLSH" && echo oui || echo non)"

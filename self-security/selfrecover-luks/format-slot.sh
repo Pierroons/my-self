@@ -18,13 +18,16 @@
 #       appelé par setup-add-selfrecover-slot.sh, une fois le slot PROUVÉ ouvrant ;
 #       remplace la ligne de ce volume, garde les autres.
 #
-#   verifier <volume-racine> <keyscript-à-poser> [répertoire-selfkeyguard]
+#   verifier <volume-racine> <keyscript-à-poser> [répertoire-selfkeyguard] [crypttab]
 #       appelé par install.sh avant de poser le keyscript. Refuse :
 #         - un keyscript dont le format enrôlé pour ce volume n'est pas celui qu'il produit ;
-#         - un keyscript déjà en place sans marqueur pour ce volume — le format réel
-#           est alors inconnu, et deviner est le seul geste interdit ici ;
-#         - un marqueur ou un keyscript illisible.
-#       Accepte une installation neuve : ni keyscript en place, ni marqueur.
+#         - un keyscript ACTIF (nommé par une ligne de la crypttab) sans marqueur pour ce
+#           volume — le format réel est alors inconnu, et deviner est le seul geste
+#           interdit ici ;
+#         - un marqueur, un keyscript ou une crypttab illisible.
+#       Accepte une installation neuve (ni keyscript en place, ni marqueur), et un
+#       keyscript orphelin — posé, mais qu'aucune ligne de la crypttab ne nomme : le
+#       démarrage ne l'appelle pas, une installation interrompue le reprend.
 #
 #   taille <keyscript>
 #       la longueur de la clé que ce keyscript présente à cryptsetup : 64 en hex, 32 en raw.
@@ -43,14 +46,15 @@
 # Un garde-fou distingue ainsi une borne fausse d'une borne qu'il n'a pas pu lire.
 set -uo pipefail
 
-# cryptsetup vit dans /sbin, absent du PATH d'un shell non interactif.
-export PATH="/usr/sbin:/sbin:$PATH"
+# cryptsetup vit dans /sbin, absent du PATH d'un shell non interactif. Ajouté en
+# FIN : un banc pose ses doublures en tête du PATH.
+export PATH="$PATH:/usr/sbin:/sbin"
 
 refus() { printf '❌ %s\n' "$*" >&2; exit 1; }
 injugeable() { printf '❔ %s\n' "$*" >&2; exit 4; }
 usage() {
   echo "usage : $0 inscrire <volume> <hex|raw> [répertoire-selfkeyguard]" >&2
-  echo "        $0 verifier <volume-racine> <keyscript-à-poser> [répertoire-selfkeyguard]" >&2
+  echo "        $0 verifier <volume-racine> <keyscript-à-poser> [répertoire-selfkeyguard] [crypttab]" >&2
   echo "        $0 taille <keyscript>" >&2
   echo "        $0 borne <nom-crypttab> <keyscript> [crypttab] [--ecrire]" >&2
   exit 2
@@ -116,7 +120,7 @@ case "$VERBE" in
 
   verifier)
     [ $# -ge 2 ] || usage
-    VOLUME="$1"; KEYSCRIPT="$2"; SKG="${3:-/etc/selfkeyguard}"
+    VOLUME="$1"; KEYSCRIPT="$2"; SKG="${3:-/etc/selfkeyguard}"; CRYPTTAB="${4:-/etc/crypttab}"
     [ -r "$KEYSCRIPT" ] || refus "keyscript à poser introuvable : $KEYSCRIPT"
     LIVRE="$(format_de "$KEYSCRIPT")"
     [ -n "$LIVRE" ] || refus "le keyscript $KEYSCRIPT ne dit pas quel format il produit (aucun --format hex|raw)."
@@ -127,8 +131,15 @@ case "$VERBE" in
 
     if [ -z "$ENROLE" ]; then
       if [ -e "$SKG/selfrecover-keyscript.sh" ]; then
+        [ -r "$CRYPTTAB" ] || refus "un keyscript est en place, et $CRYPTTAB est illisible : impossible de savoir
+   si le démarrage l'appelle."
+        # La forme que lit le garde-fou post-update : une ligne active, pas un commentaire.
+        if ! grep -q '^[[:space:]]*[^#[:space:]].*keyscript=[^,]*selfrecover-keyscript' "$CRYPTTAB"; then
+          echo "✅ keyscript orphelin sur $VOLUME : posé, mais aucune ligne de $CRYPTTAB ne le nomme — il se remplace."
+          exit 0
+        fi
         EN_PLACE="$(format_de "$SKG/selfrecover-keyscript.sh")"
-        refus "un keyscript est déjà en place (il produit : ${EN_PLACE:-format inconnu}), mais le format
+        refus "un keyscript est déjà actif (il produit : ${EN_PLACE:-format inconnu}), mais le format
    enrôlé pour $VOLUME ($UUID) n'est écrit nulle part. Poser un keyscript $LIVRE
    sans le savoir peut rendre la machine inamorçable.
    Établis le format qui OUVRE le volume (INSTALL.md §6, par --test-passphrase avec
