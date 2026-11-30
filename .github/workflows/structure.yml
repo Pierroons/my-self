@@ -4560,8 +4560,11 @@ jobs:
               'jamais': ("        $tranche = intdiv(self::maintenant(), self::config()->balayagePeriodeSecondes);\n",
                          "        return false;\n        $tranche = intdiv(self::maintenant(), self::config()->balayagePeriodeSecondes);\n"),
               'course': ("        try {\n            $pdo->prepare('INSERT INTO mod_sweeps (slot) VALUES (?)')->execute([$tranche]);\n"
-                         "        } catch (PDOException $e) {\n            if ($e->getCode() === '23000') {\n                return false;\n"
-                         "            }\n            throw $e;\n        }\n",
+                         "        } catch (PDOException $e) {\n"
+                         "            // Une autre connexion a pris la tranche. Tout autre refus — une colonne de l'hôte\n"
+                         "            // sans valeur, `NOT NULL constraint failed` — remonte : il éteindrait le filet.\n"
+                         "            if ($e->getCode() === '23000' && str_contains($e->getMessage(), 'UNIQUE constraint failed')) {\n"
+                         "                return false;\n            }\n            throw $e;\n        }\n",
                          "        $pdo->prepare('INSERT INTO mod_sweeps (slot) VALUES (?)')->execute([$tranche]);\n"),
           }[os.environ['CAS']]
           assert s.count(avant) == 1, 'plantation impossible'
@@ -5649,8 +5652,8 @@ jobs:
         run: |
           sortie=$(php bi-self/selfmoderate/tests/sanity_installation.php 2>&1) || { echo "$sortie"; exit 1; }
           echo "$sortie"
-          grep -qx '✅ 39/39 contrôles passés' <<< "$sortie" \
-            || { echo "::error::le banc de l'installation n'a pas joué ses 39 contrôles"; exit 1; }
+          grep -qx '✅ 44/44 contrôles passés' <<< "$sortie" \
+            || { echo "::error::le banc de l'installation n'a pas joué ses 44 contrôles"; exit 1; }
 
       - name: Canari — SelfModerate oublie une étape de l'installation, écrit sans rien avoir à faire, ou avale un refus
         run: |
@@ -5674,11 +5677,11 @@ jobs:
           # filtre collé ou sur deux lignes ; les colonnes de l'hôte, refusées à tort ou
           # à raison ; les doubles, les déplacements et la casse ; une lecture qui rend
           # l'erreur de la base ; un message emboîté.
-          # `filtre_lu` et `drapeau_partiel` gardent le même refus : la première rend
-          # l'ancienne lecture du filtre, au dernier `WHERE`, la seconde y ajoute le
-          # drapeau partiel non comparé — aucune forme d'index ne sépare les deux gardes,
-          # `WHERE ""` compris. Le filtre collé à la parenthèse les fait rougir : un
-          # `WHERE` caché dans une chaîne laisse son guillemet fermant à cette lecture.
+          # `filtre_lu` rend l'ancienne lecture du filtre, au dernier `WHERE` : le filtre
+          # collé à la parenthèse la fait rougir, un `WHERE` caché dans une chaîne lui
+          # laissant son guillemet fermant. `drapeau_seul` retire la comparaison du drapeau
+          # partiel : seule elle refuse la collation dont le nom cache `)WHERE`.
+          # `drapeau_partiel` cumule les deux.
           for cas in colonne index_unique remplissage solde reprise_signaux reprise_bans relecture sans_verrou a_blanc \
                      refus_avale autoincrement hors_de_main doublons autre_definition transaction_hote marque errmode mode_rendu \
                      exige_index exige_schema constat prealable_config prealable_comptes \
@@ -5686,7 +5689,10 @@ jobs:
                      doublons_filtre doublons_nuls doublons_colonnes double_temp filtre_lu drapeau_partiel casse declencheur \
                      ordre colonne_hote compte_tu ouvrir sonde_revenue arret marqueur_valide compagnon_vu vote_nomme cases_fermees \
                      lecture_refusee r7_cause guillemets filtre_sans_s filtre_espace default_null defaut_zero cle_composee alias_rowid \
-                     ligne_tue casse_doubles vue_temp casse_ailleurs casse_colonnes nommer_colonne reprise_brute enveloppe; do
+                     ligne_tue casse_doubles vue_temp casse_ailleurs casse_colonnes nommer_colonne reprise_brute enveloppe \
+                     drapeau_seul commentaires sans_marqueur previous_perdu null_casse ouverture_avalee validation_avalee \
+                     requete_nue garde_absente signal_tu horloge_tue horloge_texte silencieux desc sans_rowid tranche mode \
+                     migrer_nomme ensure_nomme; do
             PLANTE=$(mktemp -d)
             cp -r bi-self/selfmoderate/src "$PLANTE/src"
             CAS="$cas" PLANTE="$PLANTE" python3 - <<'PY'
@@ -5764,8 +5770,7 @@ jobs:
                                     "            && self::$transactionOuverteSur !== $pdo;\n")],
               'marqueur_valide': [(M, "                self::$transactionOuverteSur = null;\n                try {\n                    self::ordonner($pdo, 'COMMIT');",
                                       "                try {\n                    self::ordonner($pdo, 'COMMIT');")],
-              'compagnon_vu': [(M, "            if ($pdo !== null) {\n                try {\n                    @$pdo->exec('ROLLBACK');",
-                                   "            if ($pdo !== null && $pdo->inTransaction()) {\n                try {\n                    @$pdo->exec('ROLLBACK');")],
+              'compagnon_vu': [(M, "                    if (@$pdo->exec('ROLLBACK TO ' . self::GARDE) !== false) {", "                    if ($pdo->inTransaction() && @$pdo->exec('ROLLBACK TO ' . self::GARDE) !== false) {")],
               'arret':        [(M, "            self::$transactionOuverteSur = $pdo;\n            self::defaireALArret();\n", "            self::$transactionOuverteSur = $pdo;\n")],
               'vote_nomme':   [(M, "            return $stmt;\n        } catch (\\PDOException $e) {\n            throw self::nommer($pdo, $e);\n",
                                    "            return $stmt;\n        } catch (\\PDOException $e) {\n            throw $e;\n")],
@@ -5790,6 +5795,25 @@ jobs:
               'nommer_colonne': [(M, "'/no such (table|column)/'", "'/no such table/'")],
               'reprise_brute': [(M, "                throw self::nommer($pdo, $e);\n            }\n            if (!$lue) {", "                throw $e;\n            }\n            if (!$lue) {")],
               'enveloppe':    [(M, "        return rtrim((string) preg_replace('/^SelfModerate : /', '', $message), '.');\n", "        return $message;\n")],
+              'drapeau_seul': [(S, " && $lu['partiel'] === ($filtre !== null)", '')],
+              'commentaires': [(S, "        return (string) preg_replace('~--[^\\n]*|/\\*.*?(?:\\*/|$)~s', ' ', $sql);", "        return (string) preg_replace(['~/\\*.*?\\*/~s', '~--[^\\n]*~'], ' ', $sql);")],
+              'sans_marqueur': [(M, '        return self::$transactionOuverteSur === $pdo || $pdo->inTransaction();\n', '        return $pdo->inTransaction();\n')],
+              'previous_perdu': [(M, "                . 's\\'appellent hors de toute transaction. Rien n\\'a été écrit (README, « Les transactions »).',\n                0,\n                $e\n", "                . 's\\'appellent hors de toute transaction. Rien n\\'a été écrit (README, « Les transactions »).',\n                0\n")],
+              'null_casse': [(S, "preg_match('/^[\\s(]*NULL[\\s)]*$/i', (string) $l['d'])", "preg_match('/^[\\s(]*NULL[\\s)]*$/', (string) $l['d'])")],
+              'ouverture_avalee': [(M, '            throw self::$transactionDefaitePar = new \\LogicException(\n', '            throw new \\LogicException(\n')],
+              'validation_avalee': [(M, "                    throw self::$transactionDefaitePar = self::requeteOuverte($pdo, $refus, 'validation');", "                    throw self::requeteOuverte($pdo, $refus, 'validation');")],
+              'requete_nue': [(M, "        if (!str_contains($cause, 'statements in progress')) {\n            return $refus;\n        }\n", '        return $refus;\n')],
+              'garde_absente': [(M, "                    if (@$pdo->exec('ROLLBACK TO ' . self::GARDE) !== false) {\n                        @$pdo->exec('ROLLBACK');\n                    }\n", "                    @$pdo->exec('ROLLBACK');\n")],
+              'signal_tu': [(M, "        if (self::inscrite($pdo, $pose, 'mod_signaux', ['account_id' => $accountId, 'cause' => $cause])) {", '        if ($pose->rowCount() === 1) {')],
+              'horloge_tue': [(M, '        if ($avance->rowCount() === 0) {\n            self::inscrite(', '        if (false) {\n            self::inscrite(')],
+              'horloge_texte': [(M, '        $avance->bindValue(1, $t, PDO::PARAM_INT);\n        $avance->execute();\n', '        $avance->execute([$t]);\n')],
+              'silencieux': [(M, "        if ($pose->errorCode() !== '00000') {\n", '        if (false) {\n')],
+              'desc': [(S, "        $aliasDuRowid = $aliasDuRowid && !$sansRowid && !self::cleDecroissante($creation, (string) $l['c']);", '        $aliasDuRowid = $aliasDuRowid && !$sansRowid;')],
+              'sans_rowid': [(S, "        $aliasDuRowid = $aliasDuRowid && !$sansRowid && !self::cleDecroissante($creation, (string) $l['c']);", "        $aliasDuRowid = $aliasDuRowid && !self::cleDecroissante($creation, (string) $l['c']);")],
+              'tranche': [(M, "            if ($e->getCode() === '23000' && str_contains($e->getMessage(), 'UNIQUE constraint failed')) {", "            if ($e->getCode() === '23000') {")],
+              'mode': [(M, '        $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);\n        $e = null;\n', '        $e = null;\n')],
+              'migrer_nomme': [(M, "        $avant = (int) self::lireOuNommer($pdo, 'SELECT COUNT(*) FROM mod_signaux', [])->fetchColumn();", "        $avant = (int) $pdo->query('SELECT COUNT(*) FROM mod_signaux')->fetchColumn();")],
+              'ensure_nomme': [(M, '        } catch (\\PDOException $e) {\n            throw self::nommer($pdo, $e);\n        }\n        self::inscrite(', '        } catch (\\PDOException $e) {\n            throw $e;\n        }\n        self::inscrite(')],
           }[os.environ['CAS']]
           for fichier, avant, apres in plantations:
               p = pathlib.Path(os.environ['PLANTE']) / 'src' / fichier
@@ -5835,6 +5859,17 @@ jobs:
                                  attendu="✗ ⭐ un double, un déplacement ou une autre casse échappent à la lecture du schéma" ;;
               nommer_colonne|reprise_brute) attendu="✗ ⭐ une lecture de l'arbitre ou le balayage rend l'erreur de la base sur une base non montée" ;;
               enveloppe)         attendu="✗ le refus de monter() emboîte le message d'un préalable" ;;
+              drapeau_seul|commentaires) attendu="✗ ⭐ le filtre d'un index se lit autrement que SQLite le lit" ;;
+              sans_marqueur)     attendu="✗ ⭐ sous un PDO d'avant 8.4, le moteur prend sa propre transaction pour celle d'un hôte" ;;
+              previous_perdu)    attendu="✗ ⭐ le moteur ne reconnaît pas la transaction qu'un hôte ouvre en SQL" ;;
+              null_casse|signal_tu|horloge_tue|silencieux|desc|sans_rowid|tranche)
+                                 attendu="✗ ⭐ une colonne de l'hôte qui interdit les lignes du moteur passe, ou une colonne inoffensive est refusée" ;;
+              ouverture_avalee|mode) attendu="✗ ⭐ sous un PDO silencieux ou qui avertit, la transaction invisible ne se nomme pas, ou quelque chose s'écrit" ;;
+              validation_avalee) attendu="✗ ⭐ une validation refusée pendant le balayage est avalée, ou ne se nomme pas" ;;
+              requete_nue)       attendu="✗ ⭐ le moteur défait en silence une écriture de l'hôte encore en cours" ;;
+              garde_absente)     attendu="✗ ⭐ le moteur défait à l'arrêt une transaction que l'hôte a rouverte" ;;
+              horloge_texte)     attendu="✗ l'instant inscrit redescend, ou change de type" ;;
+              migrer_nomme|ensure_nomme) attendu="✗ ⭐ une lecture de l'arbitre ou le balayage rend l'erreur de la base sur une base non montée" ;;
               vote_nomme)        attendu="✗ ⭐ un vote ou un geste d'arbitre sur une base non montée rend l'erreur de la base" ;;
               cases_fermees)     attendu="✗ la reprise des signaux referme une case sans le dire" ;;
               lecture_refusee)   attendu="✗ ⭐ une lecture refusée se lit « aucun désaccord »" ;;
@@ -6127,8 +6162,8 @@ jobs:
               'dm_cite':        ("                    if (is_numeric($ligne[0]) && (int) (float) $ligne[0] >= intdiv($l['t'], 2)) {", "                    if (false) {", ILLISIBLE),
               'dm_decide':      ("            || ($voix['illisibles'] === 0 && $voix['voix'] >= self::config()->voixPourSanction($seuil));",
                                  "            || $voix['voix'] >= self::config()->voixPourSanction($seuil);", DM),
-              'horloge_temoin': ("        $pdo->prepare('UPDATE mod_horloge SET instant = ? WHERE id = 1 AND instant < ?')->execute([$t, $t]);",
-                                 "        $pdo->prepare('UPDATE mod_horloge SET instant = ? WHERE id = 1')->execute([$t]);", HORLOGE),
+              'horloge_temoin': ("        $avance = $pdo->prepare('UPDATE mod_horloge SET instant = max(instant, ?) WHERE id = 1');",
+                                 "        $avance = $pdo->prepare('UPDATE mod_horloge SET instant = ? WHERE id = 1');", HORLOGE),
               'horloge_ecriture': ("            self::avancerHorloge($pdo);\n", "", HORLOGE),
               'horloge_etat':   ("        if ($inscrit > self::maintenant()) {", "        if (false) {", HORLOGE),
               'soldee_par_date': ("            return [$debut, PHP_INT_MAX, (int) $l['chute_soldee_vote']];",
@@ -6325,8 +6360,8 @@ jobs:
         run: |
           php -v | head -1
           sortie=$(php bi-self/selfmoderate/tests/sanity_installation.php 2>&1) || { echo "$sortie"; exit 1; }
-          grep -qx '✅ 39/39 contrôles passés' <<< "$sortie" \
-            || { echo "$sortie"; echo "::error::le banc de l'installation n'a pas joué ses 39 contrôles sous cette version"; exit 1; }
+          grep -qx '✅ 44/44 contrôles passés' <<< "$sortie" \
+            || { echo "$sortie"; echo "::error::le banc de l'installation n'a pas joué ses 44 contrôles sous cette version"; exit 1; }
 
       - name: Garde-fou — SelfModerate sous une version d'avant la 8.4, les promesses
         run: |

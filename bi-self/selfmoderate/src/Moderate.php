@@ -144,12 +144,23 @@ class Moderate
         return (int) $instant;
     }
 
-    /** L'écriture qui se valide porte son instant dans la base, s'il dépasse celui qui y est. */
+    /**
+     * L'écriture qui se valide porte son instant dans la base, s'il dépasse celui qui y est.
+     * L'avance touche toujours la ligne, quand elle existe : deux ordres à chaque écriture,
+     * et une ligne d'horloge qui ne s'est pas posée lève (`inscrite()`).
+     */
     private static function avancerHorloge(PDO $pdo): void
     {
         $t = self::maintenant();
-        $pdo->prepare('INSERT OR IGNORE INTO mod_horloge (id, instant) VALUES (1, ?)')->execute([$t]);
-        $pdo->prepare('UPDATE mod_horloge SET instant = ? WHERE id = 1 AND instant < ?')->execute([$t, $t]);
+        $pose = $pdo->prepare('INSERT OR IGNORE INTO mod_horloge (id, instant) VALUES (1, ?)');
+        $pose->execute([$t]);
+        // Lié en entier : `max()` n'applique pas le type de la colonne, et un texte l'emporte sur tout nombre.
+        $avance = $pdo->prepare('UPDATE mod_horloge SET instant = max(instant, ?) WHERE id = 1');
+        $avance->bindValue(1, $t, PDO::PARAM_INT);
+        $avance->execute();
+        if ($avance->rowCount() === 0) {
+            self::inscrite($pdo, $pose, 'mod_horloge', ['id' => 1]);
+        }
     }
 
     /**
@@ -369,29 +380,56 @@ class Moderate
             : null;
     }
 
-    /**
-     * Crée la ligne de modération si absente. `OR IGNORE` tait aussi le refus d'une
-     * contrainte de l'hôte — une colonne `NOT NULL` sans défaut que `Schema` n'a pas
-     * pu voir, un `CHECK` : une ligne qui ne s'est pas inscrite lève.
-     */
+    /** Crée la ligne de modération si absente ; une ligne qui ne se pose pas lève (`inscrite()`). */
     public static function ensureRow(PDO $pdo, int $accountId): void
     {
-        $pose = $pdo->prepare('INSERT OR IGNORE INTO member_moderation (account_id, reputation, updated_at) VALUES (?, ?, ?)');
-        $pose->execute([$accountId, self::config()->reputationInitiale, self::maintenant()]);
-        if ($pose->rowCount() > 0) {
-            return;
+        try {
+            $pose = $pdo->prepare('INSERT OR IGNORE INTO member_moderation (account_id, reputation, updated_at) VALUES (?, ?, ?)');
+            if ($pose === false) {
+                throw new \RuntimeException('SelfModerate : la base a refusé une écriture dans member_moderation (' . implode(' ', $pdo->errorInfo()) . ').');
+            }
+            $pose->execute([$accountId, self::config()->reputationInitiale, self::maintenant()]);
+        } catch (\PDOException $e) {
+            throw self::nommer($pdo, $e);
         }
-        $existe = $pdo->prepare('SELECT 1 FROM member_moderation WHERE account_id = ?');
-        $existe->execute([$accountId]);
-        $la = $existe->fetchColumn() !== false;
-        $existe->closeCursor();
+        self::inscrite($pdo, $pose, 'member_moderation', ['account_id' => $accountId]);
+    }
+
+    /**
+     * Ce qu'un `INSERT OR IGNORE` du moteur a fait de la ligne qu'il garantit : vrai s'il
+     * l'a posée, faux si elle était là. `OR IGNORE` tait aussi une contrainte de la table
+     * qui la refuse — une colonne `NOT NULL` dont le défaut vaut `NULL`, que `Schema` ne
+     * peut pas évaluer, un `CHECK` —, un déclencheur `RAISE(IGNORE)`, une ligne qu'une
+     * autre connexion supprime entre les deux ordres : une ligne absente lève. Un ordre
+     * que la base a refusé sous un PDO silencieux lève avec sa cause.
+     *
+     * @param array<string, int|string> $cle
+     */
+    private static function inscrite(PDO $pdo, \PDOStatement $pose, string $table, array $cle): bool
+    {
+        if ($pose->errorCode() !== '00000') {
+            throw new \RuntimeException(sprintf('SelfModerate : la base a refusé une écriture dans %s (%s).', $table, implode(' ', $pose->errorInfo())));
+        }
+        if ($pose->rowCount() > 0) {
+            return true;
+        }
+        $ou  = implode(' AND ', array_map(static fn (string $colonne): string => $colonne . ' = ?', array_keys($cle)));
+        $lue = $pdo->prepare('SELECT 1 FROM ' . $table . ' WHERE ' . $ou);
+        if ($lue === false || !$lue->execute(array_values($cle))) {
+            throw new \RuntimeException(sprintf('SelfModerate : la base a refusé de relire %s (%s).', $table, implode(' ', ($lue === false ? $pdo : $lue)->errorInfo())));
+        }
+        $la = $lue->fetchColumn() !== false;
+        $lue->closeCursor();
         if (!$la) {
             throw new \LogicException(sprintf(
-                'SelfModerate : la ligne de modération du compte %d ne s\'inscrit pas — une contrainte de member_moderation la refuse : '
-                . 'une colonne de l\'hôte NOT NULL sans valeur par défaut, ou un CHECK.',
-                $accountId
+                'SelfModerate : la ligne de %s (%s) ne s\'inscrit pas — une contrainte de la table la refuse (une colonne NOT NULL dont le '
+                . 'défaut vaut NULL, un CHECK), un déclencheur RAISE(IGNORE) l\'écarte, ou une autre connexion l\'a supprimée entre-temps.',
+                $table,
+                implode(', ', array_map(static fn (string $colonne, int|string $valeur): string => $colonne . ' = ' . $valeur, array_keys($cle), $cle))
             ));
         }
+
+        return false;
     }
 
     /**
@@ -1229,27 +1267,47 @@ class Moderate
      */
     private static function ouvrir(PDO $pdo): void
     {
-        $leve = null;
+        // En mode exception le temps de l'ordre : un gestionnaire d'avertissements qui lève
+        // rendrait sinon sa propre erreur à la place de celle-ci.
+        $modeDeLHote = $pdo->getAttribute(PDO::ATTR_ERRMODE);
+        $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+        $e = null;
         try {
-            if ($pdo->exec('BEGIN IMMEDIATE') !== false) {
-                return;
-            }
-            $refus = (string) ($pdo->errorInfo()[2] ?? '');
+            $pdo->exec('BEGIN IMMEDIATE');
         } catch (\PDOException $e) {
-            $leve  = $e;
             $refus = $e->getMessage();
+        } finally {
+            $pdo->setAttribute(PDO::ATTR_ERRMODE, $modeDeLHote);
+        }
+        if ($e === null) {
+            try {
+                self::ordonner($pdo, 'SAVEPOINT ' . self::GARDE);
+            } catch (\Throwable $garde) {
+                @$pdo->exec('ROLLBACK');
+                throw self::$transactionDefaitePar = self::requeteOuverte($pdo, $garde, 'ouverture');
+            }
+
+            return;
         }
         if (str_contains($refus, 'within a transaction')) {
-            throw new \LogicException(
+            // Ce n'est pas un refus du moteur : la passe qui le rencontre s'arrête (`surAutrui()`).
+            throw self::$transactionDefaitePar = new \LogicException(
                 'SelfModerate : une transaction court déjà sur cette connexion, et PDO ne la voit pas — ouverte en SQL (BEGIN) sous PHP 8.1 à 8.3, '
-                . 'ou laissée ouverte par un script interrompu sur une connexion persistante. Ouvre la tienne par $pdo->beginTransaction(), '
-                . 'que PDO voit à toutes les versions. Rien n\'a été écrit (README, « Les transactions »).',
+                . 'ou laissée ouverte par un script interrompu sur une connexion persistante. Si c\'est la tienne, ouvre-la par '
+                . '$pdo->beginTransaction(), que PDO voit à toutes les versions ; monter(), balayerBansEchus() et les gestes d\'arbitre, eux, '
+                . 's\'appellent hors de toute transaction. Rien n\'a été écrit (README, « Les transactions »).',
                 0,
-                $leve
+                $e
             );
         }
-        throw $leve ?? new \RuntimeException('SelfModerate : l\'ordre « BEGIN IMMEDIATE » a été refusé par la base.');
+        throw $modeDeLHote === PDO::ERRMODE_EXCEPTION ? $e : new \RuntimeException('SelfModerate : l\'ordre « BEGIN IMMEDIATE » a été refusé par la base (' . $refus . ').', 0, $e);
     }
+
+    /**
+     * Le point de reprise posé à l'ouverture d'une transaction du moteur : le compagnon de
+     * l'arrêt ne défait que la transaction qui le porte encore.
+     */
+    private const GARDE = 'selfmoderate_garde';
 
     private static bool $arretArme = false;
 
@@ -1259,9 +1317,9 @@ class Moderate
      * connexion se ferme avec lui, la base défait seule. Gardée par le serveur
      * pour la requête suivante, sous un PDO qui ne voit pas cette transaction,
      * elle la garderait ouverte, verrou tenu : le moteur la défait donc lui-même
-     * à l'arrêt du script. Il passe après les fonctions d'arrêt que l'hôte a
-     * armées avant lui ; si l'une d'elles sort ou lève, PHP n'appelle plus les
-     * suivantes, et il ne passe pas.
+     * à l'arrêt du script, si elle porte encore son point de garde (`GARDE`). Il
+     * passe après les fonctions d'arrêt que l'hôte a armées avant lui ; si l'une
+     * d'elles sort ou lève, PHP n'appelle plus les suivantes, et il ne passe pas.
      */
     private static function defaireALArret(): void
     {
@@ -1274,9 +1332,12 @@ class Moderate
             self::$transactionOuverteSur = null;
             if ($pdo !== null) {
                 try {
-                    @$pdo->exec('ROLLBACK');
+                    if (@$pdo->exec('ROLLBACK TO ' . self::GARDE) !== false) {
+                        @$pdo->exec('ROLLBACK');
+                    }
                 } catch (\Throwable) {
-                    // Déjà défaite par la base, ou validée par l'hôte dans sa propre fonction d'arrêt.
+                    // Sans le point de garde, la transaction n'est plus celle du moteur : défaite par la base, ou
+                    // défaite par une fonction d'arrêt de l'hôte, qui a pu en ouvrir une autre.
                 }
             }
         });
@@ -1331,7 +1392,11 @@ class Moderate
             self::$transactionOuverteSur = $pdo;
             self::defaireALArret();
         } else {
-            self::ordonner($pdo, 'SAVEPOINT ' . $point);
+            try {
+                self::ordonner($pdo, 'SAVEPOINT ' . $point);
+            } catch (\Throwable $refus) {
+                throw self::$transactionDefaitePar = self::requeteOuverte($pdo, $refus, 'point');
+            }
         }
         self::$ecritures++;
         try {
@@ -1355,7 +1420,9 @@ class Moderate
                     self::ordonner($pdo, 'COMMIT');
                 } catch (\Throwable $refus) {
                     self::$transactionOuverteSur = $pdo;
-                    throw $refus;
+                    // La validation refusée, l'annulation qui suit défait la transaction : rien ne s'écrit
+                    // plus sous elle (`surAutrui()`).
+                    throw self::$transactionDefaitePar = self::requeteOuverte($pdo, $refus, 'validation');
                 }
             } else {
                 self::ordonner($pdo, 'RELEASE SAVEPOINT ' . $point);
@@ -1384,6 +1451,34 @@ class Moderate
             self::$ecritures--;
             self::fermee($propre);
         }
+    }
+
+    /**
+     * Le refus d'un ordre de transaction du moteur, nommé quand sa cause est une requête
+     * restée ouverte sur la connexion : une écriture de l'hôte encore en cours. SQLite
+     * refuse alors le point de reprise — celui du moteur dans la transaction d'un hôte, ou
+     * son point de garde (`GARDE`), dont la transaction se défait avec cette écriture — et
+     * la validation. Tout autre refus se rend tel quel.
+     *
+     * @param 'ouverture'|'point'|'validation' $quand
+     */
+    private static function requeteOuverte(PDO $pdo, \Throwable $refus, string $quand): \Throwable
+    {
+        $cause = $refus instanceof \PDOException ? $refus->getMessage() : (string) ($pdo->errorInfo()[2] ?? '');
+        if (!str_contains($cause, 'statements in progress')) {
+            return $refus;
+        }
+
+        return new \LogicException(
+            'SelfModerate : une requête reste ouverte sur cette connexion — une écriture de l\'hôte en cours, comme un INSERT … RETURNING '
+            . 'dont la requête n\'est pas fermée —, et la base refuse au moteur de tenir sa transaction. ' . match ($quand) {
+                'ouverture'  => 'Il défait celle qu\'il venait d\'ouvrir, et cette écriture avec elle ; il n\'a rien écrit d\'autre. ',
+                'point'      => 'Rien n\'a été écrit. ',
+                'validation' => 'Il défait sa transaction, et cette écriture avec elle ; un acte déjà inscrit au journal y reste sans effet en base. ',
+            } . 'Ferme tes requêtes avant d\'appeler le moteur (README, « Les transactions »).',
+            0,
+            $refus
+        );
     }
 
     /** La transaction que le moteur tenait est validée ou défaite : le compagnon de l'arrêt n'a plus rien à défaire. */
@@ -2420,7 +2515,9 @@ class Moderate
         try {
             $pdo->prepare('INSERT INTO mod_sweeps (slot) VALUES (?)')->execute([$tranche]);
         } catch (PDOException $e) {
-            if ($e->getCode() === '23000') {
+            // Une autre connexion a pris la tranche. Tout autre refus — une colonne de l'hôte
+            // sans valeur, `NOT NULL constraint failed` — remonte : il éteindrait le filet.
+            if ($e->getCode() === '23000' && str_contains($e->getMessage(), 'UNIQUE constraint failed')) {
                 return false;
             }
             throw $e;
@@ -2689,7 +2786,7 @@ class Moderate
         $maintenant = self::maintenant();
         $pose = $pdo->prepare('INSERT OR IGNORE INTO mod_signaux (account_id, cause, ouvert_le, derniere_le) VALUES (?, ?, ?, ?)');
         $pose->execute([$accountId, $cause, $maintenant, $maintenant]);
-        if ($pose->rowCount() === 1) {
+        if (self::inscrite($pdo, $pose, 'mod_signaux', ['account_id' => $accountId, 'cause' => $cause])) {
             self::resumer($pdo, $accountId);
 
             return;
@@ -2979,7 +3076,7 @@ class Moderate
      */
     public static function migrerSignaux(PDO $pdo): int
     {
-        $avant = (int) $pdo->query('SELECT COUNT(*) FROM mod_signaux')->fetchColumn();
+        $avant = (int) self::lireOuNommer($pdo, 'SELECT COUNT(*) FROM mod_signaux', [])->fetchColumn();
         $pdo->exec(
             "INSERT OR IGNORE INTO mod_signaux (account_id, cause, ouvert_le, derniere_le)
              SELECT account_id, COALESCE(review_reason, 'signal_anterieur'), updated_at, updated_at

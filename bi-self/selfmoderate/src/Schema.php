@@ -207,8 +207,12 @@ final class Schema
         }
         $sansDefaut = [];
         foreach ($candidates as $table => $lues) {
+            // Une table `WITHOUT ROWID` n'a pas de rowid, et `INTEGER PRIMARY KEY DESC` n'en est pas l'alias.
+            $creation  = self::sansCommentaires((string) ($maitre[$table]['sql'] ?? ''));
+            $sansRowid = preg_match('/\)\s*WITHOUT\s+ROWID\b/i', $creation) === 1;
             foreach ($lues as $l) {
                 $aliasDuRowid = (int) $l['k'] === 1 && $cles[$table] === 1 && strtoupper(trim((string) $l['y'])) === 'INTEGER';
+                $aliasDuRowid = $aliasDuRowid && !$sansRowid && !self::cleDecroissante($creation, (string) $l['c']);
                 if (!$aliasDuRowid) {
                     $sansDefaut[$table][] = strtolower((string) $l['c']);
                 }
@@ -456,10 +460,23 @@ final class Schema
         return strtolower((string) preg_replace('/[\s()]+/', '', $noms));
     }
 
-    /** `sqlite_master` garde le texte de création tel qu'il a été écrit, commentaires compris. */
+    /**
+     * `sqlite_master` garde le texte de création tel qu'il a été écrit, commentaires compris.
+     * Ils se lisent de gauche à droite, comme SQLite les lit : un `/*` écrit dans un
+     * commentaire `--` n'ouvre rien, et un bloc que rien ne ferme court jusqu'à la fin.
+     */
     private static function sansCommentaires(string $sql): string
     {
-        return (string) preg_replace(['~/\*.*?\*/~s', '~--[^\n]*~'], ' ', $sql);
+        return (string) preg_replace('~--[^\n]*|/\*.*?(?:\*/|$)~s', ' ', $sql);
+    }
+
+    /** La colonne est-elle déclarée `PRIMARY KEY DESC` dans sa propre définition ? */
+    private static function cleDecroissante(string $creation, string $colonne): bool
+    {
+        $nom = preg_quote($colonne, '/');
+
+        return preg_match('/(?:^|[(,])\s*(?:"' . $nom . '"|`' . $nom . '`|\[' . $nom . '\]|' . $nom . ')\s([^,]*)/i', $creation, $lu) === 1
+            && preg_match('/\bPRIMARY\s+KEY\s+DESC\b/i', $lu[1]) === 1;
     }
 
     /**

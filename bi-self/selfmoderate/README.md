@@ -348,13 +348,15 @@ schema, writes nothing and takes no lock, and returns an empty list.
   arbiter's actions and `balayerBansEchus()` refuse yours. Open it with `beginTransaction()`: under PHP 8.1 to 8.3,
   PDO does not see a transaction opened in SQL (`BEGIN`), and neither does the engine. It meets it when opening its
   own, and raises a `LogicException` that says so, having written nothing. Close your statements before calling
-  the engine: a write still in progress — an `INSERT … RETURNING` whose statement you keep open — makes the
-  engine's commit fail, and the rollback that follows undoes it. Never commit, at script shutdown or in an error
+  the engine: a write still in progress — an `INSERT … RETURNING` whose statement you keep open — keeps it from
+  holding its transaction; it raises a `LogicException` that says so, and undoes that write along with its own — an
+  act already written to the journal may then stay there with no effect in the database. Never commit, at script shutdown or in an error
   handler, a transaction you did not open: an interrupted pass would be committed halfway, its tables created and
   its takeovers not run — a dry run of `monter()` then counts it, and the engine names the takeover to call. A
   script that dies inside an engine transaction has it rolled back by the engine at shutdown, after the shutdown
   functions you registered before it: if one of them leaves through `exit()` or throws, PHP calls none of the
-  following ones, and the engine does not roll it back. The engine is not tested with persistent connections
+  following ones, and the engine does not roll it back. Already rolled back — by the database, or by one of your
+  shutdown functions —, it leaves alone the transaction you may have opened in its place. The engine is not tested with persistent connections
   (`PDO::ATTR_PERSISTENT`) under PHP 8.1 to 8.3.
 
 **What the host sets besides the thresholds**, still in `Config`: its messaging and its use, to be declared (see [The two regimes](#the-two-regimes)); the quorum at the thresholds (`quorumAuxSeuils`, **on** by default, and always in service; off, reputation alone decides), and its two work bounds (`quorumTravailMax`, `quorumRecherchesMax`); the published messages that waive the anti-Sybil age (`messagesPourVoterAvantAge`, **1** by default; 0 waives no one); the number of distinct voters from which `reasonsFor()` returns the reasons received (`motifsVotantsMin`, **1** by default; below it, a reason can point to its author, and nothing is returned). The threshold is counted per direction, among the reasons `reasonsFor()` returns: a lone critic among supporters does not have their reason returned, and older voters do not carry it over. It counts distinct voters whose vote counted: two accomplices whose votes counted, then were crossed, pass it, and the crossing gives the target back the points they had cost it.

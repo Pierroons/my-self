@@ -761,11 +761,11 @@ $voteC && $modC['reputation'] === Moderate::config()->reputationInitiale && $por
 // des filtres SQL — les votes au plafond et dans la salve, les votes qui ont
 // porté —, sans nombre à régler ; `RAISONS_DU_CROISEMENT` et `CAUSES_DUES` sont
 // des listes de noms, comme `REPRISE_DE` ; `DESACCORDS` porte les requêtes d'une
-// reprise oubliée.
+// reprise oubliée ; `GARDE` est le nom d'un point de reprise.
 $jumelles = array_values(array_filter(
     array_keys((new ReflectionClass(Moteur::class))->getConstants()),
     static fn (string $c): bool => !str_starts_with($c, 'REASON_')
-        && !in_array($c, ['SANS_FIN', 'DUREE_MAX', 'VOTE_AU_PLAFOND', 'VOTE_RECU', 'RAISONS_DU_CROISEMENT', 'CAUSES_DUES', 'REPRISE_DE', 'DESACCORDS'], true)
+        && !in_array($c, ['SANS_FIN', 'DUREE_MAX', 'VOTE_AU_PLAFOND', 'VOTE_RECU', 'RAISONS_DU_CROISEMENT', 'CAUSES_DUES', 'REPRISE_DE', 'DESACCORDS', 'GARDE'], true)
 ));
 $jumelles === []
     ? ok('le moteur ne garde aucune constante de seuil à côté de la config')
@@ -8534,7 +8534,10 @@ $lu236 === [
 $c237 = new PdoQuorum('sqlite:' . getenv('LAB_DB_PATH'));
 $c237->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 $c237->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
-$t237 = time();
+// Une minute d'avance : les comptes que `membre()` crée pendant le cas, datés de l'heure
+// réelle moins trente jours, ont tous leurs trente jours à l'horloge figée, même si une
+// seconde passe entre elle et leur création.
+$t237 = time() + 60;
 Moderate::setHorloge(static function () use (&$t237): int { return $t237; });
 $enFile237 = static function (int $id) use ($pdo): bool {
     $s = signalDe($pdo, $id, 'perte_du_vote_due');
@@ -10003,7 +10006,10 @@ $aFaire272 === [] && $duLab272['colonnes'] === $duModule272['colonnes'] && $duLa
 // 0.8.0 (le schéma des fixtures du module) : l'ouverture la monte et joue ses deux
 // reprises, dans des transactions que PDO voit à toutes les versions ; elle range au
 // journal d'erreurs ce que la passe a fait, sans un constat que ses reprises
-// réparent. Ensuite, monter() à blanc n'a plus rien à dire.
+// réparent. Ensuite, monter() à blanc n'a plus rien à dire. Quand la reprise des
+// signaux échoue — un déclencheur de l'hôte la refuse —, l'ouverture lève, et le
+// journal porte quand même ce que la passe, validée, a fait ; le déclencheur retiré,
+// l'ouverture suivante finit.
 $cheminBanc273 = getenv('LAB_DB_PATH');
 $journalAvant273 = (string) ini_get('error_log');
 $mal273 = [];
@@ -10011,9 +10017,10 @@ $ids273 = [];
 foreach (['un', 'deux', 'trois', 'quatre', 'cinq'] as $nom273) {
     $ids273[] = membre($pdo, "v273-$nom273");
 }
-foreach (['0.6.0', '0.8.0'] as $version273) {
-    $base273 = "$dir/version-$version273.db";
-    $erreurs273 = "$dir/erreurs-$version273.log";
+$signaux273 = (string) $pdo->query("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'mod_signaux'")->fetchColumn();
+foreach (['0.6.0' => '0.6.0', '0.8.0' => '0.8.0', 'refusée' => '0.6.0'] as $cas273 => $version273) {
+    $base273 = "$dir/version-$cas273.db";
+    $erreurs273 = "$dir/erreurs-$cas273.log";
     try {
         $t273 = time();
         $pdo->exec("VACUUM INTO '$base273'");
@@ -10043,20 +10050,37 @@ foreach (['0.6.0', '0.8.0'] as $version273) {
         } else {
             $brut273->exec("DELETE FROM lab_migrations WHERE nom IN ('peines-en-table', 'signaux-en-table')");
         }
+        if ($cas273 === 'refusée') {
+            $brut273->exec($signaux273);
+            $brut273->exec("CREATE TRIGGER refus_273 BEFORE INSERT ON mod_signaux BEGIN SELECT RAISE(ABORT, 'refus de l''hôte'); END");
+        }
         $brut273 = null;
         putenv("LAB_DB_PATH=$base273");
         Db::fermer();
         ini_set('error_log', $erreurs273);
+        $leve273 = null;
+        if ($cas273 === 'refusée') {
+            try {
+                Db::pdo();
+            } catch (Throwable $e273) {
+                $leve273 = $e273->getMessage();
+            }
+            Db::fermer();
+            (new PDO('sqlite:' . $base273))->exec('DROP TRIGGER refus_273');
+            if ($leve273 === null || !str_contains((string) @file_get_contents($erreurs273), 'SelfModerate, monter()')) {
+                $mal273[$cas273 . ', première ouverture'] = ['leve' => $leve273, 'journal' => (string) @file_get_contents($erreurs273)];
+            }
+        }
         $p273 = Db::pdo();
         ini_set('error_log', $journalAvant273);
         $journal273 = (string) @file_get_contents($erreurs273);
         $blanc273 = Moteur::monter($p273, true);
         $marques273 = (int) $p273->query("SELECT COUNT(*) FROM lab_migrations WHERE nom IN ('peines-en-table', 'signaux-en-table')")->fetchColumn();
         if (!str_contains($journal273, 'SelfModerate, monter()') || str_contains($journal273, 'reprise_') || $blanc273 !== [] || $marques273 !== 2) {
-            $mal273[$version273] = ['journal' => $journal273, 'à blanc' => $blanc273, 'marques' => $marques273];
+            $mal273[$cas273] = ['journal' => $journal273, 'à blanc' => $blanc273, 'marques' => $marques273];
         }
     } catch (Throwable $t273) {
-        $mal273[$version273] = get_class($t273) . ' : ' . $t273->getMessage();
+        $mal273[$cas273] = get_class($t273) . ' : ' . $t273->getMessage();
     } finally {
         ini_set('error_log', $journalAvant273);
         Db::fermer();
@@ -10064,7 +10088,7 @@ foreach (['0.6.0', '0.8.0'] as $version273) {
     }
 }
 $mal273 === []
-    ? ok('⭐ le lab ouvre une base restée à la 0.6.0 ou à la 0.8.0 : la passe et ses deux reprises jouent, son journal dit ce qu\'elle a fait sans une reprise qu\'il répare, et monter() à blanc n\'a plus rien à dire')
+    ? ok('⭐ le lab ouvre une base restée à la 0.6.0 ou à la 0.8.0 : la passe et ses deux reprises jouent, son journal dit ce qu\'elle a fait sans une reprise qu\'il répare, même quand une reprise échoue, et monter() à blanc n\'a plus rien à dire')
     : nok('⭐ le lab n\'ouvre pas une base d\'une version publiée, ou son journal dit une reprise qu\'il répare : ' . json_encode($mal273, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
 
 // ── Fin 1. ⭐ En fin de banc : un état et son signal vont ensemble, la case dit la table ─
