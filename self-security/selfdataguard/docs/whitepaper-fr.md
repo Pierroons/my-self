@@ -3,7 +3,7 @@
 **Protection des données personnelles au repos côté application**
 *Dump ma base — et tu obtiens du bruit chiffré.*
 
-*Édition du 29 novembre 2026 — décrit SelfDataGuard v0.10.0*
+*Édition du 30 novembre 2026 — décrit SelfDataGuard v0.10.0*
 
 ---
 
@@ -460,7 +460,7 @@ Le non-respect d'une de ces règles dégrade significativement les garanties. La
 - **v0.8.0** (29/10/2026) : un coffre archivé remis en service avec ses index, un coffre gelé en lecture seule — la fenêtre que SelfRecover 0.13.0 ouvre après un niveau 3 —, et les gestes sans secret qui exigent le ticket de la récupération acceptée
 - **v0.9.0** (06/11/2026) : un séquestre scellé à un gardien que l'administrateur seul n'ouvre plus, ses remises signées pour le titulaire, un délai avec objection pour toute lecture, une clé de séquestre neuve à chaque dépôt, une révision sur la ligne de séquestre, et la passe de l'exploitant sans secret
 - **v0.9.1** (20/11/2026) : le retour du titulaire après un niveau 3 ne se ferme plus — une archive dont le séquestre ne se lit plus revient, une archive garde ses valeurs indexées contre tout autre compte tant que le titulaire peut revenir, et l'effacement du compte garde chaque archive d'un niveau 3, et il est refusé sous un gel
-- **v0.10.0** (24/11/2026) : un poivre hors de la base sur les serrures du mot de passe et du mot mémorisé, en couche puis en forme native, et sa montée par l'exploitant ; le mot mémorisé scellé sous la seule forme de l'empreinte ; un frein requis à chaque porte, et un compte inconnu au prix d'un secret faux ; sous gel, un re-scellement depuis le mot mémorisé ; l'objection sans session et l'épinglage du séquestre d'une archive par son titulaire ; une cérémonie qui nomme ses champs et compare sans rendre ; une clé d'administration inscrite et changée par l'exploitant, et étiquetée sur chaque séquestre ; l'annonce du gardien liée à sa boîte, et l'accord signé du titulaire ; un contrat de stockage qui énumère les comptes ; un journal d'audit qui tourne sans perdre sa chaîne ; une suite de conformité du témoin de tête
+- **v0.10.0** (30/11/2026) : un poivre hors de la base sur les serrures du mot de passe et du mot mémorisé, en couche puis en forme native, et sa montée par l'exploitant ; le mot mémorisé scellé sous la seule forme de l'empreinte ; un frein requis à chaque porte, et un compte inconnu au prix d'un secret faux ; sous gel, un re-scellement depuis le mot mémorisé ; l'objection sans session et l'épinglage du séquestre d'une archive par son titulaire ; une cérémonie qui nomme ses champs et compare sans rendre ; une clé d'administration inscrite et changée par l'exploitant, et étiquetée sur chaque séquestre ; l'annonce du gardien liée à sa boîte, et l'accord signé du titulaire ; un contrat de stockage qui énumère les comptes ; un journal d'audit qui tourne sans perdre sa chaîne ; une suite de conformité du témoin de tête
 - **Après la 0.10.0** (sans date) : le gardien qui apprend le remplacement de l'escrowId au premier épinglage, la rotation de la clé maîtresse, une marque haute par compte hors de la base qui ferait voir à l'ouverture une ligne de coffre plus ancienne que son dernier changement de serrure, la comparaison faite par le gardien, la vue du titulaire qui n'a plus aucun secret
 - **v1.0.0** (2027) : audit cryptographique communautaire formel, soumission ANSSI Visa de sécurité (industries@ssi.gouv.fr), publication d'un test vector pack
 
@@ -478,4 +478,4 @@ Les retours techniques, audits communautaires et critiques cryptographiques sont
 
 ---
 
-*Édition du 29 novembre 2026, alignée sur SelfDataGuard v0.10.0 : la spécification décrite ici est implémentée et éprouvée de la v0.1.0 à la v0.10.0 (1 642 contrôles sur 18 suites, comptés sur PHP 8.4 le 29 novembre 2026 ; la CI les lance aussi sous PHP 8.2, et sous PHP 8.1, où `#[\SensitiveParameter]` est sans effet : douze contrôles de trace y deviennent des limites déclarées, et 1 630 restent). Première édition : mai 2026. Les révisions successives se lisent dans l'historique git de ce fichier.*
+*Édition du 30 novembre 2026, alignée sur SelfDataGuard v0.10.0 : la spécification décrite ici est implémentée et éprouvée de la v0.1.0 à la v0.10.0 (1 642 contrôles sur 18 suites, comptés sur PHP 8.4 le 29 novembre 2026 ; la CI les lance aussi sous PHP 8.2, et sous PHP 8.1, où `#[\SensitiveParameter]` est sans effet : douze contrôles de trace y deviennent des limites déclarées, et 1 630 restent). Première édition : mai 2026. Les révisions successives se lisent dans l'historique git de ce fichier.*
