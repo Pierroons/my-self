@@ -42,7 +42,8 @@ else
   # la passphrase s'affiche. Le dire : un secret expose en silence est pire qu'un
   # secret expose avec un avertissement.
   stty -echo 2>/dev/null || printf 'ATTENTION : echo non coupe, la saisie sera visible.\n' >&2
-  read -r PASS
+  # IFS= : les blancs de bord restent, comme askpass les garde.
+  IFS= read -r PASS
   stty echo 2>/dev/null
   printf '\n' >&2
 fi

@@ -76,9 +76,20 @@ if [ -z "$DERIVE_C" ]; then
 fi
 
 echo "Ajout d'un slot SelfRecover sur $DEV"
-read -rsp "  Passphrase Recover-LUKS : " W1; echo
-read -rsp "  Confirme la passphrase : " W2; echo
+# IFS= : sans lui, read retire les blancs de bord, que l'invite du démarrage
+# (askpass) garde. La même frappe dériverait deux clés, et le slot ne s'ouvrirait
+# pas au moment où il sert.
+IFS= read -rsp "  Passphrase Recover-LUKS : " W1; echo
+IFS= read -rsp "  Confirme la passphrase : " W2; echo
 [ "$W1" = "$W2" ] || { echo "❌ les deux saisies diffèrent"; exit 1; }
+[ -n "$W1" ] || { echo "❌ passphrase vide : aucun slot n'a été ajouté."; exit 1; }
+# Un blanc en tête ou en fin ne se voit pas à la frappe : il ferait partie de la clé,
+# et chaque démarrage l'exigerait. Refusé ici, il ne peut pas exister au démarrage.
+case "$W1" in
+  [[:space:]]*|*[[:space:]])
+    echo "❌ la passphrase commence ou finit par un blanc : refusée. Aucun slot n'a été ajouté."
+    exit 1 ;;
+esac
 
 # passphrase -> Argon2id(label=disk) -> cle du nouveau slot
 # --stdin et non --word : en argv, la passphrase serait lisible dans /proc/<pid>/cmdline
@@ -90,6 +101,39 @@ read -rsp "  Confirme la passphrase : " W2; echo
 # pas ouvert par un keyscript qui rend de l'hex. Le format enrole est inscrit plus
 # bas (format-slot.sh), et install.sh le relit avant de poser un keyscript.
 FORMAT=hex
+
+# La preuve est CROISEE : le derivateur Python enrole, le binaire C prouve. Un
+# controle qui appelle deux fois le meme derivateur s'accorde toujours avec lui-meme,
+# y compris sur un \n parasite. C'est tests/test_lecture_keyfile.sh qui garde la
+# lecture de la cle par cryptsetup, et tests/test_preuve_binaire_boot.sh qui garde
+# celle-ci : un binaire de boot divergent doit faire echouer ce script.
+printf '%s' "$SALT" > "$TMP/salt"   # --salt-file : le sel ne passe pas par argv
+if [ -n "$DERIVE_C" ]; then
+  PREUVE="$DERIVE_C — le chemin du demarrage"
+  derive_preuve() { "$DERIVE_C" --salt-file "$TMP/salt" --label "$LABEL_DERIVATION" --format "$FORMAT"; }
+else
+  PREUVE="selfrecover_derive.py — le chemin du demarrage N'EST PAS eprouve"
+  derive_preuve() { "$PY" "$HERE/selfrecover_derive.py" --stdin --salt "$SALT" --label "$LABEL_DERIVATION" --format "$FORMAT"; }
+fi
+# Le marqueur dit a install.sh le format enrole : sans lui, le keyscript ne se pose
+# pas. Non ecrit, c'est un echec, pas un avertissement.
+inscrire() {
+  bash "$HERE/format-slot.sh" inscrire "$DEV" "$FORMAT" "$SKG_DIR" && return 0
+  echo "❌ le slot ouvre $DEV, mais son marqueur n'est pas ecrit dans $SKG_DIR/format-slot." >&2
+  echo "   Relance apres correction : la cle ouvrant deja, aucun slot ne sera ajoute." >&2
+  exit 1
+}
+
+# Relance, ce script ne consomme pas un slot de plus : si la cle que le demarrage
+# derivera ouvre deja le volume, le slot existe, et seul le marqueur est assure.
+# C'est aussi le cas d'une machine enrolee avant le marqueur.
+if printf '%s' "$W1" | derive_preuve | cryptsetup open --test-passphrase --key-file=- "$DEV" 2>/dev/null; then
+  echo "✅ un slot de $DEV ouvre deja avec cette passphrase : aucun slot ajoute"
+  echo "   prouve par : $PREUVE"
+  inscrire
+  exit 0
+fi
+
 printf '%s' "$W1" | "$PY" "$HERE/selfrecover_derive.py" --stdin --salt "$SALT" --label "$LABEL_DERIVATION" --format "$FORMAT" > "$TMP/sr.key"
 
 if [ -n "$EXISTING_KF" ]; then
@@ -111,27 +155,11 @@ PROMPT
 fi
 
 # Le succes de luksAddKey ne dit pas que la cle OUVRE le volume. On le prouve par un
-# tube, comme le keyscript le fera au boot.
-#
-# La preuve est CROISEE : le derivateur Python a enrole, le binaire C prouve. Un
-# controle qui appelle deux fois le meme derivateur s'accorde toujours avec lui-meme,
-# y compris sur un \n parasite. C'est tests/test_lecture_keyfile.sh qui garde la
-# lecture de la cle par cryptsetup, et tests/test_preuve_binaire_boot.sh qui garde
-# celle-ci : un binaire de boot divergent doit faire echouer ce script.
-printf '%s' "$SALT" > "$TMP/salt"   # --salt-file : le sel ne passe pas par argv
-if [ -n "$DERIVE_C" ]; then
-  PREUVE="$DERIVE_C — le chemin du demarrage"
-  derive_preuve() { "$DERIVE_C" --salt-file "$TMP/salt" --label "$LABEL_DERIVATION" --format "$FORMAT"; }
-else
-  PREUVE="selfrecover_derive.py — le chemin du demarrage N'EST PAS eprouve"
-  derive_preuve() { "$PY" "$HERE/selfrecover_derive.py" --stdin --salt "$SALT" --label "$LABEL_DERIVATION" --format "$FORMAT"; }
-fi
-
+# tube, comme le keyscript le fera au boot, avec le derivateur du boot.
 if printf '%s' "$W1" | derive_preuve | cryptsetup open --test-passphrase --key-file=- "$DEV"; then
   echo "✅ slot SelfRecover ajouté à $DEV"
   echo "   prouvé par : $PREUVE"
-  bash "$HERE/format-slot.sh" inscrire "$DEV" "$FORMAT" "$SKG_DIR" \
-    || echo "⚠️  marqueur non ecrit : install.sh refusera de poser un keyscript tant qu'il manque." >&2
+  inscrire
 else
   echo "❌ le slot a ete ajoute mais n'ouvre PAS le volume par stdin." >&2
   echo "   preuve tentee par : $PREUVE" >&2

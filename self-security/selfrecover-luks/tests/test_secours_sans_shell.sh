@@ -21,6 +21,7 @@ set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 MODULE="$(cd "$HERE/.." && pwd)"
 SECOURS="${SECOURS:-$MODULE/selfrecover-secours.sh}"
+KEYSCRIPT="${KEYSCRIPT:-$MODULE/selfrecover-keyscript.sh}"
 VERIFIMG="${VERIFIMG:-$MODULE/verifie-initramfs.sh}"
 [ -x "$SECOURS" ]  || { echo "❌ introuvable : $SECOURS"; exit 1; }
 [ -x "$VERIFIMG" ] || { echo "❌ introuvable : $VERIFIMG"; exit 1; }
@@ -42,7 +43,7 @@ cat > "$T/bin/faux-cryptsetup" <<'EOF'
 # consigne les arguments, et la phrase reçue TELLE QUELLE : `od -c` rend visible
 # un \n final, que la comparaison d'une variable shell effacerait en silence.
 printf '%s\n' "$*" > "$TRACE/cryptsetup.args"
-od -c > "$TRACE/cryptsetup.stdin"
+tee "$TRACE/cryptsetup.brut" | od -c > "$TRACE/cryptsetup.stdin"
 exit "${FAUX_RC:-0}"
 EOF
 cat > "$T/bin/faux-unlock" <<'EOF'
@@ -94,6 +95,30 @@ echo
 echo "=== 2. La passphrase arrive intacte (un \\n final changerait la clé) ==="
 verifier "octets exacts reçus par cryptsetup" "p   h   r   a   s   e   -   n   a   t   i   v   e" \
   "$(head -1 "$TRACE/cryptsetup.stdin" 2>/dev/null | sed 's/^[0-7]*  *//;s/  *$//')"
+
+# Sans askpass (image minimale), la phrase se lit au clavier. Un blanc de bord est un
+# octet de la phrase : il doit arriver tel quel, comme askpass le rend.
+find "$TRACE" -mindepth 1 -delete
+printf '2\n  %s \n' phrase-native | env \
+  SR_CRYPTTAB="$T/crypttab" SR_CRYPTSETUP="$T/bin/faux-cryptsetup" \
+  SR_UNLOCK="$T/bin/faux-unlock" SR_ASKPASS="$T/bin/askpass-absent" TRACE="$TRACE" \
+  "$SCRIPT_TESTE" >"$TRACE/sortie" 2>&1
+verifier "secours sans askpass : blancs de bord reçus par cryptsetup" "oui" \
+  "$(cmp -s "$TRACE/cryptsetup.brut" <(printf '  %s ' phrase-native) && echo oui || echo non)"
+
+# Le keyscript, même repli. Une copie dont les trois chemins de l'amorçage pointent
+# dans le banc, lancée par sh — dash, comme dans l'initramfs.
+cat > "$T/bin/faux-derive" <<'EOF'
+#!/bin/sh
+cat > "$TRACE/derive.brut"
+EOF
+chmod +x "$T/bin/faux-derive"
+sed -e "s|/lib/cryptsetup/askpass|$T/bin/askpass-absent|g" -e "s|^SALT=.*|SALT=$T/sel|" \
+    -e "s|^BIN=.*|BIN=$T/bin/faux-derive|" "$KEYSCRIPT" > "$T/keyscript.sh"
+grep -q '/lib/cryptsetup/askpass\|^BIN=/etc' "$T/keyscript.sh" && { echo "❌ copie du keyscript : un chemin de l'amorçage reste"; exit 1; }
+printf ' o \n' | TRACE="$TRACE" sh "$T/keyscript.sh" >/dev/null 2>&1
+verifier "keyscript sans askpass : blancs de bord reçus par le dérivateur" "oui" \
+  "$(cmp -s "$TRACE/derive.brut" <(printf ' o ') && echo oui || echo non)"
 
 echo
 echo "=== 3. Ce qu'il REFUSE ==="

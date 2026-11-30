@@ -91,8 +91,11 @@ case "$CHOIX" in
       # Si stty manque, l'echo reste actif et la saisie s'affiche. Le dire : un
       # secret expose en silence est pire qu'un secret expose avec un avertissement.
       stty -echo 2>/dev/null || echo "  ATTENTION : echo non coupe, la saisie sera visible."
-      read -r PASS
-      stty echo 2>/dev/null
+      # IFS= : un blanc de bord est un octet de la phrase native, cryptsetup le garde.
+      IFS= read -r PASS
+      # `|| true` : sous set -e, un stty absent ferait sortir le script ici, phrase
+      # lue et jamais présentée à cryptsetup — le filet natif perdu.
+      stty echo 2>/dev/null || true
       echo
     fi
     # --key-file=- : sans lui, cryptsetup lit la phrase comme une passphrase de

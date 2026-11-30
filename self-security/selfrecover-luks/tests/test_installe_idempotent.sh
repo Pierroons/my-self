@@ -15,7 +15,7 @@
 # de setup-add-selfrecover-slot.sh.
 #
 # Usage  : bash tests/test_installe_idempotent.sh
-#          INSTALL=<copie plantée> FMT=<copie plantée de format-slot.sh> bash tests/…  (canari)
+#          INSTALL=, FMT=, SETUP=<copie plantée> bash tests/test_installe_idempotent.sh  (canari)
 # Sortie : 0 si chaque cas rend le verdict attendu, 1 sinon.
 set -uo pipefail
 
@@ -23,6 +23,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 MODULE="$(cd "$HERE/.." && pwd)"
 INSTALL="${INSTALL:-$MODULE/install.sh}"
 FMT="${FMT:-$MODULE/format-slot.sh}"
+SETUP="${SETUP:-$MODULE/setup-add-selfrecover-slot.sh}"
 sans_home() { printf '%s' "${1//$HOME/\~}"; }
 
 [ "$(id -u)" != 0 ] || { echo "❌ ce banc ne se lance pas en root : une racine factice ratée écrirait dans /etc"; exit 1; }
@@ -41,6 +42,7 @@ ATELIER="$BANC/module"
 cp -r "$MODULE" "$ATELIER" || { echo "❌ copie du module"; exit 1; }
 cp "$INSTALL" "$ATELIER/install.sh" || { echo "❌ copie de install.sh"; exit 1; }
 cp "$FMT" "$ATELIER/format-slot.sh" || { echo "❌ copie de format-slot.sh"; exit 1; }
+cp "$SETUP" "$ATELIER/setup-add-selfrecover-slot.sh" || { echo "❌ copie de setup-add-selfrecover-slot.sh"; exit 1; }
 
 KR="$(uname -r)"
 JOURNAL="$BANC/journal"; : > "$JOURNAL"
@@ -283,6 +285,66 @@ cas "… et TERMINÉ n'est pas dit" bash -c '! grep -q "TERMINÉ" <<<"$1"' _ "$S
 lancer "$R" ROOT_DEV="$BANC/racine3.img" DROPBEAR=non J_ACCEPTE_SANS_SAUVEGARDE=oui
 cas "relancé, il régénère l'image seule : TERMINÉ, code 0" code_est 0
 cas "… une régénération, aucun slot" test "$(journal_n update-initramfs):$(journal_n luksAddKey)" = "1:0"
+
+# ======================================================================
+echo
+echo "▸ L'enrôlement : la clé s'éprouve avant d'ajouter un slot"
+SKGE="$BANC/skg-enrolement"; mkdir -p "$SKGE"
+cp "$BANC/serveur/etc/selfkeyguard/selfrecover_derive_c" "$SKGE/" || { echo "❌ dérivateur du parcours serveur absent"; exit 1; }
+SEL_E=0123456789abcdef0123456789abcdef
+# enroler <volume> <phrase> : la phrase saisie deux fois, puis la phrase native « o ».
+enroler() {
+  SORTIE="$(printf '%s\n%s\no\n' "$2" "$2" \
+    | env PATH="$BANC/bin:$PATH" SKG="$SKGE" SELFRECOVER_SALT="$SEL_E" SELFRECOVER_TMPDIR="$BANC/tmp" \
+          FAUX_JOURNAL="$JOURNAL" timeout 60 bash "$ATELIER/setup-add-selfrecover-slot.sh" "$1" 2>&1)"
+  CODE=$?
+}
+marque() { grep -c "^$1 hex\$" "$SKGE/format-slot" 2>/dev/null; }
+volume "$BANC/enrole.img" 66666666-banc-0000-0000-000000000006
+: > "$JOURNAL"
+enroler "$BANC/enrole.img" "phrase de banc"
+cas "premier enrôlement : un slot, le marqueur, code 0" \
+  test "$CODE:$(journal_n luksAddKey):$(marque 66666666-banc-0000-0000-000000000006)" = "0:1:1"
+enroler "$BANC/enrole.img" "phrase de banc"
+cas "même phrase relancée : aucun slot de plus, code 0" test "$CODE:$(journal_n luksAddKey)" = "0:1"
+cas "… et il le dit" dit "aucun slot ajout"
+rm -f "$SKGE/format-slot"
+enroler "$BANC/enrole.img" "phrase de banc"
+cas "slot présent, marqueur absent (machine de la 0.6.x) : le marqueur seul" \
+  test "$CODE:$(journal_n luksAddKey):$(marque 66666666-banc-0000-0000-000000000006)" = "0:1:1"
+enroler "$BANC/enrole.img" " phrase de banc"
+cas "blanc en tête : refusé, aucun slot" test "$CODE:$(journal_n luksAddKey)" = "1:1"
+cas "… il dit pourquoi" dit "commence ou finit par un blanc"
+enroler "$BANC/enrole.img" "phrase de banc	"
+cas "tabulation en fin : refusée, aucun slot" test "$CODE:$(journal_n luksAddKey)" = "1:1"
+enroler "$BANC/enrole.img" ""
+cas "phrase vide : refusée, aucun slot" test "$CODE:$(journal_n luksAddKey)" = "1:1"
+volume "$BANC/enrole2.img" 77777777-banc-0000-0000-000000000007
+chmod a-w "$SKGE"
+enroler "$BANC/enrole2.img" "phrase de banc"
+chmod u+w "$SKGE"
+cas "marqueur impossible à écrire : code 1, le slot est là" test "$CODE:$(journal_n 'luksAddKey enrole2')" = "1:1"
+cas "… il nomme le marqueur" dit "marqueur n'est pas ecrit"
+enroler "$BANC/enrole2.img" "phrase de banc"
+cas "… la relance écrit le marqueur sans ajouter de slot" \
+  test "$CODE:$(journal_n 'luksAddKey enrole2'):$(marque 77777777-banc-0000-0000-000000000007)" = "0:1:1"
+
+# La machine équipée en septembre : sel, keyscript actif dans crypttab, slot Recover
+# de la phrase « o » — et aucun marqueur. La relance d'install.sh ne doit rien ajouter.
+R="$BANC/ancienne"; mkdir -p "$R"
+volume "$BANC/racine5.img" 88888888-banc-0000-0000-000000000008
+printf '%s' o | python3 "$MODULE/selfrecover_derive.py" --stdin --salt "$SEL_E" --label disk --format hex \
+  | sha256sum | cut -c1-64 >> "$BANC/racine5.img"
+nouvelle_racine "$R" 88888888-banc-0000-0000-000000000008
+sed -i 's|^racine_crypt .*|&,keyscript=/etc/selfkeyguard/selfrecover-keyscript.sh|' "$R/etc/crypttab"
+mkdir -p "$R/etc/selfkeyguard"
+printf '%s' "$SEL_E" > "$R/etc/selfkeyguard/selfrecover_salt"
+cp "$MODULE/selfrecover-keyscript.sh" "$R/etc/selfkeyguard/selfrecover-keyscript.sh"
+: > "$JOURNAL"
+lancer "$R" ROOT_DEV="$BANC/racine5.img" DROPBEAR=non J_ACCEPTE_SANS_SAUVEGARDE=oui
+cas "machine de la 0.6.x relancée : TERMINÉ, code 0" code_est 0
+cas "… aucun slot ajouté, le marqueur écrit" \
+  test "$(journal_n luksAddKey):$(grep -c '^88888888-banc-0000-0000-000000000008 hex$' "$R/etc/selfkeyguard/format-slot")" = "0:1"
 
 # ======================================================================
 echo
