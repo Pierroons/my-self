@@ -48,7 +48,7 @@ en cours.
 | Module | Version | Nature | Langage | S'exécute dans | Porte des secrets d'utilisateur |
 |---|---|---|---|---|---|
 | SelfRecover | 0.13.4 | bibliothèque + client JS | PHP 8.1+, JS (WebCrypto) | processus PHP de l'intégrateur ; navigateur | oui |
-| SelfDataGuard | 0.9.1 | bibliothèque | PHP 8.1+, libsodium | processus PHP de l'intégrateur ; CLI admin (séquestre) | oui |
+| SelfDataGuard | 0.10.0 | bibliothèque | PHP 8.1+, libsodium | processus PHP de l'intégrateur ; CLI admin (séquestre) | oui |
 | SelfRecover-LUKS | 0.6.3 | outillage système | sh, bash, C, Python | **initramfs, avant l'ouverture du disque** ; root | oui (passphrase de disque) |
 | SelfModerate | 0.8.0 | bibliothèque | PHP 8.1+ | processus PHP de l'intégrateur | non |
 | SelfJustice | 0.4.5 | service web + outils de collecte | PHP (API), Python, bash | PHP-FPM ; tâches planifiées | non (secrets d'exploitation seulement) |
