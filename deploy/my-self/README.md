@@ -65,16 +65,14 @@ de SelfJustice, en `775 www-data`.
    à qui le constat est déposé (`PP-2511-0612`).
 
 ➕ **30 novembre 2026, 07:10 — la sortie 1 est tranchée et envoyée, elle n'est
-pas posée, et la différence décide de tout.** Le correctif qui donne à bi-self
-son propre répertoire de sessions est sur la branche d'intégration depuis le
-29/11 au soir. Sur l'instance, il n'y est pas : les deux fichiers qu'il change
+pas posée.** Le correctif qui donne à bi-self son propre répertoire de sessions
+est sur la branche d'intégration depuis le 29/11 au soir. Sur l'instance, il n'y est pas : les deux fichiers qu'il change
 datent du 03/11 et du 12/10, et le nom de la variable n'y compte **aucune**
 occurrence. Un seul fichier la porte — celui qui la portait déjà avant le
 correctif, inchangé depuis le 02/09 — ce qui suffit à faire croire le contraire
-à qui cherche le nom plutôt que la date. 🔑 **Une recherche par motif a
-répondu « c'est posé » là où une recherche par date répondait « non »** : sur un
-lot dont les fichiers ne changent pas tous, c'est la date du fichier servi qui
-tranche, jamais la présence du motif.
+à qui cherche le nom plutôt que la date. 🔑 **Sur un lot dont les fichiers
+ne changent pas tous, c'est la date du fichier servi qui tranche, pas la
+présence du motif.**
 
 ⚠️ Conséquence directe : tant que cette pose n'a pas eu lieu, la démo écrit
 toujours sous l'arbre de SelfJustice et y lit son jeton de contournement.
@@ -173,8 +171,8 @@ lecture du code — il ferme l'accès à l'**état**.
    sudo chmod 700 /var/lib/selfrecover /var/lib/selfdataguard
    ```
 
-   ⚠️ **`/var/lib/selfjustice` ne se reprend PAS par un `chown -R`**, et la
-   raison est mesurée, pas prudentielle. Cinq de ses dix-sept entrées de premier
+   ⚠️ **`/var/lib/selfjustice` ne se reprend PAS par un `chown -R`.**
+   Cinq de ses dix-sept entrées de premier
    niveau appartiennent à `root` parce que des tâches planifiées les écrivent
    sous ce compte — `check-fraicheur.state`, `jade-cache/`, `sources/`,
    `rotation.txt`, `judilibre_last_update.txt` (relevé le 30/11/2026 par
@@ -188,8 +186,9 @@ lecture du code — il ferme l'accès à l'**état**.
    `2`, lus sans ouvrir le fichier) et appartient à `root` : un lecteur en WAL
    doit créer ses `-shm` et `-wal` **à côté** de la base, donc `db/` doit
    appartenir au compte servant, tandis que la base peut rester à `root` en
-   `644`. C'est l'inverse de l'intuition, et c'est ce qui décide si la
-   consultation répond.
+   `644`. Posé à l'envers — la base au compte servant, `db/` laissé à
+   `root` —, le processus qui consulte ne peut créer ni `-shm` ni `-wal`, et la
+   recherche échoue.
 
    ⚠️ **Deux des trois outils de synchronisation ne posent aucun
    propriétaire** : `update_legi.sh` hérite de celui de la base en place depuis
@@ -203,11 +202,13 @@ lecture du code — il ferme l'accès à l'**état**.
    lancé **toutes les deux minutes par le planificateur, sous le compte résiduel**
    — pas par PHP-FPM. Reprendre `admin/` sans reprendre cette ligne arrête le
    flux dans les deux minutes, et son échec ne réveille personne. Même logique
-   que l'étape 4, pour la même raison.
+   que l'étape 4.
 
-   ⏱ **Trois fenêtres à éviter**, parce qu'une pose qui tombe dedans se
-   mesure sur un état en train de changer : la reconstruction de l'index de
-   jurisprudence, celle du catalogue et celle des bases du droit français ne
+   ⏱ **Cinq reconstructions tournent sur cette machine, et une pose ne les
+   chevauche pas** — elle se mesurerait sur un état en train de changer :
+   `judilibre-update`, `jade-update` et
+   `fraicheur-check` sont des minuteries, la reconstruction du catalogue et celle
+   des bases du droit français des lignes du planificateur, et les cinq ne
    tournent pas au même rythme — leur prochain passage se lit avant de poser
    (`systemctl list-timers` et `/etc/cron.d/`), jamais de mémoire.
 
