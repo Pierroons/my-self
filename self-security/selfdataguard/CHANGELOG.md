@@ -3,7 +3,217 @@
 All notable changes to SelfDataGuard are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [v0.9.1] — 2026-11-19
+## [v0.10.0] — 2026-11-30
+
+A minor release. The password and memorized-word locks go under a pepper kept outside the database, and the façade
+requires a throttle. The holder objects to a read without a session, and pins the escrow of an archive. The ceremony
+names the fields it reads, and compares without disclosing. The administrator's key is recorded by the operator,
+labelled on each escrow, and changed through a pass. A keeper's announcement holds its box, and the keeper records the
+holder's consent. The audit log rotates. The façade's constructor, `StorageInterface`, `EscrowArbiter`, `EscrowKeeper`
+and `Verdict` change: an integration upgrades as *Upgrading from 0.9.x* says.
+
+### Changed — what an integration must follow
+
+- **The constructor requires a pepper, its forms and a throttle**, after `$blindKey`:
+  `new SelfDataGuard($storage, $blindKey, $pepper, $forms, $throttle, …)`. A database that holds vaults and never
+  recorded its pepper is refused, naming `bin/pepper.php adopt`; a pepper other than the one recorded is refused, naming
+  both.
+- **`StorageInterface`** gains `accountIds($after, $limit)`, paged in binary order; `replaceArchiveVault()`, the
+  envelopes of an archive's vault; `updateFrozenLocks()`, the only write a frozen vault takes, checked in the same
+  statement as its salt, its revision and its freeze; and the escrow row stores the label of its admin key.
+  `EscrowRecord` takes its revision and that label as required arguments. The live vault's revision, and an archive
+  package's, are read as the escrow row's: rewritten as text, a blob, a real or a boolean, they are refused.
+- **The memorized secret is sealed only as the 64 lower-case hex digest** SelfRecover derives: `register()`,
+  `setLock()`, `recover()` and `reEnroll()` refuse anything else. Opening refuses nothing.
+- **No deposit records the admin key any more.** A database without one refuses every deposit until the operator
+  records it (`SelfDataGuard::adoptEscrowAdmin()`, `bin/escrow-ceremony.php adopt-admin`), on proof of its
+  passphrase. The refusal is `EscrowAdminException`, which is not an `InvalidArgumentException`.
+- **The ceremony names its fields.** `readEscrow()` and `readArchiveEscrow()` require a non-empty list — an empty one
+  no longer means every field —, `EscrowArbiter::verdict()` receives it, and `unlock` takes at least one field.
+- **`EscrowKeeper` gains `consent()`, and `Verdict` gains `OpenWithConsent`**: a keeper of your own implements it, and
+  an exhaustive `match` on `Verdict` handles the new case.
+- **A keeper's announcement holds the case and the box** (`KeeperSeal::boxPrint()`): another box of the same escrow is
+  another announcement, with its own delay. The conformance case `announcement-holds-the-case` is replaced by its
+  opposite, `announcement-holds-the-box`, and `attestation-names-the-box` is added.
+- **`HeadWitness` writes three duties** its signatures do not carry: take a head only from whoever holds the
+  instance's key, never reset its store, and show a head that goes back.
+- **`AuditLog` reports** give `total`, and `brokenAt` is a `seq` of the whole log.
+- `UnlockedArchive`'s constructor is closed: only the façade builds one.
+- **A case reference is text** (`CaseRef`): 1 to 128 bytes of UTF-8, no control character, at every door that opens
+  a read — the façade, the ceremony, the signed consent, `bin/escrow-ceremony.php` (exit 3). `EscrowKeeper` requires
+  it at `announce()`, `release()` and `consent()`: a keeper of your own refuses the rest, and the conformance plays it
+  (`case-ref-is-text`). An objection takes any case reference an attestation can carry — UTF-8, the empty one included —, and a
+  keeper's `object()` any case it holds announced (`objection-as-wide-as-announcement`).
+- **Each comparison is announced on its own** under a keeper: case `X` as `X#cmp-n`, `n` one more than the highest
+  comparison of `X` the keeper attests it handed back. The holder sees and objects to each; once `X` itself is
+  announced, an objection to it stops each of its comparisons, which the ceremony stops announcing
+  (`EscrowKeeperException` reason `objected`). A comparison answers only when the keeper attests its release as the one
+  release of its announcement (`comparison-raced` otherwise): a second comparison under the same announcement answers
+  nothing. The arbiter, the log and a consent name `X`, and a consent to `X` serves its comparisons. `#cmp-` is reserved: no case given to the ceremony carries it, and a case compared keeps sixteen
+  bytes for its suffix.
+- **The check of the pepper covers every usage it serves** (`Pepper::USAGES`), on the same 32 bytes (`Pepper::PROBE`),
+  which carry zero bytes and bytes that are not UTF-8: a source that answers two usages alike is refused on any
+  database; one right under one usage and wrong under another is refused at its first use on a database that recorded
+  the right check, and on a database that has recorded no check yet — empty, or from 0.9.x at its first pass — its check is the one recorded — `bin/pepper-conformance.php` plays a
+  source before it serves. A remote source pays five computations once per
+  façade for it, then the same two at every door, for every account and every lock.
+- `consentToEscrowRead()` refuses, under the reason the view gives the row (`absent`, `unreadable`,
+  `not-keeper-sealed`, `not-pinned`, `escrow-replaced`), a consent that would serve no read.
+- `bin/escrow-ceremony.php` requires `DATAGUARD_DB` to name a file that exists, exits 1 on a broken log, and exits 3
+  on an unknown option of `verify-log`; every tool of `bin/` exits 3, with its message, on what nothing else catches.
+  A fatal error of PHP, which no handler sees, exits 255.
+- `setFields()` and `setEscrowFields()` refuse a field name or a value that is not a string — a numeric name included
+  — with `InvalidArgumentException`, before anything is written.
+
+### Added
+
+- **The pepper** (`src/Pepper/`): `PepperSource`, `LocalPepperFile`, `RemotePepperSource` (it returns the
+  computation for a use, never the pepper; `PepperUnavailableException`, no fallback), and its form, with vectors a
+  second implementation recomputes. `PepperForms::AcceptBare` and `LayeredOnly`; three forms of a lock — bare, layer,
+  native —; `lockState()`. `bin/pepper.php new|adopt|status|unlayer`, and `SelfDataGuard::adoptPepper()`,
+  `pepperStatus()` and `unlayPepper()`, the operator's passes, with no secret of the users in hand.
+- **The throttle** (`src/Throttle/`): `Throttle::admit()` before anything is read, `settle()` once per admitted
+  attempt, at seven doors; `NoThrottle`, which says by its name that there is none; `ThrottledException`. An unknown
+  account, or an unknown archive, pays the derivation a wrong secret pays, under a salt derived from its name with a
+  key drawn from the blind-index key: the same at every try.
+- `setLockWhileFrozen()`: under a freeze, one lock re-sealed from the current memorized word.
+- `openForObjection()`: the objection key alone, from a secret of the vault or of an archive, with no session.
+  `pinArchiveEscrow()`: under a keeper, the holder seals an archive's escrow to it under the archive's own objection
+  key.
+- `EscrowCeremony::compareEscrow()` and `compareArchiveEscrow()`, `compare` and `compare-archive`: field by field,
+  « concorde », « ne concorde pas sous la normalisation *n* » or « indisponible », each comparison a read.
+- `SelfDataGuard::changeEscrowAdmin()`, `EscrowCeremony::resealToAdmin()`, `change-admin` and `reseal-admin`, which
+  exits 5 when it leaves an escrow under the old key, and logs its intention for each account before writing to it. The ceremony compares an escrow's label before the passphrase
+  and before the keeper: a wrong key no longer spends a release.
+- `consentToEscrowRead()`, `KeeperSeal::consentMessage()` and `verifyConsent()`; the attestation, still `v:1`, gains
+  `consents` and names the box of each release and announcement.
+- The rotation of `AuditLog` (`rotateAfter`, `mode`; `DATAGUARD_AUDIT_ROTATE_AFTER`, `DATAGUARD_AUDIT_MODE`) and
+  `verifyAll()`.
+- `WitnessConformance` and `bin/witness-conformance.php`.
+- **A pepper lost is replaced**: `SelfDataGuard::replaceLostPepper()`, `bin/pepper.php replace <file> --perdu <check>`.
+  The database records the new pepper and keeps, dated, the check of the lost one (`lostPeppers()`); no row is
+  rewritten. On a database whose pass was cut short before it recorded its pepper, the check lost is the pass's, which
+  the pass's refusals name (`replace <new file> --perdu <check>`). A layer of a pepper lost is told apart from a bare
+  envelope by its length, without that pepper: `lockState()` and the passes name it `lost`; opening it answers as a
+  wrong secret, once the derivation is paid, and the throttle counts a refusal. The passphrase opens, and `recover()` seals the password again under
+  the new pepper.
+- The end of the upgrade is recorded by the first façade under `LayeredOnly` whose pepper is checked, once the last
+  pass left nothing behind it — no vault frozen, no row refused or unread — and no inverse pass ran since
+  (`SETTING_LAYERED_ONLY`): the pass names a bare lock after it, a row put back from a copy, and lays nothing over it,
+  `unlayer` is refused, and `status` says so. `bin/pepper.php adopt` run under `DATAGUARD_PEPPER_FORMS=layered-only`
+  takes the upgrade as over even where that record was removed.
+- `PepperConformance` and `bin/pepper-conformance.php`: the host's source, built on a vector's pepper, played usage by
+  usage, and a source that cannot answer, which must throw. Its vectors carry pre-images that begin with a zero byte,
+  and others that end with a byte a trim removes.
+- `KeeperConformance` goes from 23 cases to 40. The consent: `consent-under-the-escrow-key`, `consent-names-the-keeper`,
+  `consent-needs-no-announcement`, `consent-is-its-own-message`, `consent-lifts-no-objection`,
+  `consent-is-for-its-case`. The box and its due date: `announcement-holds-the-box` (in place of
+  `announcement-holds-the-case`), `attestation-names-the-box`, `new-box-after-due-waits`, `attested-due-is-announced`,
+  `release-checks-its-case`. The case reference: `case-ref-is-text`, `case-differs-to-the-byte`. The objection:
+  `objection-as-wide-as-announcement`, `objection-holds-for-good`, `objections-hold-each-case`, `holds-fifty-cases`.
+  The attestation: `attestation-lists-every-release`. `WitnessConformance` plays seqs of more digits, and a store past
+  forty heads and 1 000 replays.
+- `AuditLogBrokenException`; `AuditLog::witnessedIn()` and `fileHolding()`; `EscrowSnapshot::only()`.
+
+### Fixed
+
+- `changeKeeper()` reads the forgotten keepers again once the new keeper is written, and undoes its writes;
+  `forgetFormerKeeper()` reads the keeper again and refuses. The race in which a keeper ended both the database's
+  keeper and forgotten now fails loudly; when only the forgetting sees the change, it still leaves that keeper on the
+  record of forgotten keepers.
+- The demo sent the memorized word as typed; it sends the digest SelfRecover's `sr-derive.js` computes, and an
+  instance that names its database must name its blind-index key and its pepper.
+- A case reference that is not UTF-8 made every attestation of the escrow fail, for good: the holder lost the view
+  and the objection, and the next read went through once due.
+- A secret captured by a closure rode the stack trace: the callables of `throttled()` and of the ceremony are
+  `#[\SensitiveParameter]`, and a rule of structure requires it.
+- The ceremony read under a record of former keepers the façade no longer reads.
+- `bin/escrow-ceremony.php` created a missing database and exited 0, stopped at 255 on an unreadable archive, and exited 2
+  on a broken log.
+- `seedWitness()` logged nothing when the witness did not answer.
+- `openArchive()` of an archive that does not exist cost no derivation.
+- `seal-to-keeper` wrote to an account before logging it: it logs its intention for an account before any write to it,
+  and a log that does not take it stops the act, with nothing written.
+- A row date that does not parse threw an `Exception` that is not a `RuntimeException` and did not name its column:
+  `SqliteAdapter` throws a `RuntimeException` that names its column, and the operator's passes name that row and go
+  past it.
+- The demo promised a private zone encrypted end to end, which Lite mode decrypts on the server during the session;
+  its vhost ran any `.php` under its root, tests included; a request without the cookie received one; two
+  registrations at once went past the per-address quota, and a refused one used it up. `run.sh` served the whole demo
+  directory, the blind-index key and the visitors' databases included: its router serves the root, the pages, scripts
+  and style sheet of the first level and the routes of `api/`, and answers 404 to the rest.
+- `keeper-conformance.php` called conformant keepers that break the contract.
+
+### Upgrading from 0.9.x
+
+The README says it step by step (*Upgrading a 0.9.x database*): draw the pepper, run `bin/pepper.php adopt` before a
+façade of 0.10.0 serves the database, serve under `AcceptBare`, read `status` until nothing is bare, then serve under
+`LayeredOnly`; `unlayer` takes the database back to 0.9.x until the end of the upgrade is recorded, and 0.9.x opens no lock under the
+pepper until it has run. Then record the admin key (`adopt-admin`) before the first deposit; give every façade a
+`Throttle`; pass a field list to the ceremony and to your arbiter; implement `consent()` in a keeper of your own and the
+three new methods in a storage of your own, and refuse in it a case reference that is not text; play your head
+witness through `bin/witness-conformance.php`, and a pepper source of your own through `bin/pepper-conformance.php`.
+Keep every archive of the audit log from the one that holds the witness's last head: `verify-log` names that archive,
+and exits 0 on a retention below it when run without `--ancre`. Keep every archive from the older of the two, that one or the one of the anchor you noted:
+`verify-log --ancre` exits 1 when that archive is gone.
+
+### Limits, declared
+
+- A lost pepper closes every lock it covered: its holder opens by the passphrase, and a vault without one stays
+  closed. `bin/pepper.php replace` records a new pepper and rewrites no row; after a loss, the pass names a layer of the lost
+  pepper — told from a bare envelope by its length — and lays nothing over it. `replace` answers a loss, not a leak:
+  whoever holds a pepper that leaked peels its layers on any copy of the database that carries them, and tries the
+  secrets beneath offline at the cost of one Argon2id per candidate. The passphrase lock is not under the pepper: drawn
+  by SelfRecover, it holds about 77.5 bits. A pepper written by hand is forced from the database alone, at one HMAC
+  per candidate.
+- On a database that has recorded no check yet — empty, or from 0.9.x at its first pass —, the check recorded is that of the source it is given: a source wrong in a
+  stable way under one usage is recorded, and only `bin/pepper-conformance.php` tells it apart. `replaceLostPepper()`
+  records the check of the source it is given the same way.
+- The end of the upgrade is a setting of the database: whoever writes the database can remove it.
+  `bin/pepper.php adopt` holds it under `DATAGUARD_PEPPER_FORMS=layered-only`; `unlayer` does not read that value.
+- In remote mode, the pepper's machine receives at each opening a 32-byte SHA-256 of the account's salt and the
+  secret, never the secret: whoever holds that machine while a holder opens, with the database, tries candidates at
+  the cost of a SHA-256. The library ships no remote source; `bin/pepper-conformance.php` plays one against the
+  vectors.
+- A copy of the database and a secret replaced since open the vault as the copy holds it: no write is needed.
+- The throttle, the objection door and the check of a consent run on the server: they hold against whoever writes the
+  database, not against whoever changes the code it serves. `UserVault::unlock()`, public and stateless, goes around
+  the throttle as it goes around the seal; a throttle keyed on the account alone locks its holder out.
+- Under a freeze, a holder who forgot the memorized word re-seals nothing until `unfreeze()`.
+- The objection door opens outside the seal: a profile rewritten or a seal removed no longer stops the holder from
+  objecting. An envelope rewritten closes its lock, and the vault's salt rewritten closes all three: whoever writes the
+  database can still keep the holder from objecting to an announced read, which goes through once due.
+- The library requires the memorized secret's form, not the length of the word behind it: the floor of the word is
+  the host's.
+- Whoever holds a secret of an archive, an old one included, objects with it to each of its reads; an objection reads
+  nothing. A copy of the database taken before an archive's escrow is pinned keeps the box of the operator's pass, and
+  a read announced on it is neither shown nor opposable. A holder who has nothing left pins nothing: the read of the
+  archive's escrow is then held by the delay and the arbiter only.
+- A comparison narrows what an honest operator sees; it does not stop whoever holds the admin key. A short finding can be guessed by a series of
+  comparisons: under a keeper, each one waits a delay of its own and is announced to the holder, who can object; with
+  no keeper, only the arbiter bounds them. `case-and-spaces` does not fold accents.
+- A change of admin key serves a change of its holder, and repairs no leak; an escrow from before 0.10.0 carries no
+  label, and the ceremony cannot check it before the keeper.
+- Every writer of a rotating log takes the same `rotateAfter`; the directory is not synced after a rename; keep every
+  archive from the one that holds the witness's last head — a ceremony walks back to it —, and the archive of the
+  anchor noted, which `verify-log --ancre` reads; `chattr +a` stops the
+  rotation, and so the writes. A break in an archive is found by `verify-log`; an append reads
+  the current file only.
+- The conformance suites play one caller at a time, and their case references follow one pattern: a keeper or a source that tells the
+  suite apart from a real deployment passes it, and proves nothing. Some cases prove a bound, not the duty: a keeper
+  that forgets an objection beyond twelve on one escrow, or past fifty other cases, or a release beyond sixty-four or older than thirty-one days, passes, and so does a witness's
+  store that keeps its last lines only, more than 1 000 of them.
+- Under `OpenWithConsent`, code changed on the machine that serves skips the check of the consent.
+
+### Tests
+
+1 642 checks across 18 suites (1 067 across 14 in 0.9.1), counted on PHP 8.4 on 29 November 2026; 1 630 under PHP
+8.1, where `#[\SensitiveParameter]` does nothing and twelve trace checks become declared limits. `sanity_pepper`,
+`sanity_upgrade`, `sanity_throttle` and `sanity_witness` are new, and `tests/vecteurs_poivre.py` recomputes the
+pepper's vectors. The demo gains `demo/selfdataguard/tests/sanity_mot.js`, and `sanity_sessions.php` grows to 53
+cases. Each new guard is seen red on its own line in CI.
+
+## [v0.9.1] — 2026-11-20
 
 A patch release: the holder's return after a level 3. Three defects, each critical, kept the holder's vault from
 coming back or let it be erased. No signature of `StorageInterface` changes; four of its behaviours do, and a storage
@@ -158,7 +368,7 @@ of your own is conformant again once it follows them. The façade gains optional
   0.9.0 lacks, and none dies on loading; 0.9.0 runs 114 of the 121, 183 of the 189 and 110 of the 114 — a check that
   follows a refusal of 0.9.0 is not reached. The other checks it runs pass.
 
-## [v0.9.0] — 2026-11-02
+## [v0.9.0] — 2026-11-06
 
 An escrow the administrator alone no longer opens. Under a keeper — a second holder the integrator runs off the
 machine that serves — the escrow is sealed twice: the administrator opens the inner box only once the keeper has
@@ -241,7 +451,7 @@ row that does not parse. The ceremony takes a keeper, and its command a keeper f
   refuses. Nothing is written, and no former keeper is asked to retire the escrow; putting back the row that wrote the
   fields — or, for a field rewritten alone, that field — opens them again.
 - **`UnreadableEscrowException`**: what `StorageInterface::loadEscrow()` raises for a row that is there but does not
-  parse — a column rewritten, a revision that the next write cannot bump (`PHP_INT_MAX`) or that is not an integer. It
+  parse — a column rewritten, a revision that the next write cannot bump (the largest integer the column holds, `PHP_INT_MAX` on 64 bits) or that is not an integer. It
   is raised by **`EscrowRecord::parse()`**: the storage builds its record in the closure it hands to `parse()`, from the
   row it has already fetched. Any `Exception`, `TypeError` or `ValueError` the closure raises comes out as
   `UnreadableEscrowException`, whose message names the class of the cause; a key missing from a row spread into a
@@ -252,7 +462,8 @@ row that does not parse. The ceremony takes a keeper, and its command a keeper f
 - **The storage conformance case `escrow-unreadable-row-named`** makes a row unreadable through a third file given to
   `bin/storage-conformance.php`, one column at a time — `wrap_admin`, `wrap_user`, `created_at`, `updated_at`,
   `revision` —, and requires `UnreadableEscrowException` for each column rewritten; the file may decline only the date
-  columns, `created_at` and `updated_at`, in which a typed storage cannot hold anything but a date. For the revision, it
+  columns, `created_at` and `updated_at`, when their type holds only dates PHP reads; where it admits a value PHP does
+  not read (`'infinity'` in PostgreSQL), the file writes it. For the revision, it
   also requires `replaceEscrow()` and `rotateEscrow()` over the record read before the rewrite to raise
   `StaleEscrowException`: the storage must test that the row is there without parsing it.
 - **The ceremony goes through the keeper**, after the intention, the witness's head and the passphrase checked — the
@@ -367,8 +578,9 @@ row that does not parse. The ceremony takes a keeper, and its command a keeper f
   keeper replaced without `changeKeeper()`: forget only a keeper gone for good.
 - The vault row has its own revision, which the vault's writes compare, without the check the escrow row's revision
   has (`UnreadableEscrowException`): rewritten as text, a blob or a real, that revision makes `setLock()`,
-  `removeLock()` and `recover()` refuse under `StaleVaultException`; at the largest integer, `setLock()` and `recover()`
-  write, then throw `TypeError`, and every write of the vault is refused from then on (`StaleVaultException`). Whoever writes the database can
+  `removeLock()` and `recover()` refuse under `StaleVaultException`; at the largest integer, `setLock()`, `removeLock()`,
+  `recover()` and `repairProfile()` write, then throw `TypeError`, and every write of the vault is refused from then on
+  (`StaleVaultException`). Since 0.10.0 the vault row's revision is read as the escrow row's. Whoever writes the database can
   already make the vault refuse every session (below).
 - A database put back from before a keeper change takes back a keeper the escrows were retired from: the view says
   `retired` and does not call for `sealEscrowToKeeper()` — no re-sealing changes it; the deposits go through and stay
@@ -392,7 +604,8 @@ row that does not parse. The ceremony takes a keeper, and its command a keeper f
   until a second `forgetFormerKeeper()`, which forgets the keeper the race promoted while it still serves: what that
   keeper holds leaves the holder's view, and the ceremony refuses that keeper.
 - The storage conformance trusts the file that makes a row unreadable to rewrite the column it is given: it does not
-  read the database itself, so a file that rewrites another column has the case judge a column it does not name.
+  read the database itself, so a file that rewrites another column has the case judge a column it does not name — save the revision, whose
+  rewrite the `replaceEscrow()` and `rotateEscrow()` clauses check.
 - A row written by a newer version of the library reads as one rewritten (`escrow-replaced`,
   `EscrowEnvelopeMismatchException`); its cause, returned by `getPrevious()`, says to upgrade.
 - `attest()` asks nothing of its caller: whoever holds an escrowId and reaches the keeper learns the cases of its

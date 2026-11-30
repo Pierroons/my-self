@@ -71,7 +71,8 @@ GROUPES = {
     'selfright': {'RIGHT'},
 }
 # Ce qui change la CI elle-même : tout se rejoue.
-TOUT = ['.github/workflows/structure.yml', '.github/actions/', 'scripts/ci-modules.sh']
+TOUT = ['.github/workflows/structure.yml', '.github/workflows/structure-', '.github/actions/', 'scripts/ci-modules.sh',
+        'scripts/ci-vue.sh']
 # Ce que seul le job `transverse` éprouve : il tourne à chaque envoi.
 TRANSVERSE = ['scripts/', 'tools/', 'deploy/', 'web/', 'demo/bi-self-duo/', 'self-security/selfrecover-luks/',
               'docs/', 'assets/', '.claude/', '.github/', 'modules.json', 'AUTHORS', 'COPYRIGHT', 'DCO', 'LICENSE',

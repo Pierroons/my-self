@@ -25,12 +25,23 @@ PLAFOND="${PLAFOND:-256M}"
 
 cd "$(dirname "$0")/.." || exit 1
 
-if [ ! -f "$WORKFLOW" ]; then
-  echo "✗ workflow introuvable : $WORKFLOW"
-  exit 1
+# Sans chemin, les portes sont celles de `structure.yml` AVEC les jobs de ses fichiers
+# appelés, que `ci-vue.sh` remet à leur place : `structure.yml` seul n'en porte qu'une partie.
+if [ -n "${1:-}" ]; then
+  NOM="$WORKFLOW"
+  if [ ! -f "$WORKFLOW" ]; then
+    echo "✗ workflow introuvable : $WORKFLOW"
+    exit 1
+  fi
+else
+  NOM="$WORKFLOW et ses fichiers appelés"
+  [ -f scripts/ci-vue.sh ] || { echo "✗ scripts/ci-vue.sh introuvable : la vue assemblée du workflow ne peut pas être lue"; exit 1; }
+  WORKFLOW=$(mktemp) || exit 1
+  trap 'rm -f "$WORKFLOW"' EXIT
+  bash scripts/ci-vue.sh > "$WORKFLOW" || { echo "✗ la vue assemblée du workflow n'a pas pu être construite"; exit 1; }
 fi
 
-echo "▸ portes de comptage de $WORKFLOW"
+echo "▸ portes de comptage de $NOM"
 
 # Un SEUL extracteur : la première ligne porte le compte des étapes écartées,
 # les suivantes les paires. Deux appels auraient divergé au premier changement.

@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 /**
- * Ouvre le coffre d'un user : renvoie la ZONE PRIVÉE (E2E) + la ZONE ESCROW
+ * Ouvre le coffre d'un user : renvoie la ZONE PRIVÉE (chiffrée au repos) + la ZONE ESCROW
  * (récup assistée), en une seule authentification (le master_key ne persiste
  * jamais côté serveur).
  */

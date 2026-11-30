@@ -9,6 +9,7 @@ use InvalidArgumentException;
 use Pierroons\SelfDataGuard\Crypto\EncryptedBlob;
 use Pierroons\SelfDataGuard\Crypto\LegacyCipherUnavailableException;
 use Pierroons\SelfDataGuard\Crypto\Primitives;
+use Pierroons\SelfDataGuard\Escrow\AdminKey;
 use Pierroons\SelfDataGuard\Escrow\EscrowRecord;
 use Pierroons\SelfDataGuard\Escrow\EscrowVault;
 use Pierroons\SelfDataGuard\Escrow\KeeperSeal;
@@ -53,7 +54,8 @@ final class UnlockedVault
         #[\SensitiveParameter] string $masterKey,
         public readonly string $vaultSalt,
         public readonly int $kdfOpslimit,
-        public readonly int $kdfMemlimit
+        public readonly int $kdfMemlimit,
+        private readonly ?LockPepper $pepper = null
     ) {
         if (strlen($masterKey) !== Primitives::KEY_LEN) {
             throw new RuntimeException(
@@ -94,6 +96,11 @@ final class UnlockedVault
      */
     public function sealLock(Lock $lock, #[\SensitiveParameter] string $secret): EncryptedBlob
     {
+        if ($this->pepper !== null && LockPepper::covers($lock)) {
+            return $this->pepper->seal(
+                $lock, $secret, $this->key(), $this->userId, $this->vaultSalt, $this->kdfOpslimit, $this->kdfMemlimit
+            );
+        }
         $kek = UserVault::keyFor($lock, $secret, $this->vaultSalt, $this->kdfOpslimit, $this->kdfMemlimit);
         try {
             return Primitives::encrypt($this->key(), $kek, UserVault::wrapAadFor($this->userId));
@@ -128,9 +135,64 @@ final class UnlockedVault
         int $revision = 0
     ): array {
         $escrowKey = Primitives::randomBytes(Primitives::KEY_LEN);
-        $seed      = null;
-        $escrowId  = null;
-        $plain     = $escrowKey;
+        try {
+            return $this->sealEscrowKey($escrowKey, $adminPublicKeyB64, $now, $keeperPublicKeys, $createdAt ?? $now, $revision);
+        } finally {
+            Primitives::zeroize($escrowKey);
+        }
+    }
+
+    /**
+     * The compartment $record holds, sealed again to the keeper
+     * $keeperPublicKeys under this vault's objection key, its escrow key kept:
+     * the fields it encrypts stay as they are. It is how the escrow of an
+     * archive, whose fields no write changes, comes under its holder's
+     * objection key (SelfDataGuard::pinArchiveEscrow()). The record keeps its
+     * creation date and its revision, which the storage compares.
+     *
+     * @param array{sign: string, box: string} $keeperPublicKeys
+     * @throws RuntimeException if the record is another account's, or wrap_user does not open
+     */
+    public function pinEscrow(
+        EscrowRecord $record,
+        string $adminPublicKeyB64,
+        array $keeperPublicKeys,
+        DateTimeImmutable $now
+    ): EscrowRecord {
+        $plain = $this->wrapUserPlain($record);
+        try {
+            EscrowVault::unwrapUserPlain($record->userId, $plain)->lock();
+            $escrowKey = substr($plain, 0, Primitives::KEY_LEN);
+        } finally {
+            Primitives::zeroize($plain);
+        }
+        try {
+            $sealed = $this->sealEscrowKey($escrowKey, $adminPublicKeyB64, $now, $keeperPublicKeys, $record->createdAt, $record->revision);
+        } finally {
+            Primitives::zeroize($escrowKey);
+        }
+        $sealed['unlocked']->lock();
+        return $sealed['record'];
+    }
+
+    /**
+     * $escrowKey wrapped under the master key and sealed to the administrator
+     * — and to the keeper, given its keys (createEscrow()).
+     *
+     * @param array{sign: string, box: string}|null $keeperPublicKeys
+     * @return array{record: EscrowRecord, unlocked: UnlockedEscrow}
+     */
+    private function sealEscrowKey(
+        #[\SensitiveParameter] string $escrowKey,
+        string $adminPublicKeyB64,
+        DateTimeImmutable $now,
+        ?array $keeperPublicKeys,
+        DateTimeImmutable $createdAt,
+        int $revision
+    ): array {
+        $seed     = null;
+        $escrowId = null;
+        $plain    = $escrowKey;
         try {
             if ($keeperPublicKeys !== null) {
                 $keeperPublicKeys = KeeperSeal::checkKeys($keeperPublicKeys);
@@ -143,7 +205,6 @@ final class UnlockedVault
                 ? new UnlockedEscrow(userId: $this->userId, escrowKey: $escrowKey)
                 : new UnlockedEscrow($this->userId, $escrowKey, $escrowId, $keeperPublicKeys, $seed);
         } finally {
-            Primitives::zeroize($escrowKey);
             Primitives::zeroize($plain);
             if ($seed !== null) {
                 Primitives::zeroize($seed);
@@ -155,9 +216,10 @@ final class UnlockedVault
             wrapAdmin: $keeperPublicKeys === null
                 ? $unlocked->sealToAdmin($adminPublicKeyB64)
                 : $unlocked->sealToKeeper($adminPublicKeyB64),
-            createdAt: $createdAt ?? $now,
+            createdAt: $createdAt,
             updatedAt: $now,
-            revision:  $revision
+            revision:  $revision,
+            adminKey:  AdminKey::fingerprint($adminPublicKeyB64)
         );
         return ['record' => $record, 'unlocked' => $unlocked];
     }
@@ -169,11 +231,27 @@ final class UnlockedVault
      */
     public function openEscrow(EscrowRecord $record): UnlockedEscrow
     {
+        $escrowKey = $this->wrapUserPlain($record);
+        try {
+            return EscrowVault::unwrapUserPlain($record->userId, $escrowKey);
+        } finally {
+            Primitives::zeroize($escrowKey);
+        }
+    }
+
+    /**
+     * The plaintext of wrap_user, under the master key: the escrow key, and
+     * its keeper binding when it has one (EscrowVault::unwrapUserPlain()).
+     *
+     * @throws RuntimeException if the record is another account's, or the wrap fails
+     */
+    private function wrapUserPlain(EscrowRecord $record): string
+    {
         if ($record->userId !== $this->userId) {
             throw new InvalidArgumentException('Session userId does not match escrow record');
         }
         try {
-            $escrowKey = Primitives::decryptAcrossFormats(
+            return Primitives::decryptAcrossFormats(
                 $record->wrapUser,
                 $this->key(),
                 EscrowVault::wrapAad($record->userId),
@@ -185,11 +263,6 @@ final class UnlockedVault
         } catch (RuntimeException $e) {
             throw new RuntimeException('Could not unwrap escrow with user master key', previous: $e);
         }
-        try {
-            return EscrowVault::unwrapUserPlain($record->userId, $escrowKey);
-        } finally {
-            Primitives::zeroize($escrowKey);
-        }
     }
 
     /**
@@ -199,11 +272,11 @@ final class UnlockedVault
      */
     public function escrowId(): string
     {
-        $pair = sodium_crypto_sign_seed_keypair($this->objectionSeed());
+        $seed = $this->objectionSeed();
         try {
-            return KeeperSeal::escrowIdFor(sodium_crypto_sign_publickey($pair));
+            return KeeperSeal::escrowIdOfSeed($seed);
         } finally {
-            Primitives::zeroize($pair);
+            Primitives::zeroize($seed);
         }
     }
 
@@ -219,19 +292,32 @@ final class UnlockedVault
         return $this->signEscrowToken(KeeperSeal::retirementMessage($this->escrowId(), $keeperPrint));
     }
 
+    /**
+     * The holder's consent to the read of this vault's escrow for $caseRef, at
+     * the keeper whose fingerprint is $keeperPrint (KeeperSeal::verifyConsent()).
+     * Only a session on the live vault signs one: neither an ObjectionKey nor
+     * an archive does.
+     */
+    public function signEscrowConsent(string $caseRef, string $keeperPrint): string
+    {
+        return $this->signEscrowToken(KeeperSeal::consentMessage($this->escrowId(), $caseRef, $keeperPrint));
+    }
+
     private function signEscrowToken(string $message): string
     {
-        $pair   = sodium_crypto_sign_seed_keypair($this->objectionSeed());
-        $secret = sodium_crypto_sign_secretkey($pair);
+        $seed = $this->objectionSeed();
         try {
-            return KeeperSeal::token($message, $secret);
+            return KeeperSeal::tokenOfSeed($message, $seed);
         } finally {
-            Primitives::zeroize($secret);
-            Primitives::zeroize($pair);
+            Primitives::zeroize($seed);
         }
     }
 
-    /** The same seed at every deposit and under every keeper: the holder objects to any box of the escrow. */
+    /**
+     * The same seed at every deposit and under every keeper: the holder objects
+     * to any box of the escrow. SelfDataGuard::openForObjection() draws it out
+     * of the session, into an ObjectionKey, before it wipes the master key.
+     */
     private function objectionSeed(): string
     {
         return hash_hmac('sha256', self::OBJECTION_SEED_TAG . $this->userId, $this->key(), true);

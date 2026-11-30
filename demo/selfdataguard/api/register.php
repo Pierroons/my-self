@@ -24,6 +24,8 @@ if (strlen($password) < UserVault::PASSWORD_MIN_LEN) {
 $baseNeuve = !$baseExiste;
 if ($baseNeuve) {
     $dataGuard = demo_base_neuve();
+} elseif (count($storage->accountIds('', DEMO_COMPTES_PAR_BASE)) >= DEMO_COMPTES_PAR_BASE) {
+    fail('This demo database holds ' . DEMO_COMPTES_PAR_BASE . ' accounts already — delete one, or come back once it expires', 429);
 }
 
 try {
@@ -36,6 +38,7 @@ try {
         }
         $dataGuard->setFields($session, $clean, $indexed);
     }
+    $baseNeuve && demo_creation_faite();
     ok(['userId' => $userId]);
 } catch (InvalidArgumentException | DuplicateIndexException $e) {
     // Une entrée refusée par la bibliothèque, ou un index tenu par un autre

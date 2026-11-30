@@ -4,12 +4,16 @@ declare(strict_types=1);
 
 namespace Pierroons\SelfDataGuard;
 
+use Closure;
 use DateTimeImmutable;
 use InvalidArgumentException;
 use LogicException;
 use Pierroons\SelfDataGuard\Crypto\LegacyCipherUnavailableException;
 use Pierroons\SelfDataGuard\Crypto\Primitives;
 use Pierroons\SelfDataGuard\Escrow\AdminKey;
+use Pierroons\SelfDataGuard\Escrow\CaseRef;
+use Pierroons\SelfDataGuard\Escrow\EscrowAdminException;
+use Pierroons\SelfDataGuard\Escrow\EscrowCeremony;
 use Pierroons\SelfDataGuard\Escrow\EscrowEnvelopeMismatchException;
 use Pierroons\SelfDataGuard\Escrow\EscrowExistsException;
 use Pierroons\SelfDataGuard\Escrow\EscrowFieldCrypter;
@@ -30,8 +34,17 @@ use Pierroons\SelfDataGuard\Storage\ErasesArchives;
 use Pierroons\SelfDataGuard\Storage\StorageInterface;
 use Pierroons\SelfDataGuard\Storage\TracesLostIndexes;
 use Pierroons\SelfDataGuard\Storage\UnreadableEscrowException;
+use Pierroons\SelfDataGuard\Throttle\Door;
+use Pierroons\SelfDataGuard\Throttle\Outcome;
+use Pierroons\SelfDataGuard\Throttle\Throttle;
 use Pierroons\SelfDataGuard\Vault\ArchivedVault;
+use Pierroons\SelfDataGuard\Pepper\Pepper;
+use Pierroons\SelfDataGuard\Pepper\PepperSource;
+use Pierroons\SelfDataGuard\Pepper\RemotePepperSource;
 use Pierroons\SelfDataGuard\Vault\Lock;
+use Pierroons\SelfDataGuard\Vault\LockPepper;
+use Pierroons\SelfDataGuard\Vault\ObjectionKey;
+use Pierroons\SelfDataGuard\Vault\PepperForms;
 use Pierroons\SelfDataGuard\Vault\ProfileSeal;
 use Pierroons\SelfDataGuard\Vault\RecoveryTicketException;
 use Pierroons\SelfDataGuard\Vault\StaleVaultException;
@@ -44,6 +57,7 @@ use Pierroons\SelfDataGuard\Vault\VaultGeneration;
 use Pierroons\SelfDataGuard\Vault\VaultNotFoundException;
 use Pierroons\SelfDataGuard\Vault\VaultRecord;
 use Pierroons\SelfDataGuard\Vault\VaultTamperedException;
+use Pierroons\SelfDataGuard\Vault\WrongSecretException;
 use RuntimeException;
 use Throwable;
 
@@ -52,10 +66,17 @@ use Throwable;
  *
  * Wraps the Vault + Fields + Storage layers behind a minimal API:
  *
- *     $dg = new SelfDataGuard($storage, $blindKey, sharedIndexes: ['phone']);
+ *     $dg = new SelfDataGuard(
+ *         $storage, $blindKey,
+ *         pepper: new LocalPepperFile('/etc/myself/pepper', $_SERVER['DOCUMENT_ROOT'] ?? ''),
+ *         forms: PepperForms::LayeredOnly,
+ *         throttle: $hostThrottle,               // or new NoThrottle(): the host brakes elsewhere
+ *         sharedIndexes: ['phone'],
+ *     );
  *
- *     // New user. Passwords are refused below UserVault::PASSWORD_MIN_LEN.
- *     $session = $dg->register('user-1', 'a-long-generated-password', 'memorized-secret', 'six word passphrase');
+ *     // New user. Passwords are refused below UserVault::PASSWORD_MIN_LEN; the
+ *     // memorized secret is the 64-hex fingerprint SelfRecover derives.
+ *     $session = $dg->register('user-1', 'a-long-generated-password', $fingerprint, 'six word passphrase');
  *     $dg->setFields($session, ['email' => 'a@b.c'], indexed: ['email']);
  *
  *     // Returning user
@@ -81,12 +102,17 @@ use Throwable;
 final class SelfDataGuard
 {
     private UserVault $vault;
+    private readonly LockPepper $pepper;
+    private bool $pepperChecked = false;
     private EscrowVault $escrow;
 
     /** @var array<string, true> */
     private array $shared = [];
 
     private readonly string $sealKey;
+
+    /** The key of the salt an unknown account or archive is derived under (vainSalt()). */
+    private readonly string $vainKey;
 
     /** @var array{sign: string, box: string}|null the public keys of the keeper this façade seals escrows to, once checked */
     private ?array $keeperKeys = null;
@@ -104,6 +130,11 @@ final class SelfDataGuard
     public const SETTING_FORMER_KEEPERS = 'selfdataguard.escrow-keeper-former';
     public const SETTING_FORGOTTEN_KEEPERS = 'selfdataguard.escrow-keeper-forgotten';
     public const SETTING_ESCROW_ADMIN   = 'selfdataguard.escrow-admin';
+    public const SETTING_PEPPER         = 'selfdataguard.pepper-check';
+    public const SETTING_PEPPER_PASS    = 'selfdataguard.pepper-pass';
+    public const SETTING_PEPPER_LOST    = 'selfdataguard.pepper-lost';
+    public const SETTING_LAYERED_ONLY   = 'selfdataguard.pepper-layered-only';
+    public const SETTING_PEPPER_PASS_LEFT = 'selfdataguard.pepper-pass-left';
 
     /**
      * The first façade opened on an empty database records there which
@@ -115,6 +146,27 @@ final class SelfDataGuard
      * adopts its key with adoptBlindKey(), which proves it first: a wrong key
      * recorded there would make every lookup miss in silence.
      *
+     * @param PepperSource $pepper where the pepper lives — a file out of the
+     *        database (LocalPepperFile), or another machine. wrap_pwd and
+     *        wrap_recov take it; the passphrase does not. The first façade on
+     *        an empty database records its check; a façade given another is
+     *        refused, and so is one on a database that holds vaults and never
+     *        recorded one, until the operator's pass (adoptPepper()). Checked
+     *        here, or at the first use for a RemotePepperSource.
+     * @param PepperForms $forms AcceptBare during an upgrade from 0.9.x,
+     *        LayeredOnly once it is declared over, and from the start on a new
+     *        installation: see PepperForms. The first façade under LayeredOnly
+     *        whose pepper is checked records the end of the upgrade in the
+     *        database, once the operator's pass left nothing bare behind it
+     *        and no inverse pass ran since: the pass lays nothing more after
+     *        it.
+     * @param Throttle $throttle the host's brake on the doors where a secret
+     *        from outside costs an Argon2id — loginWithPassword(),
+     *        loginWithMemorized(), recover(), openArchive(),
+     *        setLockWhileFrozen(), openForObjection(), pinArchiveEscrow().
+     *        Each attempt is
+     *        admitted before anything is read, then settled with what the
+     *        secret did. NoThrottle when the host brakes before the call.
      * @param list<string> $sharedIndexes the indexed fields several accounts may
      *        hold the same value of (a household phone). Every other indexed
      *        field names one account.
@@ -148,6 +200,9 @@ final class SelfDataGuard
     public function __construct(
         private readonly StorageInterface $storage,
         #[\SensitiveParameter] private readonly string $blindKey,
+        PepperSource $pepper,
+        PepperForms $forms,
+        private readonly Throttle $throttle,
         array $sharedIndexes = [],
         private readonly ?RecoveryTickets $tickets = null,
         private readonly ?EscrowKeeper $keeper = null,
@@ -202,8 +257,13 @@ final class SelfDataGuard
                 // Checked again at the first act that needs the keeper.
             }
         }
+        $this->pepper = new LockPepper($pepper, $forms);
+        if (!$pepper instanceof RemotePepperSource) {
+            $this->assertPepper();
+        }
         $this->sealKey = ProfileSeal::key($blindKey);
-        $this->vault   = new UserVault();
+        $this->vainKey = hash_hkdf('sha256', $blindKey, 32, 'selfdataguard/vain-salt');
+        $this->vault   = new UserVault(pepper: $this->pepper);
         $this->escrow  = new EscrowVault();
     }
 
@@ -295,6 +355,83 @@ final class SelfDataGuard
     }
 
     /**
+     * Record $adminPublicKey as the administrator key escrows are sealed to —
+     * the operator's act, and the only one that records it: no deposit does.
+     * Whoever records it proves they hold it: the passphrase unseals
+     * $sealedSecret, and the secret key it holds is the private half of
+     * $adminPublicKey (EscrowCeremony::proveAdminKey()). Adopting the key already recorded
+     * does nothing.
+     *
+     * A database that recorded another key refuses it: escrows sealed to the
+     * recorded one stay readable by its holder alone. On a database whose
+     * record was erased, the key adopted is the one every later deposit seals
+     * to; escrows sealed before keep the key their label names.
+     *
+     * @throws WrongSecretException     on a wrong passphrase
+     * @throws InvalidArgumentException on a sealed file or a public key that does not parse
+     * @throws EscrowAdminException     admin-not-the-pair, when the two files are two keys' halves;
+     *                                  admin-mismatch, when the database recorded another key — before or meanwhile
+     */
+    public static function adoptEscrowAdmin(
+        StorageInterface $storage,
+        string $sealedSecret,
+        #[\SensitiveParameter] string $passphrase,
+        string $adminPublicKey
+    ): void {
+        EscrowCeremony::proveAdminKey($sealedSecret, $passphrase, $adminPublicKey);
+        $print = AdminKey::fingerprint($adminPublicKey);
+        $held  = $storage->loadSetting(self::SETTING_ESCROW_ADMIN) ?? $storage->claimSetting(self::SETTING_ESCROW_ADMIN, $print);
+        if (!hash_equals($held, $print)) {
+            throw new EscrowAdminException(
+                'admin-mismatch',
+                "This database recorded the administrator key {$held}, not {$print}: nothing was changed"
+            );
+        }
+    }
+
+    /**
+     * Replace the administrator key the database recorded with $newPublicKey —
+     * the operator's act. $oldPublicKey must be the key recorded; the new one is
+     * proven as adoptEscrowAdmin() proves it. Every later deposit seals to the
+     * new key. What is sealed to the old one stays so — its label says so —
+     * until the operator's pass re-seals it (EscrowCeremony::resealToAdmin()),
+     * or, for a live escrow, its holder's next deposit: keep the old key until
+     * the pass leaves nothing under it.
+     *
+     * A change of key serves a change of its holder. It repairs no leak: a copy
+     * of the database taken before opens with the old key all the same.
+     *
+     * @throws WrongSecretException     on a wrong passphrase of the new key
+     * @throws InvalidArgumentException on a sealed file or a public key that does not parse
+     * @throws EscrowAdminException     admin-mismatch, when the database recorded none, another key than
+     *                                  $oldPublicKey, or changed it meanwhile; admin-not-the-pair for the new key's files
+     */
+    public static function changeEscrowAdmin(
+        StorageInterface $storage,
+        string $oldPublicKey,
+        string $sealedSecret,
+        #[\SensitiveParameter] string $passphrase,
+        string $newPublicKey
+    ): void {
+        $old  = AdminKey::fingerprint($oldPublicKey);
+        $new  = AdminKey::fingerprint($newPublicKey);
+        $held = $storage->loadSetting(self::SETTING_ESCROW_ADMIN);
+        if ($held === null || !hash_equals($held, $old)) {
+            throw new EscrowAdminException(
+                'admin-mismatch',
+                'This database recorded the administrator key ' . ($held ?? 'none') . ", not {$old}: nothing was changed"
+            );
+        }
+        EscrowCeremony::proveAdminKey($sealedSecret, $passphrase, $newPublicKey);
+        if (!hash_equals($old, $new) && !$storage->replaceSetting(self::SETTING_ESCROW_ADMIN, $old, $new)) {
+            throw new EscrowAdminException(
+                'admin-mismatch',
+                "The recorded administrator key changed meanwhile: it is no longer {$old}, and nothing was changed"
+            );
+        }
+    }
+
+    /**
      * Replace the keeper the database recorded — the operator's act. $from
      * joins the former keepers the database keeps a record of, so that a
      * façade and the ceremony given it still reach what is sealed to it: the
@@ -304,7 +441,9 @@ final class SelfDataGuard
      * records it. An escrow retired from a keeper never reads there again, so
      * $to is never a keeper a record of former or forgotten keepers lists —
      * replaced before, or given to a façade as former and written there by a
-     * deposit —, nor $from itself.
+     * deposit —, nor $from itself. A forgetFormerKeeper() of $to landing at
+     * the same time is seen: the keeper goes back to $from, and the act is
+     * refused.
      *
      * @throws InvalidArgumentException when $from is not the keeper the database
      *         recorded, $to is $from or a keeper the records list, a record of
@@ -346,6 +485,16 @@ final class SelfDataGuard
         if (!$storage->replaceSetting(self::SETTING_KEEPER, $fromPrint, $toPrint)) {
             throw new InvalidArgumentException('The recorded keeper changed meanwhile: it is no longer ' . $fromPrint);
         }
+        // forgetFormerKeeper() reads the keeper again once it has written the record of forgotten keepers; this
+        // reads that record again once the keeper is written: of two such acts at once, one sees the other.
+        if (in_array($toPrint, KeeperSeal::formerPrints($storage->loadSetting(self::SETTING_FORGOTTEN_KEEPERS), 'forgotten keepers'), true)) {
+            $storage->replaceSetting(self::SETTING_KEEPER, $toPrint, $fromPrint);
+            $storage->replaceSetting(self::SETTING_FORMER_KEEPERS, $written, $formerHeld ?? '[]');
+            throw new InvalidArgumentException(
+                "The keeper {$toPrint} was forgotten meanwhile (forgetFormerKeeper()): the database's keeper is "
+                . "{$fromPrint} again — change to a keeper this database never had"
+            );
+        }
     }
 
     /**
@@ -365,7 +514,9 @@ final class SelfDataGuard
      * Nothing else logs the act. Interrupted after the record of forgotten
      * keepers took $print, it leaves every deposit refused until called
      * again, which ends the act. Refused for the database's keeper: the
-     * operator changes first to a keeper this database never had.
+     * operator changes first to a keeper this database never had — and, once
+     * the forgotten record took $print, when a changeKeeper() to it landed at
+     * the same time.
      *
      * @throws InvalidArgumentException when the database records no former keeper
      *         $print, $print is the database's keeper, a record is unreadable,
@@ -397,12 +548,37 @@ final class SelfDataGuard
                 throw new InvalidArgumentException('The record of forgotten keepers changed meanwhile: nothing was changed');
             }
         }
+        // changeKeeper() reads the record of forgotten keepers again once it has written the keeper; this reads the
+        // keeper again once that record is written: of two such acts at once, one sees the other.
+        $keeperNow = $storage->loadSetting(self::SETTING_KEEPER);
+        if ($keeperNow !== null && hash_equals($keeperNow, $print)) {
+            throw new InvalidArgumentException(
+                "The database's keeper became {$print} meanwhile (changeKeeper()): the record of forgotten keepers took "
+                . 'it, and it is still among the former ones — change to a keeper this database never had, then call again'
+            );
+        }
         $kept = json_encode(array_values(array_diff($former, [$print])), JSON_THROW_ON_ERROR);
         if (!$storage->replaceSetting(self::SETTING_FORMER_KEEPERS, (string) $held, $kept)) {
             throw new InvalidArgumentException(
                 "The record of forgotten keepers took {$print}, and the record of former keepers changed meanwhile: it "
                 . 'is still there — call again to take it off'
             );
+        }
+    }
+
+    /**
+     * Field names and values are strings: an array key "5" is an integer to
+     * PHP, and a host that passes a form as it came would reach the cipher
+     * with one — refused here, before anything is written.
+     *
+     * @param array<mixed, mixed> $fields
+     */
+    private static function assertFieldMap(array $fields): void
+    {
+        foreach ($fields as $name => $value) {
+            if (!is_string($name) || !is_string($value)) {
+                throw new InvalidArgumentException('Field names and values are strings: a numeric name or a value of another type is refused');
+            }
         }
     }
 
@@ -437,6 +613,7 @@ final class SelfDataGuard
         #[\SensitiveParameter] ?string $memorized = null,
         #[\SensitiveParameter] ?string $passphrase = null
     ): UnlockedVault {
+        $this->assertPepper();
         if ($this->storage->vaultExists($userId)) {
             throw new VaultExistsException("User '{$userId}' already exists");
         }
@@ -455,27 +632,33 @@ final class SelfDataGuard
     }
 
     /**
-     * Authenticate by password. Returns an UnlockedVault for the session.
+     * Authenticate by password, behind the throttle. Returns an UnlockedVault
+     * for the session.
+     *
+     * An account that does not exist costs the derivation a wrong password
+     * costs: only the exception tells the two apart, and the host answers both
+     * alike.
      *
      * @throws Vault\WrongSecretException     on wrong password
      * @throws Vault\VaultNotFoundException   on missing user
+     * @throws Throttle\ThrottledException   when the throttle refuses, before anything is read
      */
     public function loginWithPassword(string $userId, #[\SensitiveParameter] string $password): UnlockedVault
     {
-        $record = $this->load($userId);
-        return $this->vault->unlockWithPassword($record, $password);
+        return $this->openThrottled(Door::LoginPassword, $userId, Lock::Password, $password)[1];
     }
 
     /**
-     * Authenticate by memorized secret (recovery flow).
+     * Authenticate by memorized secret (recovery flow), behind the throttle,
+     * as loginWithPassword() is.
      *
      * @throws Vault\WrongSecretException     on wrong secret
      * @throws Vault\VaultNotFoundException   on missing user
+     * @throws Throttle\ThrottledException   when the throttle refuses, before anything is read
      */
     public function loginWithMemorized(string $userId, #[\SensitiveParameter] string $memorized): UnlockedVault
     {
-        $record = $this->load($userId);
-        return $this->vault->unlockWithMemorized($record, $memorized);
+        return $this->openThrottled(Door::LoginMemorized, $userId, Lock::Memorized, $memorized)[1];
     }
 
     /**
@@ -490,12 +673,14 @@ final class SelfDataGuard
      *   - level 2/device, or a vault whose password wrap fell behind: any lock
      *                    the user can give, the current password, $newPassphrase null
      *
-     * On its own it is an Argon2id oracle with no rate limit. Call it right
-     * after SelfRecover has accepted a recovery, behind SelfRecover's own
-     * counters — or, for the catch-up after a device recovery, rate-limit it
-     * as the login is.
+     * Each call costs an Argon2id, behind the throttle as the logins are, and
+     * an account that does not exist costs the same. Call it right after
+     * SelfRecover has accepted a recovery: its counters are a second brake,
+     * on the secret it verified.
      *
      * $newPassphrase null keeps the passphrase wrap as it is.
+     *
+     * @throws VaultFrozenException when the vault is frozen — after the opening, which the throttle counts as a successful one
      */
     public function recover(
         string $userId,
@@ -504,11 +689,20 @@ final class SelfDataGuard
         #[\SensitiveParameter] string $newPassword,
         #[\SensitiveParameter] ?string $newPassphrase = null
     ): UnlockedVault {
-        $record  = $this->load($userId);
-        $session = $this->vault->unlock($record, $lock, $secret);
-        $record  = $this->vault->setLock($record, $session, Lock::Password, $newPassword);
+        [$record, $session] = $this->openThrottled(Door::Recover, $userId, $lock, $secret);
+        $record = $this->vault->setLock($record, $session, Lock::Password, $newPassword);
         if ($newPassphrase !== null) {
             $record = $this->vault->setLock($record, $session, Lock::Passphrase, $newPassphrase);
+        }
+        // Opened by the memorized secret, the session holds it: once the
+        // upgrade is over, wrap_recov takes the pepper into its Argon2id input
+        // too. A secret that is not the canonical fingerprint stays as sealed.
+        if (
+            $lock === Lock::Memorized && $this->pepper->forms === PepperForms::LayeredOnly
+            && preg_match('/^[0-9a-f]{64}$/D', $secret) === 1
+            && $this->pepper->formOf(Lock::Memorized, $record->wrapRecov, $userId, $record->userSalt) !== 'native'
+        ) {
+            $record = $this->vault->setLock($record, $session, Lock::Memorized, $secret);
         }
         $this->persist($record);
         return $session;
@@ -529,12 +723,15 @@ final class SelfDataGuard
      * @param UnlockedVault         $session  Active session
      * @param array<string, string> $fields   field_name => plaintext
      * @param array<string>         $indexed  Subset of $fields names to also index for lookup
+     * @throws InvalidArgumentException when a field name or a value is not a string — a numeric name included —,
+     *         before anything is written
      */
     public function setFields(UnlockedVault $session, array $fields, array $indexed = []): void
     {
         if ($fields === []) {
             return;
         }
+        self::assertFieldMap($fields);
         $this->currentRecord($session);
         $indexed = array_flip($indexed);
         $payload = [];
@@ -635,6 +832,46 @@ final class SelfDataGuard
         return true;
     }
 
+    /**
+     * Re-seal a lock of a FROZEN vault: the one write a freeze lets through,
+     * and only from an opening by the memorized secret, given here each time.
+     *
+     * SelfRecover freezes the vault a returning holder took back, until the
+     * arbiter closes the window. Whoever held the account meanwhile holds its
+     * password and its passphrase, not the holder's memorized secret: through
+     * any other lock, they would re-seal the memorized one to their profit
+     * before the arbiter looks. A session does not say which lock opened it;
+     * the secret is asked instead.
+     *
+     * Only the envelopes and the seal are written
+     * (StorageInterface::updateFrozenLocks()): fields, escrow and removeLock()
+     * stay refused. A holder who forgot the memorized secret re-seals nothing
+     * until unfreeze() — the password still opens the vault, SelfRecover's
+     * level 2 does not follow.
+     *
+     * Behind the throttle, as recover() is. A vault that is not frozen is
+     * refused after the opening, so that whoever lacks the memorized secret
+     * is not told whether it is frozen.
+     *
+     * @throws WrongSecretException          the memorized secret does not open the vault
+     * @throws LogicException                the vault is not frozen: setLock() re-seals it from any session
+     * @throws Throttle\ThrottledException   when the throttle refuses, before anything is read
+     */
+    public function setLockWhileFrozen(
+        string $userId,
+        #[\SensitiveParameter] string $memorized,
+        Lock $lock,
+        #[\SensitiveParameter] string $secret
+    ): UnlockedVault {
+        [$record, $session] = $this->openThrottled(Door::SetLockWhileFrozen, $userId, Lock::Memorized, $memorized);
+        if ($this->storage->frozenState($userId) === null) {
+            throw new LogicException("The vault of '{$userId}' is not frozen: setLock() re-seals a lock from any session");
+        }
+        $sealed = $this->sealed($this->vault->setLock($record, $session, $lock, $secret));
+        $this->assertVaultPersisted($sealed, $this->storage->updateFrozenLocks($sealed));
+        return $session;
+    }
+
     // -- Re-enrolment and archives ---------------------------------------------
 
     /**
@@ -710,8 +947,7 @@ final class SelfDataGuard
      * the CURRENT vault. Old secrets are what may have leaked before a level-3
      * recovery: on their own, they must not reach the old data.
      *
-     * Each call costs an Argon2id and nothing here counts failures: the
-     * integrator rate-limits it as it does its login.
+     * Each call costs an Argon2id, behind the throttle as the logins are.
      *
      * The memorized lock of an archive taken at level 3 needs the SelfRecover
      * salt of that time, which level 3 replaced. Keep it — as a field of the
@@ -719,6 +955,7 @@ final class SelfDataGuard
      *
      * @throws StaleVaultException    if $current is not a session on the live vault
      * @throws VaultNotFoundException if this userId has no such archive
+     * @throws Throttle\ThrottledException when the throttle refuses, before anything is read
      */
     public function openArchive(
         UnlockedVault $current,
@@ -726,16 +963,20 @@ final class SelfDataGuard
         Lock $lock,
         #[\SensitiveParameter] string $oldSecret
     ): UnlockedArchive {
-        $this->currentRecord($current);
-        $archive = $this->storage->loadArchive($current->userId, $archiveId)
-            ?? throw new VaultNotFoundException("No archive '{$archiveId}' for this account");
-        $this->assertSameUser($current->userId, $archive->record->userId);
-        [$opslimit, $memlimit] = [$archive->kdfOpslimit, $archive->kdfMemlimit];
-        if ($archive->record->profileSeal !== null || ProfileSeal::expected($archive->record)) {
-            [$opslimit, $memlimit] = $this->vouchedProfile($archive->record, $opslimit, $memlimit);
-        }
-        $session = $this->vault->unlock($archive->record, $lock, $oldSecret, $opslimit, $memlimit);
-        return new UnlockedArchive($archive, $session, $current->generation());
+        return $this->throttled(Door::OpenArchive, $current->userId, function () use ($current, $archiveId, $lock, $oldSecret): UnlockedArchive {
+            $this->currentRecord($current);
+            // An archive that does not exist costs the derivation of a wrong secret: the time does not tell it.
+            $archive = $this->orInVain(fn (): ArchivedVault => $this->storage->loadArchive($current->userId, $archiveId)
+                ?? throw new VaultNotFoundException("No archive '{$archiveId}' for this account"), $current->userId, $lock, $oldSecret, $archiveId);
+            $this->assertSameUser($current->userId, $archive->record->userId);
+            [$opslimit, $memlimit] = [$archive->kdfOpslimit, $archive->kdfMemlimit];
+            if ($archive->record->profileSeal !== null || ProfileSeal::expected($archive->record)) {
+                [$opslimit, $memlimit] = $this->vouchedProfile($archive->record, $opslimit, $memlimit);
+            }
+            $session = $this->vault->unlock($archive->record, $lock, $oldSecret, $opslimit, $memlimit);
+            $openedFrom = $current->generation();
+            return self::inScope(UnlockedArchive::class, static fn (): UnlockedArchive => new UnlockedArchive($archive, $session, $openedFrom));
+        });
     }
 
     /**
@@ -875,8 +1116,9 @@ final class SelfDataGuard
      * Freeze the live vault $generation names: it keeps opening and reading,
      * and every write refuses with VaultFrozenException — fields, escrow,
      * locks, deletion, re-enrolment, the erasure of the account — until
-     * unfreeze(). SelfRecover freezes the vault a returning holder took back,
-     * until the arbiter closes that window.
+     * unfreeze(), but one: setLockWhileFrozen() re-seals a lock from an
+     * opening by the memorized secret. SelfRecover freezes the vault a
+     * returning holder took back, until the arbiter closes that window.
      *
      * @param string $by who froze it, as the caller names them (an arbiter, a case)
      * @return bool true if this call froze it; false if it was frozen already, by whoever froze it first
@@ -1182,15 +1424,19 @@ final class SelfDataGuard
      * asked or does not take the retirement.
      *
      * wrap_admin is sealed to $adminPublicKey at each deposit, and, with a
-     * keeper, sealed again to it. The first deposit records which key; a
-     * deposit given another is refused — it would take every compartment it
-     * touches from the administrator who holds the recorded one. The key
-     * changes by StorageInterface::replaceSetting(), the operator's act.
+     * keeper, sealed again to it; the escrow is labelled with its fingerprint.
+     * $adminPublicKey is the key the operator recorded (adoptEscrowAdmin()): a
+     * deposit records nothing, and one given another key is refused — it would
+     * take every compartment it touches from the administrator who holds the
+     * recorded one.
      *
      * These fields are the CONSENTED, admin-recoverable subset (e.g.
      * contact_secours) — kept in a sub-key distinct from the private zone.
      *
      * @param array<string, string> $fields field_name => plaintext
+     * @throws InvalidArgumentException when a field name or a value is not a string — a numeric name included —,
+     *         before anything is written
+     * @throws EscrowAdminException when the database recorded no administrator key, or another
      * @throws StaleEscrowException when other deposits kept landing between this one's read and its write
      * @throws VaultFrozenException when there is a former keeper and the vault is frozen
      * @throws EscrowKeeperException keeper-mismatch — a recorded former keeper not given, a forgotten one given, a
@@ -1208,6 +1454,7 @@ final class SelfDataGuard
         if ($fields === []) {
             return;
         }
+        self::assertFieldMap($fields);
         $this->currentRecord($session);
         $this->deposit($session, $adminPublicKey, $fields);
     }
@@ -1267,6 +1514,106 @@ final class SelfDataGuard
     }
 
     /**
+     * The objection key of the live vault of $userId — or of its archive
+     * $archiveId —, opened by one of its secrets without a session, whatever
+     * the seal says (ObjectionKey). escrowReads() and objectToEscrowRead()
+     * take it in place of a session; nothing that reads or writes a field
+     * does. The vault row and its escrow row are read, nothing of the account
+     * is written, and the master key is wiped before the key is handed out.
+     *
+     * It is the holder's door when no session opens: a vault whose seal no
+     * longer holds — its profile or an envelope changed in the database —, or
+     * an archive after a level 3 they did not ask for, whose current vault is
+     * someone else's. The seal names the profile to derive under; when it
+     * does not hold, each published profile is tried, never the one the row
+     * names.
+     *
+     * Each call costs an Argon2id for each profile tried, behind the throttle;
+     * an account or an archive that does not exist costs one all the same.
+     * Whoever holds a secret of the vault or of the archive, an old one
+     * included, objects with it to every read of that escrow: an objection
+     * blocks a read, and reads nothing.
+     *
+     * @throws WrongSecretException   if the secret opens no envelope under the profiles tried
+     * @throws VaultNotFoundException if this userId has no live vault, or no such archive
+     * @throws Throttle\ThrottledException when the throttle refuses, before anything is read
+     */
+    public function openForObjection(
+        string $userId,
+        Lock $lock,
+        #[\SensitiveParameter] string $secret,
+        ?string $archiveId = null
+    ): ObjectionKey {
+        [$session, $escrow] = $this->openForEscrow(Door::Objection, $userId, $archiveId, $lock, $secret);
+        try {
+            $escrowId = $session->escrowId();
+            $open     = $archiveId === null
+                ? fn (EscrowRecord $r): UnlockedEscrow => $this->escrow->unlockAsUser($r, $session)
+                : static fn (EscrowRecord $r): UnlockedEscrow => $session->openEscrow($r);
+            [$pinned, $row, $box] = $this->rowOf($escrow, $open, $escrowId);
+            $seed = self::inScope(UnlockedVault::class, static fn (): string => $session->objectionSeed());
+            return self::inScope(ObjectionKey::class, static fn (): ObjectionKey => new ObjectionKey($userId, $archiveId, $seed, $pinned, $row, $box));
+        } finally {
+            $session->lock();
+        }
+    }
+
+    /**
+     * Seal the escrow of archive $archiveId to the façade's keeper, under the
+     * archive's own objection key, from one of its old secrets — without a
+     * session on the current vault, which after a level 3 the holder did not
+     * ask for is someone else's. The escrow key stays, and the fields with it:
+     * an escrow the operator's pass sealed to the keeper, or one sealed to the
+     * administrator alone, becomes the holder's to object to. The view of the
+     * archive is then established, an objection goes through, and a read
+     * objected to is refused once due.
+     *
+     * The archive is opened as openForObjection() opens it, behind the
+     * throttle. The administrator key must be the one the operator recorded,
+     * as for a deposit.
+     *
+     * A copy of the database taken before keeps the box of before: a read
+     * announced from it is neither shown nor opposable — the keeper is asked
+     * about the archive's escrowId, not the one the operator's pass drew.
+     *
+     * False when there is nothing to do: no keeper, no escrow, or one already
+     * pinned to a keeper — this façade's or a former one.
+     *
+     * @throws EscrowAdminException when $adminPublicKey is not the one the database recorded, or none is
+     * @throws EscrowEnvelopeMismatchException when the escrow of the archive does not parse or does not open
+     * @throws WrongSecretException   if the old secret opens no envelope of the archive
+     * @throws VaultNotFoundException if this userId has no such archive
+     * @throws Throttle\ThrottledException when the throttle refuses, before anything is read
+     */
+    public function pinArchiveEscrow(
+        string $userId,
+        string $archiveId,
+        Lock $lock,
+        #[\SensitiveParameter] string $oldSecret,
+        string $adminPublicKey
+    ): bool {
+        if (!$this->hasKeeper()) {
+            return false;
+        }
+        [$session, $escrow] = $this->openForEscrow(Door::PinArchive, $userId, $archiveId, $lock, $oldSecret);
+        try {
+            [, $row] = $this->rowOf($escrow, static fn (EscrowRecord $r): UnlockedEscrow => $session->openEscrow($r), $session->escrowId());
+            if ($row === 'unreadable' || $row === 'escrow-replaced') {
+                throw $this->mismatch($userId);
+            }
+            if ($row !== 'not-keeper-sealed' && $row !== 'not-pinned') {
+                return false;
+            }
+            $this->assertEscrowAdmin($adminPublicKey);
+            $pinned = $session->pinEscrow($escrow, $adminPublicKey, (array) $this->keeperKeys(), new DateTimeImmutable());
+            $this->storage->replaceArchiveEscrow($userId, $archiveId, $pinned);
+            return true;
+        } finally {
+            $session->lock();
+        }
+    }
+
+    /**
      * What the keepers released of this account's escrow, and what they hold
      * announced, as they sign it for this session — read when the holder opens
      * their vault. The keepers are asked about the escrowId the session
@@ -1307,10 +1654,19 @@ final class SelfDataGuard
      *     from a backup or rewritten;
      *   - `no-keeper`: the façade was given none, and the row pins one;
      *   - `reads`, `pending`: what every keeper that answered attests, each
-     *     entry naming its keeper by fingerprint — under `established`, and
-     *     under every reason above that asked the keepers: a keeper that cannot
-     *     be asked does not hide what the others attest. `pending` leaves out a
-     *     keeper that retired the escrow;
+     *     entry naming its keeper by fingerprint, and its box by
+     *     KeeperSeal::boxPrint() — '' from a keeper that names none —, under
+     *     `established`, and under every reason above that asked the keepers:
+     *     a keeper that cannot be asked does not hide what the others attest.
+     *     `pending` leaves out a keeper that retired the escrow. A keeper
+     *     announces each box on its own: a read of the same case lists once
+     *     per box;
+     *   - `consents`: the cases the holder consented to, as each keeper that
+     *     answered attests them (consentToEscrowRead()), `{case, at, keeper}`;
+     *   - `box`: the KeeperSeal::boxPrint() of the box the row holds, null
+     *     when it holds none sealed to a keeper — an entry of another box was
+     *     read from a deposit made before, an archive's row, or a copy of the
+     *     database;
      *   - `unanswered`: every keeper that could not be asked, or whose
      *     attestation does not verify, `{keeper, reason}` with its own reason.
      *     The top-level `reason` is `retired` or `escrow-replaced` when one
@@ -1324,43 +1680,51 @@ final class SelfDataGuard
      *     refused while a former keeper cannot be asked, and while the row does
      *     not open its fields (EscrowEnvelopeMismatchException) — a row put
      *     back from a backup without them. False for an absent row — there is
-     *     nothing to re-seal —, for a row that does not parse or open, for an
-     *     archive, and for a row that pins the façade's own keeper, retired
-     *     there or not: no re-sealing changes it.
+     *     nothing to re-seal —, for a row that does not parse or open, and for
+     *     a row that pins the façade's own keeper, retired there or not: no
+     *     re-sealing changes it. For an archive, it says pinArchiveEscrow()
+     *     has something to do: a row that pins no keeper.
      *
      * A release is the keeper handing the inner box back: the read that
      * follows may still fail — a wrong passphrase —, and is listed all the
      * same. A vault that refuses every session — rewritten in the database —
-     * gives neither this view nor an objection until the operator repairs it;
-     * an outage of the storage comes out of both as it is. A field rewritten
-     * alone leaves the view as the row says: reading the fields refuses.
+     * gives neither this view nor an objection until the operator repairs it
+     * — openForObjection() gives both from a secret —; an outage of the
+     * storage comes out of both as it is. A field rewritten alone leaves the
+     * view as the row says: reading the fields refuses.
      *
-     * @return array{established: bool, reason: ?string, keeper: ?string, pinned: bool,
-     *               reads: list<array{case: string, seq: int, at: int, keeper: string}>,
-     *               pending: list<array{case: string, due: int, objected: bool, keeper: string}>,
+     * An ObjectionKey is taken in place of a session, of the live vault or of
+     * an archive: the row is then the one its opening read.
+     *
+     * @return array{established: bool, reason: ?string, keeper: ?string, pinned: bool, box: ?string,
+     *               reads: list<array{case: string, seq: int, at: int, box: string, keeper: string}>,
+     *               pending: list<array{case: string, due: int, objected: bool, box: string, keeper: string}>,
+     *               consents: list<array{case: string, at: int, keeper: string}>,
      *               unanswered: list<array{keeper: string, reason: string}>, reseal: bool}
      */
-    public function escrowReads(UnlockedVault $session): array
+    public function escrowReads(UnlockedVault|ObjectionKey $session): array
     {
+        if ($session instanceof ObjectionKey) {
+            return $this->readsOf(self::rowAtOpening($session), $session->archiveId !== null, $session->escrowId());
+        }
         $this->currentRecord($session);
         $escrowId = $session->escrowId();
-        $record   = $this->rowRecord($session->userId);
-        if ($record === null && $this->storage->loadEscrowFields($session->userId) !== []) {
-            // A first deposit can land between the two reads: only a row still absent is one deleted.
-            $record = $this->rowRecord($session->userId) ?? false;
-        }
-        return $this->readsOf($record, fn (EscrowRecord $r): UnlockedEscrow => $this->escrow->unlockAsUser($r, $session), false, $escrowId);
+        $row      = $this->rowOf($this->liveRow($session->userId), fn (EscrowRecord $r): UnlockedEscrow => $this->escrow->unlockAsUser($r, $session), $escrowId);
+        return $this->readsOf($row, false, $escrowId);
     }
 
     /**
      * escrowReads() for the escrow of an archive opened with one of its old
-     * locks. `reseal` is always false: no act re-seals an archive's escrow. An
-     * escrow the archive keeps and that does not parse reads as a live row
-     * that does not: `escrow-replaced`, the keepers asked all the same.
+     * locks. `reseal` says pinArchiveEscrow() would seal it under the
+     * archive's objection key: a row that pins no keeper. An escrow the
+     * archive keeps and that does not parse reads as a live row that does
+     * not: `escrow-replaced`, the keepers asked all the same.
      */
     public function archiveEscrowReads(UnlockedArchive $opened): array
     {
-        return $this->readsOf($this->archiveEscrow($opened->archive), fn (EscrowRecord $r): UnlockedEscrow => $opened->openEscrow($r), true, $opened->escrowId());
+        $escrowId = $opened->escrowId();
+        $row      = $this->rowOf($this->archiveEscrow($opened->archive), fn (EscrowRecord $r): UnlockedEscrow => $opened->openEscrow($r), $escrowId);
+        return $this->readsOf($row, true, $escrowId);
     }
 
     /**
@@ -1376,9 +1740,24 @@ final class SelfDataGuard
      * all, when one could not be asked or did not record it — reason
      * `objection-partial` when others did, the message naming both —, or when
      * none holds it.
+     *
+     * It takes any case reference an attestation can carry — UTF-8, the empty one
+     * included (CaseRef::assertObjectable()) —, whatever its length or its characters:
+     * InvalidArgumentException otherwise, before any keeper is asked. An
+     * objection to a case covers each of its comparisons, "‹case›#cmp-‹n›"
+     * (EscrowCeremony::COMPARISON).
+     *
+     * An ObjectionKey is taken in place of a session, of the live vault or of
+     * an archive (openForObjection()).
      */
-    public function objectToEscrowRead(UnlockedVault $session, string $caseRef): void
+    public function objectToEscrowRead(UnlockedVault|ObjectionKey $session, string $caseRef): void
     {
+        CaseRef::assertObjectable($caseRef);
+        if ($session instanceof ObjectionKey) {
+            [$pinned] = self::rowAtOpening($session);
+            $this->objectAt($pinned, $session->escrowId(), $caseRef, $session->signEscrowObjection($caseRef));
+            return;
+        }
         $this->currentRecord($session);
         $escrowId = $session->escrowId();
         [$pinned] = $this->rowOf($this->rowRecord($session->userId), fn (EscrowRecord $r): UnlockedEscrow => $this->escrow->unlockAsUser($r, $session), $escrowId);
@@ -1390,13 +1769,64 @@ final class SelfDataGuard
      * old locks: an archive's read waits the delay like any other, and its
      * objection key derives from the archived vault's own master key — an
      * escrow the archive keeps and that does not parse is objected to all the
-     * same, at every keeper.
+     * same, at every keeper. It takes the same case references.
      */
     public function objectToArchiveEscrowRead(UnlockedArchive $opened, string $caseRef): void
     {
+        CaseRef::assertObjectable($caseRef);
         $escrowId = $opened->escrowId();
         [$pinned] = $this->rowOf($this->archiveEscrow($opened->archive), fn (EscrowRecord $r): UnlockedEscrow => $opened->openEscrow($r), $escrowId);
         $this->objectAt($pinned, $escrowId, $caseRef, $opened->signEscrowObjection($caseRef));
+    }
+
+    /**
+     * The holder's consent to the read of this vault's escrow for case
+     * $caseRef: signed from the session under the escrow's objection key, for
+     * the keeper the escrow answers to — the first of the keepers
+     * escrowReads() asks — and sent to it, whether the case is announced yet
+     * or not. A ceremony whose arbiter answers Verdict::OpenWithConsent reads
+     * the consent in that keeper's attestation before the keeper hands the box
+     * back; the administrator, who holds no objection key, cannot sign one in
+     * the holder's place. It lifts no objection.
+     *
+     * Only a session on the live vault consents: an archive's escrow, or an
+     * ObjectionKey, has no consent to give. Throws RuntimeException when the
+     * façade was given no keeper — nothing off the machine would verify the
+     * consent —; EscrowKeeperException keeper-mismatch, before any keeper is
+     * asked, when the façade's keeper is not the recorded one or the record of
+     * former keepers is unreadable; the reason of a keeper that cannot be
+     * asked; keeper-failed when it does not record the consent.
+     *
+     * A consent serves the escrow row as it stands: one that serves no read is
+     * refused before any keeper is asked, under the reason the view gives the
+     * row — absent, unreadable, not-keeper-sealed (the administrator opens it
+     * alone: no keeper asks for a consent), not-pinned (the operator's pass
+     * sealed it to the keeper, and the holder's next deposit pins it), or
+     * escrow-replaced. Its reach: this case and its comparisons, at the keeper
+     * the consent names, whatever box of this escrow is read, with no due
+     * date; it follows the escrow into an archive. Listing the archives opens nothing, and asks for no consent.
+     */
+    public function consentToEscrowRead(UnlockedVault $session, string $caseRef): void
+    {
+        CaseRef::assert($caseRef);
+        if (!$this->hasKeeper()) {
+            throw new RuntimeException('This façade was given no keeper: nothing off this machine would verify the consent');
+        }
+        $this->currentRecord($session);
+        $escrowId = $session->escrowId();
+        [$pinned, $row] = $this->rowOf($this->rowRecord($session->userId), fn (EscrowRecord $r): UnlockedEscrow => $this->escrow->unlockAsUser($r, $session), $escrowId);
+        if ($row !== null) {
+            throw new EscrowKeeperException($row, "The escrow row is {$row}: a consent to case '{$caseRef}' would serve no read, and none is sent");
+        }
+        $head     = $this->keepersOf($pinned)[0];
+        if ($head['reason'] !== null) {
+            throw new EscrowKeeperException($head['reason'], "The keeper {$head['print']} cannot be asked: the consent is not recorded");
+        }
+        try {
+            $head['keeper']->consent($escrowId, $caseRef, $session->signEscrowConsent($caseRef, $head['print']));
+        } catch (Throwable $e) {
+            throw new EscrowKeeperException('keeper-failed', "The keeper {$head['print']} did not record the consent to case '{$caseRef}'", $e);
+        }
     }
 
     /**
@@ -1414,7 +1844,7 @@ final class SelfDataGuard
      * access to this compartment.
      *
      * @throws \Pierroons\SelfDataGuard\Escrow\StaleEscrowException when another request re-sealed it after this one read it
-     * @throws InvalidArgumentException when $adminPublicKey is not the one the database recorded
+     * @throws EscrowAdminException when $adminPublicKey is not the one the database recorded, or none is
      * @throws EscrowEnvelopeMismatchException when the escrow row does not parse, or, without a keeper, does not open
      */
     public function rebindEscrowAdmin(UnlockedVault $session, string $adminPublicKey): bool
@@ -1445,7 +1875,7 @@ final class SelfDataGuard
     /**
      * Decrypt escrow fields as the USER (daily access) via the active session.
      *
-     * @param array<string> $fieldNames Empty = all escrow fields
+     * @param array<string> $fieldNames Empty = all escrow fields: the holder's own
      * @return array<string, string>    field_name => plaintext
      * @throws EscrowEnvelopeMismatchException when the escrow row does not open its fields, or was deleted while
      *         they stayed
@@ -1453,13 +1883,14 @@ final class SelfDataGuard
     public function getEscrowFieldsAsUser(UnlockedVault $session, array $fieldNames = []): array
     {
         $this->currentRecord($session);
-        $read = $this->snapshot($session->userId, $fieldNames);
+        $names = $fieldNames === [] ? null : array_values($fieldNames);
+        $read  = $this->snapshot($session->userId, $names);
         if ($read === null) {
             if ($this->storage->loadEscrowFields($session->userId) === []) {
                 return [];
             }
             // As in escrowReads(): only a row still absent is one deleted.
-            $read = $this->snapshot($session->userId, $fieldNames) ?? throw $this->mismatch($session->userId);
+            $read = $this->snapshot($session->userId, $names) ?? throw $this->mismatch($session->userId);
         }
         return $this->openFields($session, ...$read);
     }
@@ -1506,10 +1937,10 @@ final class SelfDataGuard
      * EscrowSnapshot::read(), a row that does not parse raised as one that
      * does not open its fields.
      *
-     * @param list<string> $fieldNames
+     * @param list<string>|null $fieldNames null for every field
      * @return array{0: EscrowRecord, 1: array<string, string>}|null
      */
-    private function snapshot(string $userId, array $fieldNames = []): ?array
+    private function snapshot(string $userId, ?array $fieldNames = null): ?array
     {
         try {
             return EscrowSnapshot::read($this->storage, $userId, $fieldNames);
@@ -1535,15 +1966,34 @@ final class SelfDataGuard
     }
 
     /**
+     * The escrow row of the live vault of $userId, as rowRecord() reads it —
+     * and false for a row absent while its fields stayed: deleted. A first
+     * deposit can land between the two reads: only a row still absent is one
+     * deleted.
+     */
+    private function liveRow(string $userId): EscrowRecord|false|null
+    {
+        $record = $this->rowRecord($userId);
+        if ($record === null && $this->storage->loadEscrowFields($userId) !== []) {
+            $record = $this->rowRecord($userId) ?? false;
+        }
+        return $record;
+    }
+
+    /**
      * $fields deposited over the escrow under a new key, in one write; the
      * first deposit too, so that a rotation landing meanwhile is not written
      * over. Redone when another deposit landed between the read and the write.
+     * The administrator key is checked against the one recorded at each
+     * attempt, after the read, and again once a first escrow is created: a
+     * change of key and its pass landing meanwhile refuse the deposit instead
+     * of letting it seal to the old key — a pass that ran before the row was
+     * written did not see it.
      *
      * @param array<string, string> $fields field_name => plaintext
      */
     private function deposit(UnlockedVault $session, string $adminPublicKey, array $fields): void
     {
-        $this->assertEscrowAdmin($adminPublicKey);
         $keys    = $this->keeperKeys();
         $retired = $keys === null;
         for ($attempt = 1; ; $attempt++) {
@@ -1553,6 +2003,7 @@ final class SelfDataGuard
                 );
             }
             $read = $this->snapshot($session->userId);
+            $this->assertEscrowAdmin($adminPublicKey);
             if ($read === null) {
                 if ($this->storage->loadEscrowFields($session->userId) !== []) {
                     if ($this->snapshot($session->userId) !== null) {
@@ -1574,6 +2025,7 @@ final class SelfDataGuard
                 }
                 $read = $this->snapshot($session->userId)
                     ?? throw new RuntimeException("The escrow of '{$session->userId}' was created, then is gone");
+                $this->assertEscrowAdmin($adminPublicKey);
             }
             [$record, $ciphertexts] = $read;
             $kept = $this->openFields($session, $record, $ciphertexts);
@@ -1600,19 +2052,31 @@ final class SelfDataGuard
     }
 
     /**
-     * $adminPublicKey is the one the database seals escrows to: recorded at the
-     * first deposit, compared at every one after.
+     * $adminPublicKey is the one the database seals escrows to, as the operator
+     * recorded it (adoptEscrowAdmin()). Nothing here records it: a key a
+     * deposit recorded would be whichever the first deposit was given — on a
+     * database whose record was erased too.
+     *
+     * @throws EscrowAdminException admin-unrecorded, or admin-mismatch
      */
     private function assertEscrowAdmin(string $adminPublicKey): void
     {
-        $print = substr(hash('sha256', "selfdataguard/escrow-admin/v1\0" . EscrowVault::decodePublicKey($adminPublicKey)), 0, 32);
-        $held  = $this->storage->loadSetting(self::SETTING_ESCROW_ADMIN)
-            ?? $this->storage->claimSetting(self::SETTING_ESCROW_ADMIN, $print);
+        $print = AdminKey::fingerprint($adminPublicKey);
+        $held  = $this->storage->loadSetting(self::SETTING_ESCROW_ADMIN);
+        if ($held === null) {
+            throw new EscrowAdminException(
+                'admin-unrecorded',
+                "This database recorded no administrator key, and this call was given {$print}: nothing is sealed. The "
+                . 'operator records it, proving it holds the key — SelfDataGuard::adoptEscrowAdmin(), or '
+                . '`php bin/escrow-ceremony.php adopt-admin`'
+            );
+        }
         if (!hash_equals($held, $print)) {
-            throw new InvalidArgumentException(
+            throw new EscrowAdminException(
+                'admin-mismatch',
                 "Escrows here are sealed to the administrator key {$held}, and this call was given {$print}: each "
                 . 'deposit re-seals the compartment to the key it is given, so another would take it from the '
-                . 'administrator who holds the recorded one. The key changes by StorageInterface::replaceSetting()'
+                . 'administrator who holds the recorded one'
             );
         }
     }
@@ -1904,8 +2368,9 @@ final class SelfDataGuard
      * What $keeper signs for escrow $escrowId, verified under $keys.
      *
      * @param array{sign: string, box: string} $keys
-     * @return array{releases: list<array{case: string, seq: int, at: int}>,
-     *               pending: list<array{case: string, due: int, objected: bool}>, retired: bool}
+     * @return array{releases: list<array{case: string, seq: int, at: int, box: string}>,
+     *               pending: list<array{case: string, due: int, objected: bool, box: string}>, retired: bool,
+     *               consents: list<array{case: string, at: int}>}
      * @throws EscrowKeeperException keeper-unreachable, or the reason of KeeperAttestationException
      */
     private function attestAt(EscrowKeeper $keeper, array $keys, string $escrowId): array
@@ -1927,26 +2392,30 @@ final class SelfDataGuard
      * The keys $record pins to escrow $escrowId, and the state of the row when
      * it pins none: absent, not-keeper-sealed, not-pinned, escrow-replaced, or
      * unreadable — a row that does not open, or $record false: one that does
-     * not parse, or one absent while its fields stayed (escrowReads()).
+     * not parse, or one absent while its fields stayed (escrowReads()) —,
+     * and the KeeperSeal::boxPrint() of the box a keeper-sealed row holds.
      *
      * @param callable(EscrowRecord): UnlockedEscrow $open
-     * @return array{0: ?array{sign: string, box: string}, 1: ?string}
+     * @return array{0: ?array{sign: string, box: string}, 1: ?string, 2: ?string}
      */
-    private function rowOf(EscrowRecord|false|null $record, callable $open, string $escrowId): array
+    private function rowOf(EscrowRecord|false|null $record, #[\SensitiveParameter] callable $open, string $escrowId): array
     {
+        $box = $record instanceof EscrowRecord && EscrowVault::isKeeperSealed($record)
+            ? KeeperSeal::boxPrint(KeeperSeal::outerOf($record->wrapAdmin))
+            : null;
         if ($record === null) {
-            return [null, 'absent'];
+            return [null, 'absent', $box];
         }
         if ($record === false) {
-            return [null, 'unreadable'];
+            return [null, 'unreadable', $box];
         }
         if (!EscrowVault::isKeeperSealed($record)) {
-            return [null, 'not-keeper-sealed'];
+            return [null, 'not-keeper-sealed', $box];
         }
         try {
             $unlocked = $open($record);
         } catch (Throwable) {
-            return [null, 'unreadable'];
+            return [null, 'unreadable', $box];
         }
         try {
             $rowId = (string) $unlocked->escrowId;
@@ -1955,9 +2424,9 @@ final class SelfDataGuard
             $unlocked->lock();
         }
         if ($keys === null) {
-            return [null, 'not-pinned'];
+            return [null, 'not-pinned', $box];
         }
-        return hash_equals($rowId, $escrowId) ? [$keys, null] : [null, 'escrow-replaced'];
+        return hash_equals($rowId, $escrowId) ? [$keys, null, $box] : [null, 'escrow-replaced', $box];
     }
 
     /**
@@ -2014,14 +2483,13 @@ final class SelfDataGuard
      * announced. A keeper that cannot be asked does not hide what the others
      * attest: the view is then not established, names it, and lists the rest.
      *
-     * @param EscrowRecord|false|null $record false: a row that does not parse, or one absent while its fields stayed
-     * @param callable(EscrowRecord): UnlockedEscrow $open
+     * @param array{0: ?array{sign: string, box: string}, 1: ?string, 2: ?string} $rowState what rowOf() said of the row
      * @return array<string, mixed> see escrowReads()
      */
-    private function readsOf(EscrowRecord|false|null $record, callable $open, bool $archive, string $escrowId): array
+    private function readsOf(array $rowState, bool $archive, string $escrowId): array
     {
-        $out = ['established' => false, 'reason' => null, 'keeper' => null, 'pinned' => false, 'reads' => [], 'pending' => [], 'unanswered' => [], 'reseal' => false];
-        [$pinned, $row] = $this->rowOf($record, $open, $escrowId);
+        $out = ['established' => false, 'reason' => null, 'keeper' => null, 'pinned' => false, 'box' => $rowState[2], 'reads' => [], 'pending' => [], 'consents' => [], 'unanswered' => [], 'reseal' => false];
+        [$pinned, $row] = $rowState;
         if ($pinned !== null) {
             $out = ['pinned' => true, 'keeper' => KeeperSeal::fingerprint($pinned)] + $out;
         }
@@ -2040,6 +2508,7 @@ final class SelfDataGuard
         }
         $reads       = [];
         $pending     = [];
+        $consents    = [];
         $missing     = [];
         $headRetired = false;
         foreach ($keepers as $i => $k) {
@@ -2053,7 +2522,8 @@ final class SelfDataGuard
                 continue;
             }
             $from  = static fn (array $entry): array => $entry + ['keeper' => $k['print']];
-            $reads = [...$reads, ...array_map($from, $view['releases'])];
+            $reads    = [...$reads, ...array_map($from, $view['releases'])];
+            $consents = [...$consents, ...array_map($from, $view['consents'])];
             if (!$view['retired']) {
                 $pending = [...$pending, ...array_map($from, $view['pending'])];
             }
@@ -2064,8 +2534,11 @@ final class SelfDataGuard
             'keeper'     => $keepers[0]['print'],
             'reads'      => $reads,
             'pending'    => $pending,
+            'consents'   => $consents,
             'unanswered' => array_map(static fn (array $m): array => ['keeper' => $m[0], 'reason' => $m[1]], $missing),
-            'reseal'  => !$archive && $row !== 'absent' && $row !== 'unreadable' && !($row === null && $ownHead),
+            'reseal'  => $archive
+                ? $row === 'not-keeper-sealed' || $row === 'not-pinned'
+                : $row !== 'absent' && $row !== 'unreadable' && !($row === null && $ownHead),
         ] + $out;
         if ($headRetired) {
             return ['reason' => 'retired'] + $seen;
@@ -2101,6 +2574,443 @@ final class SelfDataGuard
      * under the old master key, or fail on read with an authentication error
      * that looks like corruption.
      */
+    /**
+     * The pepper given is the one the database recorded — recorded here on a
+     * database that holds no vault yet. Once per façade. Under LayeredOnly, the
+     * end of the upgrade is recorded here, after the check, when the operator's
+     * pass left nothing behind it (SETTING_PEPPER_PASS_LEFT): a remote source
+     * records nothing before it is checked.
+     */
+    private function assertPepper(): void
+    {
+        if ($this->pepperChecked) {
+            return;
+        }
+        $check = $this->pepper->check();
+        $held  = $this->storage->loadSetting(self::SETTING_PEPPER);
+        if ($held === null) {
+            if ($this->storage->hasVaults()) {
+                throw new InvalidArgumentException(
+                    'This database holds vaults and never recorded its pepper: the operator lays it over every lock '
+                    . 'once, with no secret of the users in hand — bin/pepper.php adopt (SelfDataGuard::adoptPepper())'
+                );
+            }
+            $held = $this->storage->claimSetting(self::SETTING_PEPPER, $check);
+            $this->storage->claimSetting(self::SETTING_PEPPER_PASS_LEFT, '[]');
+        }
+        if (!hash_equals($held, $check)) {
+            throw new InvalidArgumentException(
+                "This pepper is not the one this database recorded (recorded {$held}, given {$check}): every lock "
+                . 'it covers was sealed under the recorded one'
+            );
+        }
+        if ($this->pepper->forms === PepperForms::LayeredOnly
+            && $this->storage->loadSetting(self::SETTING_LAYERED_ONLY) === null
+            && $this->storage->loadSetting(self::SETTING_PEPPER_PASS_LEFT) === '[]') {
+            $this->storage->claimSetting(self::SETTING_LAYERED_ONLY, gmdate('Y-m-d\TH:i:s\Z'));
+        }
+        $this->pepperChecked = true;
+    }
+
+    /**
+     * The form of $lock in the live vault of $userId — native, layer, bare,
+     * lost, absent or unreadable —, without any Argon2id. A lock in the layer
+     * form once the upgrade is over asks nothing of its holder: the password
+     * turns native when it is set again, the memorized lock when its holder
+     * opens through recover() by the word, or sets it again. A lost lock is a
+     * layer of a pepper declared lost (replaceLostPepper()): it opens no more,
+     * and its holder opens by the passphrase.
+     */
+    public function lockState(string $userId, Lock $lock): string
+    {
+        $record = $this->load($userId);
+        $wrap   = match ($lock) {
+            Lock::Password   => $record->wrapPwd,
+            Lock::Memorized  => $record->wrapRecov,
+            Lock::Passphrase => $record->wrapPhrase,
+        };
+        if ($wrap === null) {
+            return 'absent';
+        }
+        return LockPepper::covers($lock) ? $this->pepper->formOf($lock, $wrap, $userId, $record->userSalt) : 'bare';
+    }
+
+    /**
+     * The operator's pass of an upgrade from 0.9.x: a layer under the pepper
+     * over every envelope of wrap_pwd and wrap_recov that has none — live
+     * vaults and archives, with no secret of the users in hand —, then the
+     * check of the pepper recorded. Run with the blind-index key the database
+     * recorded, before any façade of 0.10.0 serves it. Run again, it lays only
+     * what is still bare. A frozen vault is left as it is and named; a vault
+     * or an archive whose seal does not hold is never laid over, and named; a
+     * row the storage cannot read is named, and the pass goes on. A vault or
+     * an archive written before 0.7.0 carries no seal: the pass seals it as
+     * sealProfile() does, trusting the row as it stands — run it while nothing
+     * else writes to the database.
+     *
+     * The pass records which pepper it runs under before it writes: a pass
+     * under another pepper is refused. Over layers of a wrong pepper, a second
+     * layer would close every lock it covered. Once the end of the upgrade is
+     * recorded — or declared by the operator ($declaredOver), which holds even
+     * where whoever writes the database removed the record —, a bare lock is a
+     * row put back from a copy: it is named, and never laid over. A lost lock
+     * — a layer of a pepper declared lost — is named, and left. What the pass
+     * leaves behind (frozen, refused, unread) is recorded: the end of the
+     * upgrade waits until a pass leaves nothing.
+     *
+     * @return array{vaults: int, archives: int, frozen: list<string>, refused: list<string>, unread: list<string>, lost: list<string>}
+     *         how many live vaults and archives were laid over; the userIds left out, the rows not read, the locks lost
+     * @throws InvalidArgumentException when the blind-index key or the pepper is not the one the database recorded
+     */
+    public static function adoptPepper(StorageInterface $storage, #[\SensitiveParameter] string $blindKey, PepperSource $source, bool $declaredOver = false): array
+    {
+        [$layers, $sealKey] = self::passOver($storage, $blindKey, $source);
+        $check = $layers->check();
+        $pass  = $storage->loadSetting(self::SETTING_PEPPER_PASS) ?? $storage->claimSetting(self::SETTING_PEPPER_PASS, $check);
+        if (!hash_equals($pass, $check)) {
+            throw new InvalidArgumentException(
+                "A pass under another pepper ({$pass}) was run on this database: nothing is laid over under {$check}. "
+                . "If that pepper is lost: bin/pepper.php replace <new file> --perdu {$pass}"
+            );
+        }
+        $recordedOver = $storage->loadSetting(self::SETTING_LAYERED_ONLY);
+        $over   = $recordedOver !== null ? "recorded {$recordedOver}" : ($declaredOver ? 'declared by the operator' : null);
+        $report = self::passReport();
+        self::eachLockSet($storage, $sealKey, static function (VaultRecord $record, string $where) use ($layers, $over, &$report): ?VaultRecord {
+            $laid = $record;
+            foreach ([Lock::Password, Lock::Memorized] as $lock) {
+                $wrap = $lock === Lock::Password ? $laid->wrapPwd : $laid->wrapRecov;
+                $form = $wrap === null ? 'absent' : $layers->formOf($lock, $wrap, $record->userId, $record->userSalt);
+                if ($form === 'lost') {
+                    $report['lost'][] = "{$where} ({$lock->value})";
+                }
+                if ($form !== 'bare') {
+                    continue;
+                }
+                if ($over !== null) {
+                    throw new RuntimeException(
+                        "{$lock->value}: bare after the end of the upgrade, {$over} — a row put back from a copy? "
+                        . 'Nothing is laid over it'
+                    );
+                }
+                $layer = $layers->lay($lock, $wrap, $record->userId, $record->userSalt);
+                $laid  = $lock === Lock::Password ? $laid->withWrapPwd($layer, $laid->updatedAt) : $laid->withWrapRecov($layer, $laid->updatedAt);
+            }
+            return $laid === $record ? null : $laid;
+        }, $report, sealsOld: true);
+        $recorded = $storage->loadSetting(self::SETTING_PEPPER) ?? $storage->claimSetting(self::SETTING_PEPPER, $check);
+        if (!hash_equals($recorded, $check)) {
+            throw new InvalidArgumentException("This database recorded the pepper {$recorded}: the pass ran under {$check}");
+        }
+        self::recordPassLeft($storage, [...$report['frozen'], ...$report['refused'], ...$report['unread']]);
+        return $report;
+    }
+
+    /**
+     * What the last pass left behind, which holds the end of the upgrade back
+     * until a pass leaves nothing.
+     *
+     * @param list<string> $left
+     */
+    private static function recordPassLeft(StorageInterface $storage, array $left): void
+    {
+        $value = json_encode(array_values($left), JSON_THROW_ON_ERROR);
+        $held  = $storage->loadSetting(self::SETTING_PEPPER_PASS_LEFT);
+        $done  = $held === null
+            ? $storage->claimSetting(self::SETTING_PEPPER_PASS_LEFT, $value) === $value
+            : $storage->replaceSetting(self::SETTING_PEPPER_PASS_LEFT, $held, $value);
+        if (!$done) {
+            throw new RuntimeException('Another pass ran meanwhile: run it again');
+        }
+    }
+
+    /**
+     * The inverse pass, for a return to 0.9.x before the upgrade is declared
+     * over — refused once its end is recorded: every layer of this pepper taken
+     * off, the bare envelope under it put back. It holds the end of the upgrade
+     * back until the pass runs again. A native envelope has no bare one under it: its vault is
+     * named, and stays. A frozen vault is left as it is and named: run it
+     * again once the window has closed — until then, 0.9.x does not open it.
+     * The check of the pepper stays recorded.
+     *
+     * Until the inverse pass is run, 0.9.x opens no lock laid over: the
+     * password fails as a wrong one. The host closes its recovery route as
+     * long as it serves 0.9.x — under it, the right memorized word on a
+     * layered lock answers as a wrong one.
+     *
+     * @return array{vaults: int, archives: int, frozen: list<string>, refused: list<string>, unread: list<string>, lost: list<string>}
+     */
+    public static function unlayPepper(StorageInterface $storage, #[\SensitiveParameter] string $blindKey, PepperSource $source): array
+    {
+        [$layers, $sealKey] = self::passOver($storage, $blindKey, $source);
+        $over = $storage->loadSetting(self::SETTING_LAYERED_ONLY);
+        if ($over !== null) {
+            throw new InvalidArgumentException(
+                "The end of the upgrade was recorded {$over}: a native lock may stand beside the layers, and no inverse "
+                . 'pass takes the database back to 0.9.x'
+            );
+        }
+        self::recordPassLeft($storage, ['an inverse pass']);
+        $report = self::passReport();
+        self::eachLockSet($storage, $sealKey, static function (VaultRecord $record, string $where) use ($layers, &$report): ?VaultRecord {
+            $bare = $record;
+            foreach ([Lock::Password, Lock::Memorized] as $lock) {
+                $wrap = $lock === Lock::Password ? $bare->wrapPwd : $bare->wrapRecov;
+                if ($wrap === null) {
+                    continue;
+                }
+                $form = $layers->formOf($lock, $wrap, $record->userId, $record->userSalt);
+                if ($form === 'native' || $form === 'unreadable') {
+                    throw new RuntimeException("{$lock->value}: {$form}, no bare envelope under it");
+                }
+                if ($form === 'lost') {
+                    $report['lost'][] = "{$where} ({$lock->value})";
+                }
+                if ($form === 'layer') {
+                    $under = $layers->unlay($lock, $wrap, $record->userId, $record->userSalt);
+                    $bare  = $lock === Lock::Password ? $bare->withWrapPwd($under, $bare->updatedAt) : $bare->withWrapRecov($under, $bare->updatedAt);
+                }
+            }
+            return $bare === $record ? null : $bare;
+        }, $report);
+        return $report;
+    }
+
+    /**
+     * How many envelopes of wrap_pwd and wrap_recov are in each form, live and
+     * archived, without any Argon2id: the end of the upgrade is declared once
+     * nothing is bare. A lost lock is counted apart: it waits for its holder.
+     * Never writes to the vaults.
+     *
+     * @return array{native: int, layer: int, bare: int, lost: int, unreadable: int, unsealed: list<string>, unread: list<string>, over: ?string}
+     *         the forms counted; the records whose seal does not hold, and the rows not read, left out; when a façade
+     *         first served under LayeredOnly, or null
+     */
+    public static function pepperStatus(StorageInterface $storage, #[\SensitiveParameter] string $blindKey, PepperSource $source): array
+    {
+        [$layers, $sealKey] = self::passOver($storage, $blindKey, $source);
+        $count  = ['native' => 0, 'layer' => 0, 'bare' => 0, 'lost' => 0, 'unreadable' => 0];
+        $report = self::passReport();
+        self::eachLockSet($storage, $sealKey, static function (VaultRecord $record) use ($layers, &$count): ?VaultRecord {
+            foreach ([[Lock::Password, $record->wrapPwd], [Lock::Memorized, $record->wrapRecov]] as [$lock, $wrap]) {
+                if ($wrap !== null) {
+                    $count[$layers->formOf($lock, $wrap, $record->userId, $record->userSalt)]++;
+                }
+            }
+            return null;
+        }, $report);
+        return $count + [
+            'unsealed' => $report['refused'],
+            'unread'   => $report['unread'],
+            'over'     => $storage->loadSetting(self::SETTING_LAYERED_ONLY),
+        ];
+    }
+
+    /**
+     * The pepper replaced after its loss: $source recorded in its place, and
+     * the check of the lost one kept, dated (lostPeppers()). No row is
+     * rewritten. Every lock the lost pepper covered stays closed, named lost
+     * by lockState() and by the passes; its holder opens by the passphrase,
+     * and recover() seals the password again under the new pepper — the
+     * memorized word is then set again with setLock(). A vault without a
+     * passphrase lock stays closed. A pepper declared lost is never recorded
+     * again.
+     *
+     * Run with the blind-index key the database recorded, and the check it
+     * recorded for the pepper lost: a façade given another pepper names it.
+     * Cut short, run it again with the same arguments: it finishes. On a
+     * database whose pass was cut short before it recorded its pepper, the
+     * check lost is the one of the pass: the new pepper becomes the pepper of
+     * the pass, and the pass run again under it records it.
+     *
+     * @return array{lost: string, check: string} the check declared lost, and the one now recorded
+     * @throws InvalidArgumentException when the blind-index key is not the one recorded, when $lostCheck is not the
+     *         check recorded, when $source is that pepper, or one declared lost, or when a pass ran under a third one
+     */
+    public static function replaceLostPepper(StorageInterface $storage, #[\SensitiveParameter] string $blindKey, PepperSource $source, string $lostCheck): array
+    {
+        self::assertBlindKeyRecorded($storage, $blindKey);
+        $check    = Pepper::check($source);
+        $recorded = $storage->loadSetting(self::SETTING_PEPPER);
+        $passOnly = $recorded === null;
+        $recorded ??= $storage->loadSetting(self::SETTING_PEPPER_PASS)
+            ?? throw new InvalidArgumentException('This database never recorded a pepper, and no pass ran under one: there is none to replace');
+        $lost     = self::lostPeppers($storage);
+        $declared = in_array($lostCheck, array_column($lost, 'check'), true);
+        if (hash_equals($recorded, $check) && $declared) {
+            return ['lost' => $lostCheck, 'check' => $check];
+        }
+        if (in_array($check, array_column($lost, 'check'), true)) {
+            throw new InvalidArgumentException("The pepper {$check} was declared lost: it is not recorded again");
+        }
+        if (hash_equals($recorded, $check)) {
+            throw new InvalidArgumentException("This pepper is the one the database recorded ({$recorded}): it is not lost");
+        }
+        if (!hash_equals($recorded, $lostCheck)) {
+            throw new InvalidArgumentException(
+                "This database recorded the pepper {$recorded}, not {$lostCheck}: the check declared lost is the one recorded"
+            );
+        }
+        $pass = $storage->loadSetting(self::SETTING_PEPPER_PASS);
+        if ($pass !== null && !hash_equals($pass, $lostCheck) && !hash_equals($pass, $check)) {
+            throw new InvalidArgumentException("A pass under a third pepper ({$pass}) was run on this database: nothing is replaced");
+        }
+        if (!$declared) {
+            $entry = json_encode([...$lost, ['check' => $lostCheck, 'at' => gmdate('Y-m-d\TH:i:s\Z')]], JSON_THROW_ON_ERROR);
+            $held  = $storage->loadSetting(self::SETTING_PEPPER_LOST);
+            $done  = $held === null
+                ? $storage->claimSetting(self::SETTING_PEPPER_LOST, $entry) === $entry
+                : $storage->replaceSetting(self::SETTING_PEPPER_LOST, $held, $entry);
+            if (!$done) {
+                throw new RuntimeException('The peppers declared lost changed meanwhile: nothing more is written, run it again');
+            }
+        }
+        if ($pass !== null && !hash_equals($pass, $check) && !$storage->replaceSetting(self::SETTING_PEPPER_PASS, $pass, $check)) {
+            throw new RuntimeException('The pepper of the pass changed meanwhile: run it again');
+        }
+        if (!$passOnly && !$storage->replaceSetting(self::SETTING_PEPPER, $recorded, $check)) {
+            throw new RuntimeException('The pepper recorded changed meanwhile: run it again');
+        }
+        return ['lost' => $lostCheck, 'check' => $check];
+    }
+
+    /**
+     * The peppers declared lost on this database, oldest first: the check of
+     * each, and when it was declared (UTC).
+     *
+     * @return list<array{check: string, at: string}>
+     */
+    public static function lostPeppers(StorageInterface $storage): array
+    {
+        $held = $storage->loadSetting(self::SETTING_PEPPER_LOST);
+        if ($held === null) {
+            return [];
+        }
+        $lost = json_decode($held, true);
+        if (!is_array($lost) || !array_is_list($lost)) {
+            throw new RuntimeException('The setting ' . self::SETTING_PEPPER_LOST . ' does not read: it was changed in the database');
+        }
+        return $lost;
+    }
+
+    /**
+     * The pepper and the seal key a pass works under, once the blind-index
+     * key is the one the database recorded — under another, every seal would
+     * read as tampering —, and the pepper the one the database recorded, or
+     * the one a pass cut short ran under.
+     *
+     * @return array{0: LockPepper, 1: string}
+     */
+    private static function passOver(StorageInterface $storage, #[\SensitiveParameter] string $blindKey, PepperSource $source): array
+    {
+        self::assertBlindKeyRecorded($storage, $blindKey);
+        $layers   = new LockPepper($source, PepperForms::AcceptBare);
+        $recorded = $storage->loadSetting(self::SETTING_PEPPER);
+        if ($recorded !== null && !hash_equals($recorded, $layers->check())) {
+            throw new InvalidArgumentException(
+                "This database recorded the pepper {$recorded}, and the pass was given {$layers->check()}"
+            );
+        }
+        $pass = $storage->loadSetting(self::SETTING_PEPPER_PASS);
+        if ($pass !== null && !hash_equals($pass, $layers->check())) {
+            throw new InvalidArgumentException(
+                "A pass under another pepper ({$pass}) was run on this database, and this one was given {$layers->check()}. "
+                . "If that pepper is lost: bin/pepper.php replace <new file> --perdu {$pass}"
+            );
+        }
+        return [$layers, ProfileSeal::key($blindKey)];
+    }
+
+    private static function assertBlindKeyRecorded(StorageInterface $storage, #[\SensitiveParameter] string $blindKey): void
+    {
+        $held = $storage->loadSetting(self::SETTING_BLIND_KEY);
+        if ($held === null || !hash_equals($held, BlindIndex::keyCheck($blindKey))) {
+            throw new InvalidArgumentException(
+                'The pass runs with the blind-index key this database recorded: it checks every seal before it writes'
+            );
+        }
+    }
+
+    /** @return array{vaults: int, archives: int, frozen: list<string>, refused: list<string>, unread: list<string>, lost: list<string>} */
+    private static function passReport(): array
+    {
+        return ['vaults' => 0, 'archives' => 0, 'frozen' => [], 'refused' => [], 'unread' => [], 'lost' => []];
+    }
+
+    /**
+     * $change on every live vault and every archive whose seal holds, page
+     * after page, with where it is — the userId, or userId/archiveId; what it
+     * returns, when not null, is sealed and written back. A frozen live vault
+     * and a record whose seal does not hold are named in $report, and so is a
+     * row the storage cannot read; the pass goes on. A vault or an archive
+     * written before 0.7.0, which carries no seal, is handed to $change as
+     * well; $sealsOld seals it even when $change leaves it as it is.
+     *
+     * @param callable(VaultRecord, string): ?VaultRecord $change
+     * @param array{vaults: int, archives: int, frozen: list<string>, refused: list<string>, unread: list<string>, lost: list<string>} $report
+     */
+    private static function eachLockSet(StorageInterface $storage, string $sealKey, callable $change, array &$report, bool $sealsOld = false): void
+    {
+        $holds = static fn (VaultRecord $r): bool => $r->profileSeal !== null
+            && ProfileSeal::holds($sealKey, $r->profileSeal, $r, $r->kdfOpslimit, $r->kdfMemlimit);
+        $old   = static fn (VaultRecord $r): bool => $r->profileSeal === null && !ProfileSeal::expected($r);
+        $seal  = static fn (VaultRecord $r): VaultRecord => $r->withProfileSeal(ProfileSeal::of($sealKey, $r, $r->kdfOpslimit, $r->kdfMemlimit));
+        // What $change makes of $record, or $record itself when it predates the seal and the pass seals those.
+        $next  = static fn (VaultRecord $r, string $where): ?VaultRecord => $change($r, $where) ?? ($old($r) && $sealsOld ? $r : null);
+        for ($after = ''; ($page = $storage->accountIds($after)) !== []; $after = (string) end($page)) {
+            foreach ($page as $userId) {
+                try {
+                    $live = $storage->findVault($userId);
+                } catch (RuntimeException | InvalidArgumentException $e) {
+                    $report['unread'][] = "{$userId} ({$e->getMessage()})";
+                    $live = null;
+                }
+                if ($live !== null) {
+                    try {
+                        if (!$old($live) && !$holds($live)) {
+                            $report['refused'][] = $userId;
+                        } elseif (($changed = $next($live, $userId)) !== null) {
+                            $storage->updateVault($seal($changed));
+                            $report['vaults']++;
+                        }
+                    } catch (VaultFrozenException) {
+                        $report['frozen'][] = $userId;
+                    } catch (RuntimeException $e) {
+                        $report['refused'][] = "{$userId} ({$e->getMessage()})";
+                    }
+                }
+                try {
+                    $listed = $storage->listArchives($userId);
+                } catch (RuntimeException | InvalidArgumentException $e) {
+                    $report['unread'][] = "{$userId}/* ({$e->getMessage()})";
+                    continue;
+                }
+                foreach ($listed as $entry) {
+                    $where = "{$userId}/{$entry['id']}";
+                    try {
+                        $archive = $storage->loadArchive($userId, $entry['id']);
+                    } catch (RuntimeException | InvalidArgumentException $e) {
+                        $report['unread'][] = "{$where} ({$e->getMessage()})";
+                        continue;
+                    }
+                    if ($archive === null) {
+                        continue;
+                    }
+                    try {
+                        if (!$old($archive->record) && !$holds($archive->record)) {
+                            $report['refused'][] = $where;
+                        } elseif (($changed = $next($archive->record, $where)) !== null) {
+                            $storage->replaceArchiveVault($userId, $entry['id'], $seal($changed));
+                            $report['archives']++;
+                        }
+                    } catch (RuntimeException $e) {
+                        $report['refused'][] = "{$where} ({$e->getMessage()})";
+                    }
+                }
+            }
+        }
+    }
+
     private function currentRecord(UnlockedVault $session): VaultRecord
     {
         $record = $this->load($session->userId);
@@ -2119,10 +3029,185 @@ final class SelfDataGuard
      */
     private function load(string $userId): VaultRecord
     {
+        $this->assertPepper();
         $record = $this->storage->loadVault($userId);
         $this->assertSameUser($userId, $record->userId);
         $this->assertProfileSealed($record, $record->kdfOpslimit, $record->kdfMemlimit);
         return $record;
+    }
+
+    /**
+     * $attempt behind the throttle: admitted before it reads anything, then
+     * settled once with what the secret did — Refused for a wrong secret, an
+     * absent lock, an account or an archive that does not exist; Unavailable
+     * for anything that tells nothing of the secret.
+     *
+     * @template T
+     * @param callable(): T $attempt
+     * @return T
+     */
+    private function throttled(Door $door, string $userId, #[\SensitiveParameter] callable $attempt): mixed
+    {
+        $this->throttle->admit($door, $userId);
+        try {
+            $result = $attempt();
+        } catch (WrongSecretException | VaultNotFoundException $e) {
+            $this->throttle->settle($door, $userId, Outcome::Refused);
+            throw $e;
+        } catch (Throwable $e) {
+            $this->throttle->settle($door, $userId, Outcome::Unavailable);
+            throw $e;
+        }
+        $this->throttle->settle($door, $userId, Outcome::Opened);
+        return $result;
+    }
+
+    /**
+     * The live vault of $userId, opened by $secret behind the throttle. What
+     * follows the opening — a re-seal, a write — is not the throttle's to hear.
+     *
+     * @return array{0: VaultRecord, 1: UnlockedVault}
+     */
+    private function openThrottled(Door $door, string $userId, Lock $lock, #[\SensitiveParameter] string $secret): array
+    {
+        return $this->throttled($door, $userId, function () use ($userId, $lock, $secret): array {
+            $record = $this->orInVain(fn (): VaultRecord => $this->load($userId), $userId, $lock, $secret);
+            return [$record, $this->vault->unlock($record, $lock, $secret)];
+        });
+    }
+
+    /**
+     * $load() — or, for an account or an archive that does not exist, the
+     * derivation a wrong secret costs, then its VaultNotFoundException: the
+     * time does not tell which.
+     *
+     * @template T
+     * @param callable(): T $load
+     * @return T
+     */
+    private function orInVain(callable $load, string $userId, Lock $lock, #[\SensitiveParameter] string $secret, ?string $archiveId = null): mixed
+    {
+        try {
+            return $load();
+        } catch (VaultNotFoundException $e) {
+            $this->vault->deriveInVain($userId, $lock, $secret, $this->vainSalt($userId, $archiveId));
+            throw $e;
+        }
+    }
+
+    /**
+     * The salt an unknown account — or an unknown archive of it — is derived
+     * under: the same at every try for the same name, and another for another
+     * name, as the salt of an account is. Never a salt of the database.
+     */
+    private function vainSalt(string $userId, ?string $archiveId): string
+    {
+        $what = pack('N', strlen($userId)) . $userId
+            . ($archiveId === null ? "\x00" : "\x01" . pack('N', strlen($archiveId)) . $archiveId);
+        return substr(hash_hmac('sha256', $what, $this->vainKey, true), 0, Primitives::SALT_LEN);
+    }
+
+    /**
+     * The live vault of $userId or its archive $archiveId, opened by $secret
+     * behind the throttle whatever its seal says, and its escrow row. What
+     * follows the opening is not the throttle's to hear.
+     *
+     * @return array{0: UnlockedVault, 1: EscrowRecord|false|null}
+     */
+    private function openForEscrow(Door $door, string $userId, ?string $archiveId, Lock $lock, #[\SensitiveParameter] string $secret): array
+    {
+        return $this->throttled($door, $userId, function () use ($userId, $archiveId, $lock, $secret): array {
+            [$record, $profiles, $escrow] = $this->orInVain(fn (): array => $this->forObjection($userId, $archiveId), $userId, $lock, $secret, $archiveId);
+            return [$this->unlockUnderAny($record, $lock, $secret, $profiles), $escrow];
+        });
+    }
+
+    /**
+     * For openForEscrow(): the live vault of $userId or its archive
+     * $archiveId, read without its seal, the profiles to derive under, and its
+     * escrow row.
+     *
+     * @return array{0: VaultRecord, 1: non-empty-list<array{0: int, 1: int}>, 2: EscrowRecord|false|null}
+     */
+    private function forObjection(string $userId, ?string $archiveId): array
+    {
+        $this->assertPepper();
+        if ($archiveId === null) {
+            $record = $this->storage->loadVault($userId);
+            $this->assertSameUser($userId, $record->userId);
+            return [$record, $this->profilesToTry($record, $record->kdfOpslimit, $record->kdfMemlimit), $this->liveRow($userId)];
+        }
+        $archive = $this->storage->loadArchive($userId, $archiveId)
+            ?? throw new VaultNotFoundException("No archive '{$archiveId}' for this account");
+        $this->assertSameUser($userId, $archive->record->userId);
+        return [$archive->record, $this->profilesToTry($archive->record, $archive->kdfOpslimit, $archive->kdfMemlimit), $this->archiveEscrow($archive)];
+    }
+
+    /**
+     * The profile the seal of $record vouches for — the one recorded, or a
+     * published one it holds under —; with no seal that holds, every published
+     * profile. Never one the seal does not vouch for, which whoever writes the
+     * database chooses.
+     *
+     * @return non-empty-list<array{0: int, 1: int}>
+     */
+    private function profilesToTry(VaultRecord $record, int $opslimit, int $memlimit): array
+    {
+        $published = array_values(array_unique(Primitives::PUBLISHED_PROFILES, SORT_REGULAR));
+        if ($record->profileSeal !== null) {
+            foreach ([[$opslimit, $memlimit], ...$published] as [$ops, $mem]) {
+                if (ProfileSeal::holds($this->sealKey, $record->profileSeal, $record, $ops, $mem)) {
+                    return [[$ops, $mem]];
+                }
+            }
+        }
+        return $published;
+    }
+
+    /**
+     * $record opened by $secret under the first of $profiles it opens under.
+     *
+     * @param non-empty-list<array{0: int, 1: int}> $profiles
+     * @throws WrongSecretException when it opens under none
+     */
+    private function unlockUnderAny(VaultRecord $record, Lock $lock, #[\SensitiveParameter] string $secret, array $profiles): UnlockedVault
+    {
+        $wrong = null;
+        foreach ($profiles as [$opslimit, $memlimit]) {
+            try {
+                return $this->vault->unlock($record, $lock, $secret, $opslimit, $memlimit);
+            } catch (WrongSecretException $e) {
+                $wrong = $e;
+            }
+        }
+        throw $wrong;
+    }
+
+    /**
+     * What the escrow row said when $key was opened (rowOf()).
+     *
+     * @return array{0: ?array{sign: string, box: string}, 1: ?string, 2: ?string}
+     */
+    private static function rowAtOpening(ObjectionKey $key): array
+    {
+        return self::inScope(ObjectionKey::class, static fn (): array => [$key->pinned, $key->row, $key->box]);
+    }
+
+    /**
+     * $fn run in the scope of $class. The façade alone builds an
+     * UnlockedArchive or an ObjectionKey, whose constructors are private, and
+     * alone draws the objection seed out of a session into an ObjectionKey: the
+     * type of each says which door it came through. That is the façade's rule,
+     * no barrier against code that does the same.
+     *
+     * @template T
+     * @param class-string $class
+     * @param Closure(): T $fn
+     * @return T
+     */
+    private static function inScope(string $class, #[\SensitiveParameter] Closure $fn): mixed
+    {
+        return Closure::bind($fn, null, $class)();
     }
 
     /**
@@ -2318,6 +3403,6 @@ final class SelfDataGuard
     /** Keep the blind-index key and the seal key out of var_dump() and print_r(). */
     public function __debugInfo(): array
     {
-        return ['blindKey' => '[redacted]', 'sealKey' => '[redacted]'];
+        return ['blindKey' => '[redacted]', 'sealKey' => '[redacted]', 'vainKey' => '[redacted]', 'pepper' => '[redacted]'];
     }
 }

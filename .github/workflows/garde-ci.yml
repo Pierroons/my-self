@@ -1,0 +1,35 @@
+name: garde-ci
+
+# Ce qui empêcherait les autres workflows de démarrer, mesuré depuis un fichier
+# qui n'en dépend pas.
+#
+# 🔑 **Pourquoi un workflow à part.** La forge refuse de lancer un fichier de
+# workflow de plus de 500 KB, et elle le refuse au chargement : aucun job ne
+# tourne, donc aucune étape de ce fichier ne peut le signaler. La même mesure
+# existe dans le job `transverse` de `structure.yml`, où elle rougit AVANT la
+# limite ; celle-ci est la seule qui parle encore une fois la limite franchie.
+#
+# Toutes les branches : une branche de conv apprend le dépassement avant qu'il
+# n'atteigne `dev`.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  taille-workflows:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+
+      - name: Chaque fichier de workflow tient sous la taille que la forge lance
+        run: bash scripts/check-taille-workflows.sh
+
+      # Le seuil a-t-il été vu rougir ? Sans ce banc, un seuil déplacé par erreur
+      # rendrait le même vert.
+      - name: Banc de la garde de taille
+        run: bash scripts/tests/test_check_taille_workflows.sh

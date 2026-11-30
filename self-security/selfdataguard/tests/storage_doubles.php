@@ -60,6 +60,9 @@ abstract class DelegatingStorage implements StorageInterface
     public function loadSetting(string $n): ?string { return $this->inner->loadSetting($n); }
     public function hasVaults(): bool { return $this->inner->hasVaults(); }
     public function indexedFields(): array { return $this->inner->indexedFields(); }
+    public function accountIds(string $a = '', int $l = 500): array { return $this->inner->accountIds($a, $l); }
+    public function replaceArchiveVault(string $u, string $id, VaultRecord $r): int { return $this->inner->replaceArchiveVault($u, $id, $r); }
+    public function updateFrozenLocks(VaultRecord $r): int { return $this->inner->updateFrozenLocks($r); }
 }
 
 /** $record with its revision, or its Argon2id profile, replaced. */
@@ -280,6 +283,15 @@ final class CheckThenClaimStorage extends DelegatingStorage
 final class SettingRecordedMeanwhileStorage extends DelegatingStorage
 {
     public function loadSetting(string $n): ?string { return null; }
+}
+
+/** Finds no pass recorded, though one is: another pass recorded its pepper between the read and the claim. */
+final class PassRecordedMeanwhileStorage extends DelegatingStorage
+{
+    public function loadSetting(string $n): ?string
+    {
+        return $n === Pierroons\SelfDataGuard\SelfDataGuard::SETTING_PEPPER_PASS ? null : $this->inner->loadSetting($n);
+    }
 }
 
 /** hasVaults() that counts live vaults only. */
@@ -592,7 +604,7 @@ final class TicketDroppingStorage extends DelegatingStorage
 /** $record again, at the revision $revision. */
 function escrowAt(EscrowRecord $record, int $revision): EscrowRecord
 {
-    return new EscrowRecord($record->userId, $record->wrapUser, $record->wrapAdmin, $record->createdAt, $record->updatedAt, $revision);
+    return new EscrowRecord($record->userId, $record->wrapUser, $record->wrapAdmin, $record->createdAt, $record->updatedAt, $revision, $record->adminKey);
 }
 
 /** replaceEscrow() that writes over whatever revision is stored: the last writer wins. */
@@ -1106,6 +1118,150 @@ if (interface_exists(ErasesArchives::class)) {
                 static fn (array $r): array => ['userId' => $r['user_id'], 'id' => $r['archive_id'], 'archivedAt' => new DateTimeImmutable($r['archived_at'])],
                 $st->fetchAll(PDO::FETCH_ASSOC)
             );
+        }
+    }
+}
+
+/** accountIds() of the live vaults only: an account that holds nothing but an archive is never walked. */
+final class LiveOnlyAccountIdsStorage extends DelegatingStorage
+{
+    public function accountIds(string $a = '', int $l = 500): array
+    {
+        return array_values(array_filter($this->inner->accountIds($a, $l), fn (string $u): bool => $this->inner->vaultExists($u)));
+    }
+}
+
+/** accountIds() in an order that folds case: "a" comes before "B". */
+final class CaseFoldedAccountIdsStorage extends DelegatingStorage
+{
+    public function accountIds(string $a = '', int $l = 500): array
+    {
+        $all = array_values(array_filter($this->inner->accountIds('', PHP_INT_MAX), static fn (string $u): bool => strcasecmp($u, $a) > 0));
+        usort($all, 'strcasecmp');
+        return array_slice($all, 0, $l);
+    }
+}
+
+/** replaceArchiveVault() over whatever revision the archive holds: a replacement from a stale read wins. */
+final class ArchiveVaultRevisionBlindStorage extends DelegatingStorage
+{
+    public function replaceArchiveVault(string $u, string $id, VaultRecord $r): int
+    {
+        $held = $this->inner->loadArchive($u, $id)?->record;
+        return $this->inner->replaceArchiveVault($u, $id, $held === null ? $r : recordWith($r, revision: $held->revision));
+    }
+}
+
+/** updateFrozenLocks() as a whole update under a lifted freeze: the profile is written too. */
+final class FrozenProfileWritingStorage extends DelegatingStorage
+{
+    public function updateFrozenLocks(VaultRecord $r): int
+    {
+        $state = $this->inner->frozenState($r->userId);
+        if ($state === null) {
+            return $this->inner->updateFrozenLocks($r);
+        }
+        $this->inner->unfreezeVault($r->generation());
+        try {
+            return $this->inner->updateVault($r);
+        } finally {
+            $this->inner->freezeVault($r->generation(), $state['by'], $state['at']);
+        }
+    }
+}
+
+/** updateFrozenLocks() of a vault that is not frozen writes it as updateVault() would. */
+final class FrozenLocksOnLiveStorage extends DelegatingStorage
+{
+    public function updateFrozenLocks(VaultRecord $r): int
+    {
+        return $this->inner->frozenState($r->userId) === null ? $this->inner->updateVault($r) : $this->inner->updateFrozenLocks($r);
+    }
+}
+
+/** Another pass rewrites what the last pass left between the read and the write of this one. */
+final class PassLeftRaceStorage extends DelegatingStorage
+{
+    public function replaceSetting(string $n, string $e, string $v): bool
+    {
+        if ($n === \Pierroons\SelfDataGuard\SelfDataGuard::SETTING_PEPPER_PASS_LEFT) {
+            $this->inner->replaceSetting($n, $e, '["another pass"]');
+            return false;
+        }
+        return $this->inner->replaceSetting($n, $e, $v);
+    }
+}
+
+/**
+ * A write that fails at the last step of replaceLostPepper(): the check of the
+ * pepper is never replaced, as when the process stops right before it.
+ */
+final class PepperCheckCutStorage extends DelegatingStorage
+{
+    public function replaceSetting(string $n, string $e, string $v): bool
+    {
+        if ($n === Pierroons\SelfDataGuard\SelfDataGuard::SETTING_PEPPER) {
+            throw new RuntimeException('cut before the check of the pepper was replaced');
+        }
+        return $this->inner->replaceSetting($n, $e, $v);
+    }
+}
+
+/** loadEscrowFields() that matches the names it is asked under a case-insensitive collation: `contact` brings `Contact` too. */
+final class EscrowFieldsNoCaseStorage extends DelegatingStorage
+{
+    public function loadEscrowFields(string $u, array $n = []): array
+    {
+        $all = $this->inner->loadEscrowFields($u);
+        if ($n === []) {
+            return $all;
+        }
+        $asked = array_map('strtolower', $n);
+        return array_filter($all, static fn (string $name): bool => in_array(strtolower($name), $asked, true), ARRAY_FILTER_USE_KEY);
+    }
+}
+
+/**
+ * $beforeRotation run once, right before the next rotateEscrow(), and
+ * $afterReplace once, right after the next replaceEscrow(): a write that lands
+ * between another's read and its write.
+ */
+final class EscrowWriteHookStorage extends DelegatingStorage
+{
+    /** @var (callable(): void)|null */
+    public $beforeRotation = null;
+    /** @var (callable(): void)|null */
+    public $afterReplace = null;
+    /** @var (callable(): void)|null */
+    public $beforeCreation = null;
+
+    public function createEscrow(VaultGeneration $g, EscrowRecord $r): void
+    {
+        if ($this->beforeCreation !== null) {
+            $hook = $this->beforeCreation;
+            $this->beforeCreation = null;
+            $hook();
+        }
+        $this->inner->createEscrow($g, $r);
+    }
+
+    public function rotateEscrow(VaultGeneration $g, EscrowRecord $r, array $f): void
+    {
+        if ($this->beforeRotation !== null) {
+            $hook = $this->beforeRotation;
+            $this->beforeRotation = null;
+            $hook();
+        }
+        $this->inner->rotateEscrow($g, $r, $f);
+    }
+
+    public function replaceEscrow(VaultGeneration $g, EscrowRecord $r): void
+    {
+        $this->inner->replaceEscrow($g, $r);
+        if ($this->afterReplace !== null) {
+            $hook = $this->afterReplace;
+            $this->afterReplace = null;
+            $hook();
         }
     }
 }

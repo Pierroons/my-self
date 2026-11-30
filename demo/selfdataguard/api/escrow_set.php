@@ -5,7 +5,7 @@ declare(strict_types=1);
 /**
  * Dépose / met à jour les champs ESCROW (récup assistée, consentie) du user.
  * Ces champs sont scellés pour la clé publique admin en plus du master_key user
- * → récupérables par un admin en cas de litige, jamais lisibles par le serveur.
+ * → lisibles par un administrateur au travers d'une cérémonie ; sans gardien, comme dans cette démo, par lui seul.
  */
 
 require __DIR__ . '/_bootstrap.php';
@@ -20,7 +20,7 @@ $fields = is_array($body['fields'] ?? null) ? $body['fields'] : [];
 
 if ($userId === '' || $secret === '') fail('userId and secret are required');
 
-// Whitelist des champs escrow autorisés (le reste du coffre reste privé E2E).
+// Liste des champs escrow autorisés (le reste du coffre reste dans la zone privée, chiffrée au repos).
 $allowed = ['contact_secours', 'indice_recup'];
 $clean   = [];
 foreach ($fields as $k => $v) {

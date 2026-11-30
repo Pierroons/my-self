@@ -13,6 +13,7 @@ declare(strict_types=1);
  */
 
 require __DIR__ . '/../src/autoload.php';
+require_once __DIR__ . '/pepper_fixture.php';
 require __DIR__ . '/key_fixture.php';
 require __DIR__ . '/blob_v2_fixture.php';
 require __DIR__ . '/storage_doubles.php';
@@ -77,13 +78,13 @@ register_shutdown_function(static fn () => @unlink($dbPath));
 
 $storage  = new SqliteAdapter("sqlite:{$dbPath}");
 $blindKey = Primitives::randomBytes(32);
-$dg       = new SelfDataGuard($storage, $blindKey);
+$dg       = new SelfDataGuard($storage, $blindKey, pepper: benchPepper(), forms: \Pierroons\SelfDataGuard\Vault\PepperForms::LayeredOnly, throttle: new \Pierroons\SelfDataGuard\Throttle\NoThrottle());
 
 ok('SelfDataGuard façade constructed');
 
 // blindKey too short
 try {
-    new SelfDataGuard($storage, 'short');
+    new SelfDataGuard($storage, 'short', pepper: benchPepper(), forms: \Pierroons\SelfDataGuard\Vault\PepperForms::LayeredOnly, throttle: new \Pierroons\SelfDataGuard\Throttle\NoThrottle());
     ko('façade accepts short blindKey');
 } catch (InvalidArgumentException) {
     ok('façade rejects short blindKey');
@@ -93,7 +94,7 @@ try {
 
 section('Register + initial fields');
 
-$session = $dg->register('user-cosmo', 'correct horse battery staple', 'sunset-river-marble');
+$session = $dg->register('user-cosmo', 'correct horse battery staple', hash('sha256', 'sunset-river-marble'));
 ok('register returns UnlockedVault');
 
 !$session->isLocked() ? ok('session is unlocked') : ko('session locked at register');
@@ -150,7 +151,7 @@ try {
 
 section('Login by memorized (recovery flow)');
 
-$sessionRec = $dg->loginWithMemorized('user-cosmo', 'sunset-river-marble');
+$sessionRec = $dg->loginWithMemorized('user-cosmo', hash('sha256', 'sunset-river-marble'));
 $recPlain = $dg->getFields($sessionRec);
 $recPlain['email'] === 'alice@example.com'
     ? ok('memorized recovery unlocks SAME data')
@@ -158,7 +159,7 @@ $recPlain['email'] === 'alice@example.com'
 
 // Wrong memorized
 try {
-    $dg->loginWithMemorized('user-cosmo', 'wrong-secret');
+    $dg->loginWithMemorized('user-cosmo', hash('sha256', 'wrong-secret'));
     ko('login wrong memorized should throw');
 } catch (RuntimeException) {
     ok('login wrong memorized throws');
@@ -220,9 +221,9 @@ try {
 
 section('Memorized rotation via façade');
 
-$dg->setLock($sessionNew, Lock::Memorized, 'autumn-leaves-quiet');
+$dg->setLock($sessionNew, Lock::Memorized, hash('sha256', 'autumn-leaves-quiet'));
 
-$sessionMem = $dg->loginWithMemorized('user-cosmo', 'autumn-leaves-quiet');
+$sessionMem = $dg->loginWithMemorized('user-cosmo', hash('sha256', 'autumn-leaves-quiet'));
 $plain3 = $dg->getFields($sessionMem);
 $plain3['email'] === 'alice@example.com'
     ? ok('after changeMemorized, recovery flow still works')
@@ -231,7 +232,7 @@ $plain3['email'] === 'alice@example.com'
 // Remove memorized recovery
 $dg->removeLock($sessionMem, Lock::Memorized);
 try {
-    $dg->loginWithMemorized('user-cosmo', 'autumn-leaves-quiet');
+    $dg->loginWithMemorized('user-cosmo', hash('sha256', 'autumn-leaves-quiet'));
     ko('login by memorized should fail after removal');
 } catch (RuntimeException) {
     ok('memorized recovery disabled cleanly');
@@ -285,7 +286,7 @@ section('recover() — every SelfRecover path that keeps the data');
 $PH1 = 'cheval agrafe batterie correct moulin ivoire';
 $PH2 = 'tapis girafe lundi orage piment velours';
 $PH3 = 'sable comete nuage farine bouton cerise';
-$s = $dg->register('user-rec', 'rec-password-0001', 'rec-memorized', $PH1);
+$s = $dg->register('user-rec', 'rec-password-0001', hash('sha256', 'rec-memorized'), $PH1);
 $dg->setFields($s, ['note' => 'garde-moi']);
 
 // Level 1: the server holds the old passphrase, SelfRecover issued a new password and passphrase.
@@ -301,7 +302,7 @@ try {
 }
 
 // Level 2 by code: the server holds the memorized digest.
-$dg->recover('user-rec', Lock::Memorized, 'rec-memorized', 'rec-password-0003', $PH3);
+$dg->recover('user-rec', Lock::Memorized, hash('sha256', 'rec-memorized'), 'rec-password-0003', $PH3);
 ($dg->getFields($dg->loginWithPassword('user-rec', 'rec-password-0003'))['note'] ?? null) === 'garde-moi'
     ? ok('level 2 by code: re-sealed by the memorized secret, data intact')
     : ko('level 2 by code: data lost');
@@ -333,10 +334,11 @@ $dg->recover('user-rec', Lock::Passphrase, $PH3, 'rec-password-0006');
 section('Generation — a session from a replaced vault is refused everywhere');
 
 $admin = SelfDataGuard::generateAdminRecoveryKey('admin passphrase for the facade bench');
-$stale = $dg->register('user-gen', 'gen-password-0001', 'gen-memorized');
+benchAdminRecorded($storage, $admin['publicKey']);
+$stale = $dg->register('user-gen', 'gen-password-0001', hash('sha256', 'gen-memorized'));
 $dg->setFields($stale, ['a' => '1']);
 $dg->delete($stale->generation());
-$fresh = $dg->register('user-gen', 'gen-password-0002', 'gen-memorized');
+$fresh = $dg->register('user-gen', 'gen-password-0002', hash('sha256', 'gen-memorized'));
 
 $guarded = [
     'setFields'              => static fn () => $dg->setFields($stale, ['a' => '2']),
@@ -368,12 +370,12 @@ $refused === array_keys($guarded)
 section('reEnroll() — level 3: the old vault is archived, a new one created');
 
 $EMAIL = 'ancien@example.org';
-$l3old = $dg->register('user-l3', 'l3-password-0001', 'l3-memorized', $PH1);
+$l3old = $dg->register('user-l3', 'l3-password-0001', hash('sha256', 'l3-memorized'), $PH1);
 $dg->setFields($l3old, ['email' => $EMAIL, 'note' => 'ancienne note'], indexed: ['email']);
 $dg->setEscrowFields($l3old, $admin['publicKey'], ['contact' => 'contact de secours']);
 
 $replaced = $dg->generationOf('user-l3');
-$l3 = $dg->reEnroll($replaced, 'l3-password-0002', 'l3-memorized-new', $PH2);
+$l3 = $dg->reEnroll($replaced, 'l3-password-0002', hash('sha256', 'l3-memorized-new'), $PH2);
 $current = $l3['unlocked'];
 $archiveId = $l3['archiveId'];
 is_string($archiveId) && $dg->getFields($current) === []
@@ -521,7 +523,7 @@ section('The admin reaches the archived escrow; deletion is explicit');
 
 benchCeremony($storage)->readArchiveEscrow(
     'user-l3', $archiveId, 'case-l3', $admin['sealedSecret'], 'admin passphrase for the facade bench', $admin['publicKey']
-) === ['contact' => 'contact de secours']
+, BENCH_ESCROW_FIELDS) === ['contact' => 'contact de secours']
     ? ok('the ceremony reads the backup memo of the archive')
     : ko('the admin cannot reach the archived escrow');
 
@@ -557,7 +559,7 @@ final class ForgetfulStorage extends DelegatingStorage
     public function replaceWithArchive(VaultGeneration $g, VaultRecord $r, ?string $t = null): string { return $this->inner->replaceWithArchive($g, $r->withWrapPhrase(null, $r->updatedAt), $t); }
 }
 
-$forgetful = new SelfDataGuard(new ForgetfulStorage($storage), $blindKey);
+$forgetful = new SelfDataGuard(new ForgetfulStorage($storage), $blindKey, pepper: benchPepper(), forms: \Pierroons\SelfDataGuard\Vault\PepperForms::LayeredOnly, throttle: new \Pierroons\SelfDataGuard\Throttle\NoThrottle());
 try {
     $forgetful->register('user-forget', 'forget-password-01', null, $PH1);
     ko('a passphrase that was never stored was reported as sealed');
@@ -583,7 +585,7 @@ final class ProfileLosingStorage extends DelegatingStorage
 }
 
 try {
-    (new SelfDataGuard(new ProfileLosingStorage($storage), $blindKey))
+    (new SelfDataGuard(new ProfileLosingStorage($storage), $blindKey, pepper: benchPepper(), forms: \Pierroons\SelfDataGuard\Vault\PepperForms::LayeredOnly, throttle: new \Pierroons\SelfDataGuard\Throttle\NoThrottle()))
         ->register('user-profile-lost', 'profile-password-01', null, $PH1);
     ko('a vault read back under another Argon2id profile was reported as stored');
 } catch (RuntimeException $e) {
@@ -607,7 +609,7 @@ final class ProfileBlindStorage extends DelegatingStorage
 }
 
 try {
-    (new SelfDataGuard(new ProfileBlindStorage($storage), $blindKey))
+    (new SelfDataGuard(new ProfileBlindStorage($storage), $blindKey, pepper: benchPepper(), forms: \Pierroons\SelfDataGuard\Vault\PepperForms::LayeredOnly, throttle: new \Pierroons\SelfDataGuard\Throttle\NoThrottle()))
         ->register('user-profile-blind', 'profile-password-02', null, $PH1);
     ko('a storage that never reads the profile back was trusted: its vaults would open under the current constants');
 } catch (InvalidArgumentException $e) {
@@ -649,7 +651,7 @@ try {
 section('A profile changed in the database is tampering, not a wrong secret — and the operator repairs it');
 
 $PW_SEAL = 'seal-password-0001';
-$sealed  = $dg->register('user-seal', $PW_SEAL, 'seal-memorized', $PH1);
+$sealed  = $dg->register('user-seal', $PW_SEAL, hash('sha256', 'seal-memorized'), $PH1);
 $dg->setFields($sealed, ['note' => 'sous sceau']);
 $pdoSeal = new PDO("sqlite:{$dbPath}");
 $setRow  = static fn (string $set) => $pdoSeal->exec("UPDATE selfdataguard_vaults SET {$set} WHERE user_id = 'user-seal'");
@@ -667,7 +669,7 @@ $refusal = static function (callable $call) {
 };
 $threeLocks = static fn () => [
     $refusal(static fn () => $dg->loginWithPassword('user-seal', $PW_SEAL)),
-    $refusal(static fn () => $dg->loginWithMemorized('user-seal', 'seal-memorized')),
+    $refusal(static fn () => $dg->loginWithMemorized('user-seal', hash('sha256', 'seal-memorized'))),
     $refusal(static fn () => $dg->recover('user-seal', Lock::Passphrase, $PH1, 'seal-password-0002')),
 ];
 
@@ -811,11 +813,28 @@ try {
 $dg->findUserByField('email', 'owner@example.org') === 'user-owner'
     ? ok('the value still names its holder')
     : ko('the refused write moved the value');
+foreach ([
+    'setFields() under a numeric field name'       => fn () => $dg->setFields($squat, [5 => 'x']),
+    'setFields() of a value that is not a string'  => fn () => $dg->setFields($squat, ['note' => ['x']]),
+    'setEscrowFields() under a numeric field name' => fn () => $dg->setEscrowFields($squat, $admin['publicKey'], [5 => 'x']),
+] as $what => $call) {
+    try {
+        $call();
+        ko("{$what} was taken");
+    } catch (InvalidArgumentException) {
+        ok("{$what}: InvalidArgumentException, before anything is written");
+    } catch (Throwable $e) {
+        ko("{$what} escapes as " . get_class($e) . ', which a host that catches the library\'s refusals does not catch', $e->getMessage());
+    }
+}
+$dg->getFields($squat) === [] && $storage->loadEscrow('user-squat') === null
+    ? ok('the refused writes left no field and no escrow row')
+    : ko('a refused write left a field or an escrow row');
 
 // A field is shared or not for the whole database: the façade that shares
 // 'phone' opens a database of its own.
 $sharedStorage = new SqliteAdapter('sqlite::memory:');
-$dgShared = new SelfDataGuard($sharedStorage, $blindKey, sharedIndexes: ['phone']);
+$dgShared = new SelfDataGuard($sharedStorage, $blindKey, sharedIndexes: ['phone'], pepper: benchPepper(), forms: \Pierroons\SelfDataGuard\Vault\PepperForms::LayeredOnly, throttle: new \Pierroons\SelfDataGuard\Throttle\NoThrottle());
 $sharedOwner = $dgShared->register('user-owner', 'owner-password-0001');
 $sharedOther = $dgShared->register('user-squat', 'squat-password-0001');
 $dgShared->setFields($sharedOwner, ['phone' => '+33 6 00 00 00 01'], indexed: ['phone']);
@@ -833,7 +852,7 @@ try {
 }
 
 try {
-    new SelfDataGuard($storage, $blindKey, sharedIndexes: ['phone']);
+    new SelfDataGuard($storage, $blindKey, sharedIndexes: ['phone'], pepper: benchPepper(), forms: \Pierroons\SelfDataGuard\Vault\PepperForms::LayeredOnly, throttle: new \Pierroons\SelfDataGuard\Throttle\NoThrottle());
     ko('a façade that shares a field opened a database where that field names one account');
 } catch (InvalidArgumentException $e) {
     str_contains($e->getMessage(), 'sharedIndexes')
@@ -841,12 +860,12 @@ try {
         : ko('refused for another reason', $e->getMessage());
 }
 $twoShared = new SqliteAdapter('sqlite::memory:');
-new SelfDataGuard($twoShared, $blindKey, sharedIndexes: ['phone', 'address']);
-new SelfDataGuard($twoShared, $blindKey, sharedIndexes: ['address', 'phone']) instanceof SelfDataGuard
+new SelfDataGuard($twoShared, $blindKey, sharedIndexes: ['phone', 'address'], pepper: benchPepper(), forms: \Pierroons\SelfDataGuard\Vault\PepperForms::LayeredOnly, throttle: new \Pierroons\SelfDataGuard\Throttle\NoThrottle());
+new SelfDataGuard($twoShared, $blindKey, sharedIndexes: ['address', 'phone'], pepper: benchPepper(), forms: \Pierroons\SelfDataGuard\Vault\PepperForms::LayeredOnly, throttle: new \Pierroons\SelfDataGuard\Throttle\NoThrottle()) instanceof SelfDataGuard
     ? ok('the same shared fields in another order are the same list')
     : ko('the order of the shared fields was taken for another list');
 try {
-    new SelfDataGuard($storage, Primitives::randomBytes(32));
+    new SelfDataGuard($storage, Primitives::randomBytes(32), pepper: benchPepper(), forms: \Pierroons\SelfDataGuard\Vault\PepperForms::LayeredOnly, throttle: new \Pierroons\SelfDataGuard\Throttle\NoThrottle());
     ko('a façade opened a database under another blind-index key: every vault would report tampering');
 } catch (InvalidArgumentException $e) {
     str_contains($e->getMessage(), 'not the one this database recorded')
@@ -861,7 +880,7 @@ final class DoubledIndexStorage extends DelegatingStorage
 }
 
 try {
-    (new SelfDataGuard(new DoubledIndexStorage($storage), $blindKey))->findUserByField('email', 'x@example.org');
+    (new SelfDataGuard(new DoubledIndexStorage($storage), $blindKey, pepper: benchPepper(), forms: \Pierroons\SelfDataGuard\Vault\PepperForms::LayeredOnly, throttle: new \Pierroons\SelfDataGuard\Throttle\NoThrottle()))->findUserByField('email', 'x@example.org');
     ko('the lookup picked one of two accounts');
 } catch (AmbiguousLookupException) {
     ok('findUserByField() refuses to pick when two accounts hold the value');
@@ -899,7 +918,7 @@ register_shutdown_function(static function () use ($roPath): void {
 });
 $roStore = new SqliteAdapter("sqlite:{$roPath}");
 try {
-    (new SelfDataGuard($roStore, $blindKey))->userExists('user-owner')
+    (new SelfDataGuard($roStore, $blindKey, pepper: benchPepper(), forms: \Pierroons\SelfDataGuard\Vault\PepperForms::LayeredOnly, throttle: new \Pierroons\SelfDataGuard\Throttle\NoThrottle()))->userExists('user-owner')
         ? ok('a read-only copy of a database that recorded its key opens, and reads')
         : ko('the read-only copy opened and lost an account');
 } catch (Throwable $e) {
@@ -919,7 +938,7 @@ $noClaim = new class ($storage) extends DelegatingStorage {
     }
 };
 try {
-    new SelfDataGuard($noClaim, $blindKey);
+    new SelfDataGuard($noClaim, $blindKey, pepper: benchPepper(), forms: \Pierroons\SelfDataGuard\Vault\PepperForms::LayeredOnly, throttle: new \Pierroons\SelfDataGuard\Throttle\NoThrottle());
     ok('a façade on a database that holds its settings claims nothing: it reads them');
 } catch (RuntimeException $e) {
     ko('a façade claimed a setting the database already holds', $e->getMessage());
@@ -931,7 +950,7 @@ $host->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 $host->beginTransaction();
 $host->query('SELECT 1 FROM selfdataguard_vaults LIMIT 1')->fetchAll();
 try {
-    (new SelfDataGuard(new SqliteAdapter($host), $blindKey))->userExists('user-owner')
+    (new SelfDataGuard(new SqliteAdapter($host), $blindKey, pepper: benchPepper(), forms: \Pierroons\SelfDataGuard\Vault\PepperForms::LayeredOnly, throttle: new \Pierroons\SelfDataGuard\Throttle\NoThrottle()))->userExists('user-owner')
         ? ok('a façade built inside a host transaction, while another connection writes, opens at once')
         : ko('the façade built inside a host transaction lost an account');
 } catch (Throwable $e) {
@@ -949,7 +968,7 @@ final class CaseFoldingStorage extends DelegatingStorage
     public function loadVault(string $u): VaultRecord { return $this->inner->loadVault(strtolower($u)); }
 }
 
-$folding = new SelfDataGuard(new CaseFoldingStorage($storage), $blindKey);
+$folding = new SelfDataGuard(new CaseFoldingStorage($storage), $blindKey, pepper: benchPepper(), forms: \Pierroons\SelfDataGuard\Vault\PepperForms::LayeredOnly, throttle: new \Pierroons\SelfDataGuard\Throttle\NoThrottle());
 $folding->register('user-ci', 'case-password-0001');
 try {
     $folding->loginWithPassword('USER-CI', 'case-password-0001');
@@ -978,7 +997,7 @@ final class OverwrittenInsertStorage extends DelegatingStorage
 $overwritten = new OverwrittenInsertStorage($storage);
 $overwritten->overwriteWith = (new UserVault())->register('user-upsert', 'other-insert-0001')['record'];
 try {
-    (new SelfDataGuard($overwritten, $blindKey))->register('user-upsert', 'first-insert-0001');
+    (new SelfDataGuard($overwritten, $blindKey, pepper: benchPepper(), forms: \Pierroons\SelfDataGuard\Vault\PepperForms::LayeredOnly, throttle: new \Pierroons\SelfDataGuard\Throttle\NoThrottle()))->register('user-upsert', 'first-insert-0001');
     ko('register() reported a vault the storage no longer holds');
 } catch (RuntimeException $e) {
     str_contains($e->getMessage(), 'holds another vault than the one written')
@@ -992,7 +1011,7 @@ final class UpdateDroppingStorage extends DelegatingStorage
     public function updateVault(VaultRecord $r): int { return $r->revision + 1; }
 }
 
-$dropping = new SelfDataGuard(new UpdateDroppingStorage($storage), $blindKey);
+$dropping = new SelfDataGuard(new UpdateDroppingStorage($storage), $blindKey, pepper: benchPepper(), forms: \Pierroons\SelfDataGuard\Vault\PepperForms::LayeredOnly, throttle: new \Pierroons\SelfDataGuard\Throttle\NoThrottle());
 $droppedSession = $dropping->register('user-dropped', 'dropped-password-01');
 try {
     $dropping->setLock($droppedSession, Lock::Password, 'dropped-password-02');
@@ -1022,11 +1041,11 @@ final class RacingStorage extends DelegatingStorage
 }
 
 $racing = new RacingStorage($storage);
-$dgRace = new SelfDataGuard($racing, $blindKey);
-$oldSession = $dgRace->register('user-race', 'race-password-0001', 'race-memorized');
+$dgRace = new SelfDataGuard($racing, $blindKey, pepper: benchPepper(), forms: \Pierroons\SelfDataGuard\Vault\PepperForms::LayeredOnly, throttle: new \Pierroons\SelfDataGuard\Throttle\NoThrottle());
+$oldSession = $dgRace->register('user-race', 'race-password-0001', hash('sha256', 'race-memorized'));
 $newSession = null;
 $racing->before = static function () use ($dgRace, &$newSession): void {
-    $newSession = $dgRace->reEnroll($dgRace->generationOf('user-race'), 'race-password-0002', 'race-memorized-2')['unlocked'];
+    $newSession = $dgRace->reEnroll($dgRace->generationOf('user-race'), 'race-password-0002', hash('sha256', 'race-memorized-2'))['unlocked'];
 };
 try {
     $dgRace->setFields($oldSession, ['note' => 'written with the old key']);
@@ -1137,7 +1156,7 @@ function traceArgs(callable $call, string $function): ?array
 }
 
 $tooShort = 'short-blind-key-in-a-trace';
-$args = traceArgs(static fn () => new SelfDataGuard($storage, $tooShort), '__construct');
+$args = traceArgs(static fn () => new SelfDataGuard($storage, $tooShort, pepper: benchPepper(), forms: \Pierroons\SelfDataGuard\Vault\PepperForms::LayeredOnly, throttle: new \Pierroons\SelfDataGuard\Throttle\NoThrottle()), '__construct');
 if ($args === null || !in_array($storage, $args, true)) {
     ko('precondition: the trace does not show the public argument — nothing below would be measured');
 } elseif (PHP_VERSION_ID < 80200) {
@@ -1173,7 +1192,7 @@ if ($args === null || !in_array('email', $args, true)) {
 
 section('reinstateArchive() — the holder comes back, the requester\'s vault waits as an archive');
 
-$holderSession = $dg->register('user-back', 'back-password-0001', 'back-memorized', 'pivert lagune ardoise tambour');
+$holderSession = $dg->register('user-back', 'back-password-0001', hash('sha256', 'back-memorized'), 'circulaire jalmince sifflante angle');
 $dg->setFields($holderSession, ['email' => 'back@example.org', 'note' => 'du titulaire'], indexed: ['email']);
 $taken = $dg->reEnroll($holderSession->generation(), 'back-password-0002');
 $dg->setFields($taken['unlocked'], ['note' => 'du demandeur']);
@@ -1246,9 +1265,91 @@ $dg->getFields($dg->loginWithPassword('user-back', 'back-password-0001'))['note'
     && count($dg->listArchives($reading)) === 1
     ? ok('nothing changed: the old password still opens it, the archive is there')
     : ko('a refused write changed the frozen vault');
+
+section('Under a freeze, a lock is re-sealed only from an opening by the memorized secret');
+
+// Whoever held the account before the holder came back holds its password and
+// its passphrase, never the holder's memorized secret.
+$backMot   = hash('sha256', 'back-memorized');
+$frozenAt  = $dg->frozenState('user-back');
+$untouched = static fn (): array => [$storage->loadFields('user-back'), $storage->loadEscrowFields('user-back')];
+$fieldsBefore = $untouched();
+$revBefore    = $storage->loadVault('user-back')->revision;
+foreach (['the password' => 'back-password-0001', 'the passphrase' => 'circulaire jalmince sifflante angle'] as $what => $stolen) {
+    try {
+        $dg->setLockWhileFrozen('user-back', $stolen, Lock::Memorized, hash('sha256', 'stolen-memorized'));
+        ko("{$what}, given as the memorized secret, re-sealed a lock under the freeze");
+    } catch (WrongSecretException) {
+        $storage->loadVault('user-back')->revision === $revBefore
+            ? ok("{$what}, given as the memorized secret: WrongSecretException, nothing written")
+            : ko("{$what} was refused, but the vault changed");
+    }
+}
+$opened = $dg->setLockWhileFrozen('user-back', $backMot, Lock::Password, 'back-password-0005');
+try {
+    $dg->loginWithPassword('user-back', 'back-password-0001');
+    $oldRefused = false;
+} catch (WrongSecretException) {
+    $oldRefused = true;
+}
+$dg->getFields($dg->loginWithPassword('user-back', 'back-password-0005'))['note'] === 'du titulaire'
+    && $oldRefused && $opened->userId === 'user-back'
+    && $storage->loadVault('user-back')->revision === $revBefore + 1
+    ? ok('by the memorized secret, the password is re-sealed: the new one opens and reads, the old one no longer opens')
+    : ko('the password was not re-sealed under the freeze as asked');
+$untouched() === $fieldsBefore && $dg->frozenState('user-back') == $frozenAt
+    ? ok('only the locks were written: fields, escrow and the freeze — who, when — as they were')
+    : ko('re-sealing a lock under the freeze wrote something else');
+$dg->setLockWhileFrozen('user-back', $backMot, Lock::Memorized, hash('sha256', 'back-memorized-2'));
+try {
+    $dg->loginWithMemorized('user-back', $backMot);
+    $refusedOld = false;
+} catch (WrongSecretException) {
+    $refusedOld = true;
+}
+$refusedOld && $dg->loginWithMemorized('user-back', hash('sha256', 'back-memorized-2'))->userId === 'user-back'
+    ? ok('the memorized secret re-seals itself: the new word opens, the old one no longer does')
+    : ko('the memorized lock was not re-sealed under the freeze');
+$backMot = hash('sha256', 'back-memorized-2');
+$revBefore = $storage->loadVault('user-back')->revision;
+try {
+    $dg->setLockWhileFrozen('user-back', $backMot, Lock::Memorized, 'the word itself');
+    ko('a memorized secret that is not a fingerprint was sealed under the freeze');
+} catch (InvalidArgumentException) {
+    $storage->loadVault('user-back')->revision === $revBefore
+        ? ok('the fingerprint rule holds under the freeze: the word itself is refused, nothing written')
+        : ko('the word itself was refused, but the vault changed');
+}
+$dg->setLockWhileFrozen('user-back', $backMot, Lock::Passphrase, 'phono jappement navrante coyote');
+(new UserVault())->unlockWithPassphrase($storage->loadVault('user-back'), 'phono jappement navrante coyote')->userId === 'user-back'
+    ? ok('the passphrase is re-sealed the same way')
+    : ko('the passphrase was not re-sealed under the freeze');
+try {
+    $dg->setLock($dg->loginWithMemorized('user-back', $backMot), Lock::Password, 'back-password-0006');
+    ko('a session opened by the memorized secret re-sealed through setLock() under the freeze');
+} catch (VaultFrozenException) {
+    ok('setLock() stays refused under the freeze, whatever lock opened the session');
+}
 $dg->unfreeze($g) && $dg->frozenState('user-back') === null
     ? ok('unfreeze() lifts it')
     : ko('unfreeze() did not lift the freeze');
+$revBefore = $storage->loadVault('user-back')->revision;
+try {
+    $dg->setLockWhileFrozen('user-back', $backMot, Lock::Password, 'back-password-0007');
+    ko('setLockWhileFrozen() wrote into a vault that is not frozen');
+} catch (LogicException $e) {
+    str_contains($e->getMessage(), 'setLock()') && $storage->loadVault('user-back')->revision === $revBefore
+        ? ok('not frozen: refused, nothing written, and the refusal points to setLock()')
+        : ko('the refusal of a vault not frozen does not point to setLock(), or something was written', $e->getMessage());
+}
+$e = null;
+try {
+    $dg->setLockWhileFrozen('user-back', 'back-password-0005', Lock::Password, 'back-password-0007');
+} catch (Throwable $e) {
+}
+$e instanceof WrongSecretException
+    ? ok('without the memorized secret, a vault not frozen answers as a frozen one: a wrong secret — the freeze is not told')
+    : ko('the gesture tells whoever lacks the memorized secret whether the vault is frozen', $e === null ? 'nothing thrown' : get_class($e));
 $dg->setFields($reading, ['note' => 'après le gel']);
 $dg->getFields($reading)['note'] === 'après le gel'
     ? ok('unfrozen, the vault takes writes again')
@@ -1283,7 +1384,7 @@ function unparseArchiveEscrow(PDO $pdo, string $archiveId, string $path = '$.esc
 }
 
 $rawDb = new PDO("sqlite:{$dbPath}");
-$escBad = $dg->register('user-escbad', 'escbad-password-01', 'escbad-memorized', $PH1);
+$escBad = $dg->register('user-escbad', 'escbad-password-01', hash('sha256', 'escbad-memorized'), $PH1);
 $dg->setFields($escBad, ['note' => 'note du titulaire']);
 $dg->setEscrowFields($escBad, $admin['publicKey'], ['contact' => 'contact du titulaire']);
 $escBadL3 = $dg->reEnroll($escBad->generation(), 'escbad-password-02');
@@ -1320,15 +1421,16 @@ if ($escBadOpened === null) {
 // administrator writes the database, and makes that escrow unreadable.
 $kPdo      = new PDO('sqlite::memory:');
 $kStorage  = new SqliteAdapter($kPdo);
+benchAdminRecorded($kStorage, $admin['publicKey']);
 $kKeeper   = new BenchKeeper(delay: 3600);
-$kDg       = new SelfDataGuard($kStorage, $blindKey, keeper: $kKeeper);
+$kDg       = new SelfDataGuard($kStorage, $blindKey, keeper: $kKeeper, pepper: benchPepper(), forms: \Pierroons\SelfDataGuard\Vault\PepperForms::LayeredOnly, throttle: new \Pierroons\SelfDataGuard\Throttle\NoThrottle());
 $carol     = $kDg->register('user-carol', 'carol-password-01');
 $kDg->setEscrowFields($carol, $admin['publicKey'], ['contact' => 'contact de carol']);
 $carolL3   = $kDg->reEnroll($carol->generation(), 'carol-password-02');
 try {
     benchCeremony($kStorage, keeper: $kKeeper)->readArchiveEscrow(
         'user-carol', $carolL3['archiveId'], 'case-carol', $admin['sealedSecret'], 'admin passphrase for the facade bench', $admin['publicKey']
-    );
+    , BENCH_ESCROW_FIELDS);
 } catch (EscrowAnnouncedException) {
 }
 unparseArchiveEscrow($kPdo, $carolL3['archiveId'], '$.escrow.created_at', "'pas une date'");
@@ -1339,7 +1441,7 @@ try {
         ? ok('under a keeper, the holder sees the read announced on that escrow, the row named rewritten')
         : ko('the read announced on the archive\'s escrow is hidden from the holder', json_encode($view));
     $kDg->objectToArchiveEscrowRead($carolOpened, 'case-carol');
-    array_values(array_filter($kKeeper->pending, static fn (array $p): bool => $p['case'] === 'case-carol'))[0]['objected'] ?? false
+    $kKeeper->objectedTo(bin2hex($carolOpened->escrowId()), 'case-carol')
         ? ok('objectToArchiveEscrowRead() goes to the keeper, which records the objection')
         : ko('the objection did not reach the keeper');
 } catch (Throwable $e) {
@@ -1382,7 +1484,8 @@ foreach ([
 // The pass of a ceremony records its keeper in the database it seals: it runs on one of its own.
 $keeperPdo = new PDO('sqlite::memory:');
 $keeperDb  = new SqliteAdapter($keeperPdo);
-$keeperDg  = new SelfDataGuard($keeperDb, $blindKey);
+benchAdminRecorded($keeperDb, $admin['publicKey']);
+$keeperDg  = new SelfDataGuard($keeperDb, $blindKey, pepper: benchPepper(), forms: \Pierroons\SelfDataGuard\Vault\PepperForms::LayeredOnly, throttle: new \Pierroons\SelfDataGuard\Throttle\NoThrottle());
 $escKeeper = $keeperDg->register('user-escbad', 'escbad-password-01');
 $keeperDg->setEscrowFields($escKeeper, $admin['publicKey'], ['contact' => 'contact du titulaire']);
 $escKeeperL3 = $keeperDg->reEnroll($escKeeper->generation(), 'escbad-password-02');
@@ -1391,7 +1494,7 @@ unparseArchiveEscrow($keeperPdo, $escKeeperL3['archiveId']);
 foreach ([
     'the ceremony\'s readArchiveEscrow()' => static fn () => benchCeremony($storage)->readArchiveEscrow(
         'user-escbad', $escBadL3['archiveId'], 'case-escbad', $admin['sealedSecret'], 'admin passphrase for the facade bench', $admin['publicKey']
-    ),
+    , BENCH_ESCROW_FIELDS),
     'the ceremony\'s sealToKeeper()'  => static fn () => benchCeremony($keeperDb, keeper: new BenchKeeper())->sealToKeeper('user-escbad'),
 ] as $reader => $call) {
     try {
@@ -1534,7 +1637,7 @@ $preLost === ['email']
     : ko('a field an archive before 0.8.0 indexed came back unnamed', var_export($preLost, true));
 
 $shPdo = new PDO('sqlite::memory:');
-$shDg  = new SelfDataGuard(new SqliteAdapter($shPdo), $blindKey, sharedIndexes: ['phone']);
+$shDg  = new SelfDataGuard(new SqliteAdapter($shPdo), $blindKey, sharedIndexes: ['phone'], pepper: benchPepper(), forms: \Pierroons\SelfDataGuard\Vault\PepperForms::LayeredOnly, throttle: new \Pierroons\SelfDataGuard\Throttle\NoThrottle());
 $sh = $shDg->register('user-shared', 'shared-password-01');
 $shDg->setFields($sh, ['phone' => '+33 6 00 00 00 00', 'email' => 'shared@example.org'], indexed: ['phone', 'email']);
 $shL3 = $shDg->reEnroll($sh->generation(), 'shared-password-02');
@@ -1555,7 +1658,7 @@ $flaky = new class ($storage) extends DelegatingStorage {
         return parent::findUserIdsByIndex($f, $i);
     }
 };
-$flakyDg = new SelfDataGuard($flaky, $blindKey);
+$flakyDg = new SelfDataGuard($flaky, $blindKey, pepper: benchPepper(), forms: \Pierroons\SelfDataGuard\Vault\PepperForms::LayeredOnly, throttle: new \Pierroons\SelfDataGuard\Throttle\NoThrottle());
 $fla = $flakyDg->register('user-flaky', 'flaky-password-01');
 $flakyDg->setFields($fla, ['email' => 'flaky@example.org'], indexed: ['email']);
 $flaL3 = $flakyDg->reEnroll($fla->generation(), 'flaky-password-02');
@@ -1600,8 +1703,8 @@ final class TicketsOfTheBench implements Pierroons\SelfDataGuard\RecoveryTickets
 }
 
 $tickets = new TicketsOfTheBench();
-$dgT = new SelfDataGuard($storage, $blindKey, tickets: $tickets);
-$sT = $dgT->register('user-ticket', 'ticket-password-01', 'ticket-memorized', 'girafe orage piment velours tapis lundi');
+$dgT = new SelfDataGuard($storage, $blindKey, tickets: $tickets, pepper: benchPepper(), forms: \Pierroons\SelfDataGuard\Vault\PepperForms::LayeredOnly, throttle: new \Pierroons\SelfDataGuard\Throttle\NoThrottle());
+$sT = $dgT->register('user-ticket', 'ticket-password-01', hash('sha256', 'ticket-memorized'), 'girafe orage piment velours tapis lundi');
 $gT = $sT->generation();
 $refused = static function (callable $call): bool {
     try {
@@ -1859,7 +1962,7 @@ foreach ([
         ko("{$call} on a storage that erases under a freeze: {$class} is not declared in this version");
         continue;
     }
-    $loose = new SelfDataGuard(new $class($storage, $r5Pdo), $blindKey);
+    $loose = new SelfDataGuard(new $class($storage, $r5Pdo), $blindKey, pepper: benchPepper(), forms: \Pierroons\SelfDataGuard\Vault\PepperForms::LayeredOnly, throttle: new \Pierroons\SelfDataGuard\Throttle\NoThrottle());
     try {
         $run($loose, $uid, $r5L3['archiveId']);
         ko("{$call} through a storage that erases under a freeze went through");
@@ -1874,7 +1977,7 @@ foreach ([
 
 $noErasing = new class ($storage) extends DelegatingStorage {
 };
-$bare = new SelfDataGuard($noErasing, $blindKey);
+$bare = new SelfDataGuard($noErasing, $blindKey, pepper: benchPepper(), forms: \Pierroons\SelfDataGuard\Vault\PepperForms::LayeredOnly, throttle: new \Pierroons\SelfDataGuard\Throttle\NoThrottle());
 foreach ([
     'eraseArchive()'    => [static fn () => $bare->eraseArchive('user-yan', str_repeat('0', 32)), 'ErasesArchives'],
     'keptArchives()'    => [static fn () => $bare->keptArchives(), 'ErasesArchives'],
@@ -1894,6 +1997,272 @@ foreach ([
 }
 
 // -----------------------------------------------------------------------------
+
+section('The ceremony opens the fields its arbiter was asked about, byte for byte, and reads under the record of former keepers');
+
+$ncStore = new SqliteAdapter('sqlite::memory:');
+$ncDg    = new SelfDataGuard($ncStore, random_bytes(32), pepper: benchPepper(), forms: \Pierroons\SelfDataGuard\Vault\PepperForms::LayeredOnly, throttle: new \Pierroons\SelfDataGuard\Throttle\NoThrottle());
+benchAdminRecorded($ncStore, $admin['publicKey']);
+$ncDg->setEscrowFields($ncDg->register('nc-holder', 'nc-password-00001'), $admin['publicKey'], ['contact' => 'the field asked', 'Contact' => 'A FIELD NOT ASKED']);
+try {
+    $read = benchCeremony(new EscrowFieldsNoCaseStorage($ncStore))->readEscrow(
+        'nc-holder', 'NC-1', $admin['sealedSecret'], 'admin passphrase for the facade bench', $admin['publicKey'], ['contact']
+    );
+    $read === ['contact' => 'the field asked']
+        ? ok('under a storage that matches names without case, the ceremony gives the field asked, and only it')
+        : ko('the ceremony gave a field its arbiter was not asked about', json_encode(array_keys($read)));
+} catch (Throwable $e) {
+    ko('the read under a storage that matches names without case failed', get_class($e) . ': ' . $e->getMessage());
+}
+
+$rgStore  = new SqliteAdapter('sqlite::memory:');
+benchAdminRecorded($rgStore, $admin['publicKey']);
+$rgKeeper = new BenchKeeper(delay: 0);
+$rgDg     = new SelfDataGuard($rgStore, random_bytes(32), keeper: $rgKeeper, pepper: benchPepper(), forms: \Pierroons\SelfDataGuard\Vault\PepperForms::LayeredOnly, throttle: new \Pierroons\SelfDataGuard\Throttle\NoThrottle());
+$rgDg->setEscrowFields($rgDg->register('rg-holder', 'rg-password-00001'), $admin['publicKey'], ['contact' => 'rg contact']);
+$rgStore->claimSetting(SelfDataGuard::SETTING_FORMER_KEEPERS, 'not a list');
+try {
+    benchCeremony($rgStore, keeper: $rgKeeper)->readEscrow(
+        'rg-holder', 'RG-1', $admin['sealedSecret'], 'admin passphrase for the facade bench', $admin['publicKey'], ['contact']
+    );
+    ko('the ceremony read under a record of former keepers rewritten, which closes every view and objection');
+} catch (\Pierroons\SelfDataGuard\Escrow\EscrowKeeperException $e) {
+    $e->reason === 'keeper-mismatch'
+        ? ok('a record of former keepers that does not read: the ceremony, given none, reads nothing either (keeper-mismatch)')
+        : ko('the ceremony refused under the record rewritten, for another reason', $e->reason);
+} catch (Throwable $e) {
+    ko('the ceremony under the record rewritten failed otherwise', get_class($e) . ': ' . $e->getMessage());
+}
+
+section('A change of the administrator key: a deposit in flight is refused, and the pass reports what it leaves');
+
+$k2       = SelfDataGuard::generateAdminRecoveryKey('second admin passphrase for the facade bench');
+$hkInner  = new SqliteAdapter('sqlite::memory:');
+benchAdminRecorded($hkInner, $admin['publicKey']);
+$hkStore  = new EscrowWriteHookStorage($hkInner);
+$hkDg     = new SelfDataGuard($hkStore, random_bytes(32), pepper: benchPepper(), forms: \Pierroons\SelfDataGuard\Vault\PepperForms::LayeredOnly, throttle: new \Pierroons\SelfDataGuard\Throttle\NoThrottle());
+$dora     = $hkDg->register('dora', 'dora-password-0001');
+$hkDg->setEscrowFields($dora, $admin['publicKey'], ['contact' => 'dora contact']);
+$hkReport = null;
+$hkStore->beforeRotation = static function () use ($hkInner, $admin, $k2, &$hkReport): void {
+    SelfDataGuard::changeEscrowAdmin($hkInner, $admin['publicKey'], $k2['sealedSecret'], 'second admin passphrase for the facade bench', $k2['publicKey']);
+    $hkReport = benchCeremony($hkInner)->resealToAdmin(['dora'], $admin['sealedSecret'], 'admin passphrase for the facade bench', $admin['publicKey'], $k2['publicKey']);
+};
+$hkThrown = null;
+try {
+    $hkDg->setEscrowFields($dora, $admin['publicKey'], ['indice' => 'a deposit begun under the old key']);
+} catch (Throwable $e) {
+    $hkThrown = $e;
+}
+$hkThrown instanceof \Pierroons\SelfDataGuard\Escrow\EscrowAdminException && $hkThrown->reason === 'admin-mismatch'
+    && $hkInner->loadEscrow('dora')->adminKey === \Pierroons\SelfDataGuard\Escrow\AdminKey::fingerprint($k2['publicKey'])
+    ? ok('a deposit begun under the old key, the key changed and re-sealed meanwhile: refused (admin-mismatch), the escrow stays under the new key')
+    : ko('a deposit in flight sealed the escrow back to the old key', ($hkThrown === null ? 'no exception' : get_class($hkThrown)) . ' — label ' . $hkInner->loadEscrow('dora')->adminKey);
+$k3 = SelfDataGuard::generateAdminRecoveryKey('third admin passphrase for the facade bench');
+$oldRow = $hkInner->loadEscrow('dora');
+SelfDataGuard::changeEscrowAdmin($hkInner, $k2['publicKey'], $k3['sealedSecret'], 'third admin passphrase for the facade bench', $k3['publicKey']);
+$hkStore->afterReplace = static function () use ($hkInner, $hkDg, $oldRow): void {
+    $now = $hkInner->loadEscrow('dora');
+    $hkInner->replaceEscrow($hkDg->generationOf('dora'), new \Pierroons\SelfDataGuard\Escrow\EscrowRecord(
+        $oldRow->userId, $oldRow->wrapUser, $oldRow->wrapAdmin, $oldRow->createdAt, $oldRow->updatedAt, $now->revision, $oldRow->adminKey
+    ));
+};
+$hkPass = benchCeremony($hkStore)->resealToAdmin(['dora'], $k2['sealedSecret'], 'second admin passphrase for the facade bench', $k2['publicKey'], $k3['publicKey']);
+($hkPass['dora']['left']['live'] ?? null) === 'old-key' && $hkPass['dora']['live'] === false
+    ? ok('a write under the old key landing after the re-seal: the pass reads the label again and names it old-key')
+    : ko('the pass reported nothing left while the escrow is under the old key again', json_encode($hkPass));
+// A first deposit: the key changes between its check and the creation of the row — a pass that ran then saw no row.
+$k4   = SelfDataGuard::generateAdminRecoveryKey('fourth admin passphrase for the facade bench');
+$erin = $hkDg->register('erin', 'erin-password-0001');
+$hkStore->beforeCreation = static function () use ($hkInner, $k3, $k4): void {
+    SelfDataGuard::changeEscrowAdmin($hkInner, $k3['publicKey'], $k4['sealedSecret'], 'fourth admin passphrase for the facade bench', $k4['publicKey']);
+};
+$firstThrown = null;
+try {
+    $hkDg->setEscrowFields($erin, $k3['publicKey'], ['contact' => 'erin contact']);
+} catch (Throwable $e) {
+    $firstThrown = $e;
+}
+$firstThrown instanceof \Pierroons\SelfDataGuard\Escrow\EscrowAdminException && $firstThrown->reason === 'admin-mismatch'
+    && $hkInner->loadEscrowFields('erin') === []
+    ? ok('a first deposit begun under the old key, the key changed before its row was written: refused (admin-mismatch), no field sealed to the old key')
+    : ko('a first deposit sealed its fields to the old key while the key changed', $firstThrown === null ? 'no exception' : get_class($firstThrown));
+
+section('The witness guard outlives a retention, and a witness that fails at seed-witness is logged');
+
+/** A witness held in memory: the head it took, or none. */
+final class MemoryWitness implements \Pierroons\SelfDataGuard\Escrow\HeadWitness
+{
+    public ?string $head = null;
+
+    public function witness(int $seq, string $hmac): void
+    {
+        $this->head = "{$seq}:{$hmac}";
+    }
+
+    public function lastHead(): ?string
+    {
+        return $this->head;
+    }
+}
+$wgStore = new SqliteAdapter('sqlite::memory:');
+benchAdminRecorded($wgStore, $admin['publicKey']);
+$wgDg = new SelfDataGuard($wgStore, random_bytes(32), pepper: benchPepper(), forms: \Pierroons\SelfDataGuard\Vault\PepperForms::LayeredOnly, throttle: new \Pierroons\SelfDataGuard\Throttle\NoThrottle());
+$wgDg->setEscrowFields($wgDg->register('wg-holder', 'wg-password-00001'), $admin['publicKey'], ['contact' => 'wg contact']);
+$wgDir = sys_get_temp_dir() . '/sdg-witness-retention-' . bin2hex(random_bytes(4));
+mkdir($wgDir, 0o700);
+register_shutdown_function(static function () use ($wgDir): void {
+    array_map('unlink', glob("{$wgDir}/*") ?: []);
+    @rmdir($wgDir);
+});
+$wgLog = new \Pierroons\SelfDataGuard\Escrow\AuditLog("{$wgDir}/journal.log", str_repeat('w', 32), rotateAfter: 3);
+$wgCeremony = static fn (\Pierroons\SelfDataGuard\Escrow\HeadWitness $w) => new \Pierroons\SelfDataGuard\Escrow\EscrowCeremony(
+    $wgStore, $wgLog, new FixedArbiter(\Pierroons\SelfDataGuard\Escrow\Verdict::Open), $w, new \Pierroons\SelfDataGuard\Escrow\NoKeeper(), 'bench'
+);
+$wgCeremony(new MemoryWitness())->readEscrow('wg-holder', 'WG-1', $admin['sealedSecret'], 'admin passphrase for the facade bench', $admin['publicKey'], ['contact']);
+for ($i = 0; $i < 7; $i++) {
+    $wgLog->append(['action' => "wg-filler-{$i}"]);
+}
+foreach (glob("{$wgDir}/journal.*.log") ?: [] as $archive) {
+    unlink($archive);
+}
+try {
+    $wgCeremony(new MemoryWitness())->readEscrow('wg-holder', 'WG-2', $admin['sealedSecret'], 'admin passphrase for the facade bench', $admin['publicKey'], ['contact']);
+    ko('every archive removed, a witness that lost its store let a ceremony through: the guard went blind with the retention');
+} catch (RuntimeException $e) {
+    str_contains($e->getMessage(), 'holds no head')
+        ? ok('every archive removed, a witness that lost its store is still refused (witness-forgot): the opening entry carries the head taken')
+        : ko('the ceremony was refused, but not as a witness that forgot', $e->getMessage());
+}
+$throwing = new class implements \Pierroons\SelfDataGuard\Escrow\HeadWitness {
+    public function witness(int $seq, string $hmac): void
+    {
+    }
+
+    public function lastHead(): ?string
+    {
+        throw new RuntimeException('the witness store does not answer');
+    }
+};
+// An intention left orphan — the process stopped right after the witness took the head —, then another ceremony
+// refused before its own intention: that refusal is not the orphan's, and a witness that lost its store is refused.
+$orLog = new \Pierroons\SelfDataGuard\Escrow\AuditLog("{$wgDir}/orphan.log", str_repeat('o', 32));
+$orLog->append(['action' => 'escrow-unlock-intent', 'witness' => MemoryWitness::class, 'target' => 'wg-holder', 'operator' => 'bench']);
+$orCeremony = static fn (\Pierroons\SelfDataGuard\Escrow\HeadWitness $w) => new \Pierroons\SelfDataGuard\Escrow\EscrowCeremony(
+    $wgStore, $orLog, new FixedArbiter(\Pierroons\SelfDataGuard\Escrow\Verdict::Open), $w, new \Pierroons\SelfDataGuard\Escrow\NoKeeper(), 'bench'
+);
+try {
+    $orCeremony($throwing)->readEscrow('wg-holder', 'WG-3', $admin['sealedSecret'], 'admin passphrase for the facade bench', $admin['publicKey'], ['contact']);
+} catch (RuntimeException) {
+}
+try {
+    $orCeremony(new MemoryWitness())->readEscrow('wg-holder', 'WG-4', $admin['sealedSecret'], 'admin passphrase for the facade bench', $admin['publicKey'], ['contact']);
+    ko('an orphan intention, then another ceremony refused before its own: a witness that lost its store let a ceremony through');
+} catch (RuntimeException $e) {
+    str_contains($e->getMessage(), 'holds no head')
+        ? ok('an orphan intention, then another ceremony refused before its own: a witness that lost its store is refused (witness-forgot)')
+        : ko('the ceremony was refused, but not as a witness that forgot', $e->getMessage());
+}
+$seedLog = sys_get_temp_dir() . '/sdg-seed-' . bin2hex(random_bytes(4)) . '.log';
+register_shutdown_function(static fn () => @unlink($seedLog));
+try {
+    benchCeremony($wgStore, witness: $throwing, logPath: $seedLog)->seedWitness('0:' . str_repeat('a', 64));
+    ko('seed-witness went on with a witness that does not answer');
+} catch (RuntimeException) {
+    $seedLast = (new \Pierroons\SelfDataGuard\Escrow\AuditLog($seedLog, str_repeat('s', 32)))->readAll();
+    (end($seedLast)['event']['action'] ?? null) === 'seed-witness-denied' && (end($seedLast)['event']['reason'] ?? null) === 'witness-failed'
+        ? ok('seed-witness on a witness that does not answer is refused, and logged like a ceremony: seed-witness-denied, witness-failed')
+        : ko('seed-witness on a witness that does not answer left nothing in the log', json_encode(end($seedLast) ?: null));
+}
+
+section('No secret rides a closure into a trace — at the doors, and in the ceremony');
+
+/**
+ * Every frame of $e and of the exceptions it chains, printed with their
+ * arguments: what an error logger that keeps them writes.
+ */
+function fullTrace(Throwable $e): string
+{
+    $out = '';
+    for ($x = $e; $x !== null; $x = $x->getPrevious()) {
+        $out .= print_r($x->getTrace(), true);
+    }
+    return $out;
+}
+
+// A closure passed down carries what it closes over into every frame it goes
+// through. Every callable a method of the façade or of the ceremony takes is
+// marked, but those named here, which close over no secret.
+$unmarked = [];
+foreach ([SelfDataGuard::class, \Pierroons\SelfDataGuard\Escrow\EscrowCeremony::class, \Pierroons\SelfDataGuard\Vault\LockPepper::class] as $class) {
+    foreach ((new ReflectionClass($class))->getMethods() as $method) {
+        foreach ($method->getParameters() as $param) {
+            $type = (string) $param->getType();
+            if (preg_match('/\b(callable|Closure)\b/', $type) === 1 && $param->getAttributes('SensitiveParameter') === []) {
+                $unmarked[] = substr($class, strrpos($class, '\\') + 1) . "::{$method->getName()}(\${$param->getName()})";
+            }
+        }
+    }
+}
+$unmarked = array_values(array_diff($unmarked, ['SelfDataGuard::eachLockSet($change)', 'SelfDataGuard::orInVain($load)']));
+$unmarked === []
+    ? ok('every callable the façade, the ceremony and the pepper\'s locks take is #[\\SensitiveParameter], but the two that close over no secret')
+    : ko('a callable that may close over a secret is not marked', implode(', ', $unmarked));
+
+if (PHP_VERSION_ID < 80200) {
+    // #[\SensitiveParameter] only takes effect from PHP 8.2; the library runs on 8.1.
+    echo '  ↷ PHP ' . PHP_VERSION . ': #[\SensitiveParameter] only takes effect from 8.2 — on this runtime the '
+        . "closures carry their secrets into a trace that keeps arguments (declared limit, not counted)\n";
+} else {
+    // A production php.ini strips every argument already; forced off, so that only
+    // the attribute stands between a secret and the trace.
+    ini_set('zend.exception_ignore_args', '0');
+    $traceStore = new SqliteAdapter('sqlite::memory:');
+    $traced     = new SelfDataGuard($traceStore, random_bytes(32), pepper: benchPepper(), forms: \Pierroons\SelfDataGuard\Vault\PepperForms::LayeredOnly, throttle: new \Pierroons\SelfDataGuard\Throttle\NoThrottle());
+    $traceAdmin = SelfDataGuard::generateAdminRecoveryKey('trace admin passphrase, long enough');
+    benchAdminRecorded($traceStore, $traceAdmin['publicKey']);
+    $holder = $traced->register('trace-holder', 'trace-right-password-1', hash('sha256', 'trace-word'), 'trace right passphrase one two three');
+    $traced->setEscrowFields($holder, $traceAdmin['publicKey'], ['contact_secours' => 'trace-contact@example.org']);
+    $traceArchive = $traced->reEnroll($traced->generationOf('trace-holder'), 'trace-new-password-01')['archiveId'];
+    $current      = $traced->loginWithPassword('trace-holder', 'trace-new-password-01');
+    $wrongWord    = hash('sha256', 'SECRET-WORD-IN-A-TRACE');
+    $doors = [
+        'loginWithPassword()'  => [fn () => $traced->loginWithPassword('trace-holder', 'SECRET-PASSWORD-IN-A-TRACE'), ['SECRET-PASSWORD-IN-A-TRACE']],
+        'loginWithMemorized()' => [fn () => $traced->loginWithMemorized('trace-holder', $wrongWord), [$wrongWord]],
+        'recover()'            => [fn () => $traced->recover('trace-holder', Lock::Passphrase, 'SECRET-PHRASE-IN-A-TRACE', 'SECRET-NEW-PASSWORD-IN-A-TRACE'),
+                                   ['SECRET-PHRASE-IN-A-TRACE', 'SECRET-NEW-PASSWORD-IN-A-TRACE']],
+        'openArchive()'        => [fn () => $traced->openArchive($current, $traceArchive, Lock::Password, 'SECRET-OLD-PASSWORD-IN-A-TRACE'), ['SECRET-OLD-PASSWORD-IN-A-TRACE']],
+        'openForObjection()'   => [fn () => $traced->openForObjection('trace-holder', Lock::Password, 'SECRET-OBJECTION-PASSWORD-IN-A-TRACE'), ['SECRET-OBJECTION-PASSWORD-IN-A-TRACE']],
+        'an account that does not exist' => [fn () => $traced->loginWithPassword('trace-nobody', 'SECRET-PASSWORD-OF-NOBODY'), ['SECRET-PASSWORD-OF-NOBODY']],
+    ];
+    $ceremony    = benchCeremony($traceStore);
+    $otherAdmin  = SelfDataGuard::generateAdminRecoveryKey('another admin passphrase, long enough');
+    $doors += [
+        'the ceremony, a wrong passphrase' => [fn () => $ceremony->readEscrow('trace-holder', 'T-1', $traceAdmin['sealedSecret'], 'SECRET-ADMIN-PASSPHRASE-IN-A-TRACE',
+            $traceAdmin['publicKey'], ['contact_secours']), ['SECRET-ADMIN-PASSPHRASE-IN-A-TRACE']],
+        'the ceremony, a comparison that fails' => [fn () => $ceremony->compareEscrow('trace-holder', 'T-2', $otherAdmin['sealedSecret'], 'another admin passphrase, long enough',
+            $traceAdmin['publicKey'], ['contact_secours' => 'SECRET-CANDIDATE-IN-A-TRACE'], \Pierroons\SelfDataGuard\Escrow\Normalization::Exact),
+            ['SECRET-CANDIDATE-IN-A-TRACE', 'another admin passphrase, long enough']],
+    ];
+    foreach ($doors as $door => [$call, $secrets]) {
+        try {
+            $call();
+            ko("{$door}: it went through, and nothing was measured");
+            continue;
+        } catch (Throwable $e) {
+            $trace = fullTrace($e);
+        }
+        if (!str_contains($trace, 'trace-holder') && !str_contains($trace, 'trace-nobody')) {
+            ko("{$door}: precondition — the trace keeps no argument, nothing below is measured");
+            continue;
+        }
+        $found = array_values(array_filter($secrets, static fn (string $secret): bool => str_contains($trace, $secret)));
+        $found === []
+            ? ok("{$door}: what was given is in no frame of the trace")
+            : ko("{$door}: the trace carries what was given", implode(', ', $found));
+    }
+    ini_restore('zend.exception_ignore_args');
+}
 
 echo "\n";
 echo "═══════════════════════════════════════════════════════════════\n";

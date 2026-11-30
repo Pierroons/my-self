@@ -174,6 +174,7 @@ final class Conformance
             'escrow-compare-and-swap'       => 'escrowCompareAndSwap',
             'rotate-escrow'                 => 'rotateEscrowCase',
             'escrow-unreadable-row-named'   => 'unreadableEscrowNamed',
+            'escrow-admin-label'            => 'escrowAdminLabel',
             'delete-vault'                  => 'deleteVault',
             'replace-with-archive'          => 'replaceWithArchive',
             'delete-archive'                => 'deleteArchive',
@@ -186,7 +187,9 @@ final class Conformance
             'erase-account-keeps-recovery-archives' => 'eraseKeepsRecoveryArchives',
             'erase-account-keeps-tickets'   => 'eraseKeepsTickets',
             'replace-archive-escrow'        => 'replaceArchiveEscrowCase',
+            'replace-archive-vault'         => 'replaceArchiveVaultCase',
             'freeze-refuses-writes'         => 'freezeRefusesWrites',
+            'frozen-vault-takes-its-locks'  => 'frozenVaultTakesItsLocks',
             'tickets-applied-once'          => 'ticketsAppliedOnce',
             'concurrent-updates'            => 'concurrentUpdates',
             'concurrent-re-enrolments'      => 'concurrentReEnrolments',
@@ -199,6 +202,7 @@ final class Conformance
             'setting-replaced-over-expected' => 'settingReplacedOverExpected',
             'has-vaults'                    => 'hasVaultsCase',
             'indexed-fields'                => 'indexedFieldsCase',
+            'account-ids'                   => 'accountIdsCase',
             'concurrent-setting-claims'     => 'concurrentSettingClaims',
             'concurrent-setting-replacements' => 'concurrentSettingReplacements',
         ];
@@ -436,13 +440,13 @@ final class Conformance
                 && $read->wrapAdmin === $escrow->wrapAdmin,
             'loadEscrow() did not return the escrow as written'
         );
-        $second = new EscrowRecord($vault->userId, $this->blob(), 'sealed-to-admin:second', $escrow->createdAt, $escrow->updatedAt);
+        $second = new EscrowRecord($vault->userId, $this->blob(), 'sealed-to-admin:second', $escrow->createdAt, $escrow->updatedAt, 0, null);
         $this->expect(EscrowExistsException::class, fn () => $this->storage->createEscrow($vault->generation(), $second), 'a second createEscrow() of the same userId');
         $this->assert(
             $this->storage->loadEscrow($vault->userId)?->wrapAdmin === $escrow->wrapAdmin,
             'a second createEscrow() replaced the first escrow: the fields sealed under its key no longer open'
         );
-        $rebound = new EscrowRecord($vault->userId, $escrow->wrapUser, 'sealed-to-admin:rebound', $escrow->createdAt, new DateTimeImmutable());
+        $rebound = new EscrowRecord($vault->userId, $escrow->wrapUser, 'sealed-to-admin:rebound', $escrow->createdAt, new DateTimeImmutable(), 0, null);
         $this->storage->replaceEscrow($vault->generation(), $rebound);
         $this->assert(
             $this->storage->loadEscrow($vault->userId)?->wrapAdmin === 'sealed-to-admin:rebound',
@@ -454,6 +458,41 @@ final class Conformance
         $all = $this->storage->loadEscrowFields($vault->userId);
         ksort($all);
         $this->assert($all === ['contact' => 'c-3', 'hint' => 'c-2'], 'saving an escrow field again did not replace it');
+        return null;
+    }
+
+    /**
+     * The adminKey label an escrow record carries comes back as written — by
+     * a creation, a replacement, a rotation (null as null), in the archive a
+     * re-enrolment sets aside, and after a replacement of that archive's
+     * escrow. The ceremony compares it before asking the keeper: a label lost
+     * or kept from an older record sends a release to a key that cannot open it.
+     */
+    private function escrowAdminLabel(): ?string
+    {
+        $vault = $this->newVault('escrow-label');
+        $this->storage->saveVault($vault);
+        $first  = str_repeat('a1', 16);
+        $second = str_repeat('b2', 16);
+        $now    = new DateTimeImmutable('2026-01-01T00:00:00+00:00');
+        $this->storage->createEscrow($vault->generation(), new EscrowRecord($vault->userId, $this->blob(), 'sealed-to-admin:label', $now, $now, 0, $first));
+        $read = $this->storage->loadEscrow($vault->userId) ?? throw new RuntimeException('loadEscrow() lost the escrow it was given');
+        $this->assert($read->adminKey === $first, 'loadEscrow() did not give back the adminKey label createEscrow() wrote');
+        $this->storage->replaceEscrow($vault->generation(), new EscrowRecord($vault->userId, $read->wrapUser, 'sealed-to-admin:label-2', $read->createdAt, new DateTimeImmutable(), $read->revision, $second));
+        $read = $this->storage->loadEscrow($vault->userId) ?? throw new RuntimeException('loadEscrow() lost the escrow');
+        $this->assert($read->adminKey === $second, 'replaceEscrow() did not write the adminKey label of its record');
+        $this->storage->rotateEscrow($vault->generation(), new EscrowRecord($vault->userId, $this->blob(), 'sealed-to-admin:label-3', $read->createdAt, new DateTimeImmutable(), $read->revision, null), ['c' => 'c-1']);
+        $read = $this->storage->loadEscrow($vault->userId) ?? throw new RuntimeException('loadEscrow() lost the escrow');
+        $this->assert($read->adminKey === null, 'rotateEscrow() kept a label its record does not carry: null is written as null');
+        $this->storage->replaceEscrow($vault->generation(), new EscrowRecord($vault->userId, $read->wrapUser, 'sealed-to-admin:label-4', $read->createdAt, new DateTimeImmutable(), $read->revision, $first));
+        $archiveId = $this->storage->replaceWithArchive($vault->generation(), $this->newVault('escrow-label'));
+        $kept = $this->storage->loadArchive($vault->userId, $archiveId)?->escrow ?? throw new RuntimeException('the archive lost its escrow');
+        $this->assert($kept->adminKey === $first, 'the archive a re-enrolment set aside lost the adminKey label of its escrow');
+        $this->storage->replaceArchiveEscrow($vault->userId, $archiveId, new EscrowRecord($vault->userId, $kept->wrapUser, 'sealed-to-admin:archived', $kept->createdAt, new DateTimeImmutable(), $kept->revision, $second));
+        $this->assert(
+            $this->storage->loadArchive($vault->userId, $archiveId)?->escrow?->adminKey === $second,
+            'replaceArchiveEscrow() did not write the adminKey label of its record'
+        );
         return null;
     }
 
@@ -555,7 +594,7 @@ final class Conformance
         $this->storage->createEscrow($vault->generation(), $this->escrow($vault->userId));
         $this->storage->saveEscrowFields($vault->generation(), ['kept' => 'c-old', 'dropped' => 'c-old-2']);
         $read = $this->storage->loadEscrow($vault->userId) ?? throw new RuntimeException('loadEscrow() lost the escrow it was given');
-        $rotated = new EscrowRecord($vault->userId, $this->blob(), 'sealed-to-admin:rotated', $read->createdAt, new DateTimeImmutable(), $read->revision);
+        $rotated = new EscrowRecord($vault->userId, $this->blob(), 'sealed-to-admin:rotated', $read->createdAt, new DateTimeImmutable(), $read->revision, null);
         $this->storage->rotateEscrow($vault->generation(), $rotated, ['kept' => 'c-new', 'added' => 'c-added']);
 
         $stored = $this->storage->loadEscrow($vault->userId);
@@ -571,7 +610,7 @@ final class Conformance
             'after rotateEscrow(), the escrow fields are not exactly the ones given: one it does not name was kept under the replaced key, or one was lost'
         );
 
-        $stale = new EscrowRecord($vault->userId, $this->blob(), 'sealed-to-admin:stale', $read->createdAt, new DateTimeImmutable(), $read->revision);
+        $stale = new EscrowRecord($vault->userId, $this->blob(), 'sealed-to-admin:stale', $read->createdAt, new DateTimeImmutable(), $read->revision, null);
         $this->expect(
             StaleEscrowException::class,
             fn () => $this->storage->rotateEscrow($vault->generation(), $stale, ['stale' => 'c-stale']),
@@ -1118,6 +1157,117 @@ final class Conformance
     }
 
     /**
+     * An archived vault takes new lock envelopes, at the next revision, and
+     * nothing else of the archive changes; brought back live, it carries them.
+     */
+    private function replaceArchiveVaultCase(): ?string
+    {
+        $vault = $this->newVault('archive-vault');
+        $this->storage->saveVault($vault);
+        $this->fill($vault);
+        $live = $this->newVault('archive-vault');
+        $archiveId = $this->storage->replaceWithArchive($vault->generation(), $live);
+        $archived = $this->storage->loadArchive($vault->userId, $archiveId)
+            ?? throw new RuntimeException('loadArchive() lost the archive replaceWithArchive() made');
+
+        $relaid = $this->relaid($archived->record);
+        $revision = $this->storage->replaceArchiveVault($vault->userId, $archiveId, $relaid);
+        $after = $this->storage->loadArchive($vault->userId, $archiveId);
+        $this->assert(
+            $revision === $archived->record->revision + 1 && $after?->record->revision === $revision,
+            'replaceArchiveVault() did not store the archived vault at the next revision'
+        );
+        $this->assertSameVault($relaid, $after->record, 'the archived vault after replaceArchiveVault()', ignoreRevision: true);
+        $this->assert(
+            $after->privateFields === $archived->privateFields && $after->escrowFields === $archived->escrowFields
+                && $after->escrow?->wrapAdmin === $archived->escrow?->wrapAdmin
+                && $after->escrow?->revision === $archived->escrow?->revision,
+            'replaceArchiveVault() changed more of the archive than its vault envelopes'
+        );
+        $this->expect(
+            StaleVaultException::class,
+            fn () => $this->storage->replaceArchiveVault($vault->userId, $archiveId, $this->relaid($archived->record)),
+            'a replacement of an archived vault from a record read before the last one'
+        );
+        $this->expect(
+            StaleVaultException::class,
+            fn () => $this->storage->replaceArchiveVault(
+                $vault->userId,
+                $archiveId,
+                $this->withSalt($this->relaid($after->record), Primitives::randomBytes(Primitives::SALT_LEN))
+            ),
+            'a replacement of an archived vault by the record of another vault'
+        );
+        $this->assertSameVault($relaid, $this->storage->loadArchive($vault->userId, $archiveId)?->record
+            ?? throw new RuntimeException('the archive is gone after a refused replacement'), 'the archived vault after two refused replacements', ignoreRevision: true);
+        $this->expect(
+            VaultNotFoundException::class,
+            fn () => $this->storage->replaceArchiveVault($vault->userId, 'no-such-archive', $this->relaid($after->record)),
+            'replaceArchiveVault() of an archive that does not exist'
+        );
+        $stranger = $this->id('archive-vault-stranger');
+        $this->expect(
+            VaultNotFoundException::class,
+            fn () => $this->storage->replaceArchiveVault($stranger, $archiveId, $this->vaultFor($stranger)),
+            "replaceArchiveVault() of another account's archive"
+        );
+
+        $this->storage->swapWithArchive($live->generation(), $archiveId);
+        $this->assertSameVault($relaid, $this->storage->loadVault($vault->userId), 'the archive brought back live', ignoreRevision: true);
+        return null;
+    }
+
+    /**
+     * A frozen vault takes one write — its lock envelopes and its seal, none
+     * of the rest of the row —, and a vault that is not frozen refuses it.
+     */
+    private function frozenVaultTakesItsLocks(): ?string
+    {
+        $vault = $this->newVault('frozen-locks', withPhrase: true);
+        $this->storage->saveVault($vault);
+        $read = $this->storage->loadVault($vault->userId);
+        $this->expect(
+            \LogicException::class,
+            fn () => $this->storage->updateFrozenLocks($this->relaid($read)),
+            'updateFrozenLocks() of a vault that is not frozen'
+        );
+        $this->assertSameVault($vault, $this->storage->loadVault($vault->userId), 'a vault after a refused updateFrozenLocks()');
+
+        $this->storage->freezeVault($read->generation(), 'conformance', new DateTimeImmutable());
+        $relaid = $this->relaid($read);
+        $revision = $this->storage->updateFrozenLocks($relaid);
+        $after = $this->storage->loadVault($vault->userId);
+        $this->assert(
+            $revision === $read->revision + 1 && $after->revision === $revision,
+            'updateFrozenLocks() did not store the vault at the next revision'
+        );
+        $this->assertSameVault(
+            $relaid->withProfile($read->kdfOpslimit, $read->kdfMemlimit),
+            $after,
+            'a frozen vault after updateFrozenLocks() — its locks and seal written, its profile kept',
+            ignoreRevision: true
+        );
+        $this->assert($this->storage->frozenState($vault->userId) !== null, 'updateFrozenLocks() lifted the freeze');
+        $this->expect(
+            StaleVaultException::class,
+            fn () => $this->storage->updateFrozenLocks($relaid),
+            'updateFrozenLocks() from a record read before the last write'
+        );
+        $this->expect(
+            VaultFrozenException::class,
+            fn () => $this->storage->updateVault($after),
+            'updateVault() of a frozen vault, once updateFrozenLocks() wrote it'
+        );
+        $stranger = $this->id('frozen-locks-stranger');
+        $this->expect(
+            VaultNotFoundException::class,
+            fn () => $this->storage->updateFrozenLocks($this->vaultFor($stranger)),
+            'updateFrozenLocks() of a userId that holds no vault'
+        );
+        return null;
+    }
+
+    /**
      * A frozen vault reads, and refuses every write of the contract that names
      * it — eraseAccount() of its userId, and eraseArchive() on a storage that
      * implements ErasesArchives, included —, leaving everything as it was.
@@ -1363,6 +1513,53 @@ final class Conformance
         return null;
     }
 
+    /**
+     * Every userId with a live vault or an archive, once, in byte order, page
+     * after page: a collation that folds case or follows a locale puts "a"
+     * before "B", and a pass that walks the pages skips or repeats accounts.
+     */
+    private function accountIdsCase(): ?string
+    {
+        $expected = [];
+        foreach (['B', 'a', 'ab', 'é'] as $label) {
+            $vault = $this->newVault("ids-{$label}");
+            $this->storage->saveVault($vault);
+            $expected[] = $vault->userId;
+        }
+        $both = $this->newVault('ids-both');
+        $this->storage->saveVault($both);
+        $this->storage->replaceWithArchive($both->generation(), $this->vaultFor($both->userId));
+        $expected[] = $both->userId;
+        $archived = $this->newVault('ids-archived');
+        $this->storage->saveVault($archived);
+        $next = $this->vaultFor($archived->userId);
+        $this->storage->replaceWithArchive($archived->generation(), $next);
+        $this->storage->deleteVault($next->generation());
+        $expected[] = $archived->userId;
+        sort($expected, SORT_STRING);
+
+        $mine  = "{$this->prefix}-ids-";
+        $seen  = [];
+        $after = $mine;
+        for ($pages = 0; $pages < count($expected) + 2; $pages++) {
+            $page = $this->storage->accountIds($after, 2);
+            $this->assert(count($page) <= 2, 'accountIds() returned more userIds than its limit');
+            $ours = array_values(array_filter($page, static fn (string $u): bool => str_starts_with($u, $mine)));
+            $seen = [...$seen, ...$ours];
+            if (count($page) < 2 || count($ours) < count($page)) {
+                break;
+            }
+            $after = (string) end($page);
+        }
+        $this->assert(
+            $seen === $expected,
+            'accountIds() did not return each userId with a live vault or an archive once, in byte order, page after page: got '
+                . json_encode($seen, JSON_UNESCAPED_UNICODE)
+        );
+        $this->expect(\InvalidArgumentException::class, fn () => $this->storage->accountIds('', 0), 'accountIds() with a limit of 0');
+        return null;
+    }
+
     private function indexedFieldsCase(): ?string
     {
         $alice = $this->newVault('indexed-alice');
@@ -1431,7 +1628,7 @@ final class Conformance
         $outcomes = $this->race(<<<'PHP'
             $r = $s->loadVault($uid);
             $now = new DateTimeImmutable();
-            $escrow = new Pierroons\SelfDataGuard\Escrow\EscrowRecord($uid, $r->wrapPwd, "sealed-by-{$me}", $now, $now);
+            $escrow = new Pierroons\SelfDataGuard\Escrow\EscrowRecord($uid, $r->wrapPwd, "sealed-by-{$me}", $now, $now, 0, null);
             $ready();
             $s->createEscrow($r->generation(), $escrow);
             PHP, $vault->userId);
@@ -1456,7 +1653,7 @@ final class Conformance
         $outcomes = $this->race(<<<'PHP'
             $r = $s->loadVault($uid);
             $e = $s->loadEscrow($uid);
-            $rotated = new Pierroons\SelfDataGuard\Escrow\EscrowRecord($uid, $e->wrapUser, "rotated-by-{$me}", $e->createdAt, new DateTimeImmutable(), $e->revision);
+            $rotated = new Pierroons\SelfDataGuard\Escrow\EscrowRecord($uid, $e->wrapUser, "rotated-by-{$me}", $e->createdAt, new DateTimeImmutable(), $e->revision, null);
             $ready();
             $s->rotateEscrow($r->generation(), $rotated, ["by-{$me}" => "c-{$me}"]);
             PHP, $vault->userId);
@@ -1517,7 +1714,7 @@ final class Conformance
                 0       => $s->replaceWithArchive($g, $new),
                 1       => $s->saveFields($g, ['late' => ['ciphertext' => 'c-late']]),
                 2       => $s->saveEscrowFields($g, ['late' => 'c-late']),
-                default => $s->createEscrow($g, new Pierroons\SelfDataGuard\Escrow\EscrowRecord($uid, $r->wrapPwd, 'sealed-late', $now, $now)),
+                default => $s->createEscrow($g, new Pierroons\SelfDataGuard\Escrow\EscrowRecord($uid, $r->wrapPwd, 'sealed-late', $now, $now, 0, null)),
             };
             PHP, $vault->userId);
         $this->assert(
@@ -1684,6 +1881,19 @@ final class Conformance
         );
     }
 
+    /** The same vault in new lock envelopes, under another profile and seal. */
+    private function relaid(VaultRecord $record): VaultRecord
+    {
+        return new VaultRecord(
+            userId: $record->userId, userSalt: $record->userSalt, wrapPwd: $this->blob(),
+            wrapRecov: $record->wrapRecov === null ? null : $this->blob(), wrapAdmin: $record->wrapAdmin,
+            createdAt: $record->createdAt, updatedAt: new DateTimeImmutable(),
+            wrapPhrase: $record->wrapPhrase === null ? null : $this->blob(), revision: $record->revision,
+            kdfOpslimit: $record->kdfOpslimit + 1, kdfMemlimit: $record->kdfMemlimit + 1,
+            profileSeal: Primitives::randomBytes(32)
+        );
+    }
+
     private function blob(): EncryptedBlob
     {
         return Primitives::encrypt(
@@ -1697,13 +1907,13 @@ final class Conformance
     {
         $this->escrowWrap ??= $this->blob();
         $now = new DateTimeImmutable('2026-01-01T00:00:00+00:00');
-        return new EscrowRecord($userId, $this->escrowWrap, 'sealed-to-admin:' . $userId, $now, $now);
+        return new EscrowRecord($userId, $this->escrowWrap, 'sealed-to-admin:' . $userId, $now, $now, 0, null);
     }
 
     /** $read again, with another wrap_admin, at the revision it was read at. */
     private function escrowLike(EscrowRecord $read, string $wrapAdmin): EscrowRecord
     {
-        return new EscrowRecord($read->userId, $read->wrapUser, $wrapAdmin, $read->createdAt, new DateTimeImmutable(), $read->revision);
+        return new EscrowRecord($read->userId, $read->wrapUser, $wrapAdmin, $read->createdAt, new DateTimeImmutable(), $read->revision, $read->adminKey);
     }
 
     private function indexOf(string $userId): string

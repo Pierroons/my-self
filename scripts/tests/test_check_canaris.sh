@@ -41,6 +41,7 @@ depot() {  # <nom> : un dépôt jetable, le travail non commité du développeur
   local d="$BAC/$1"
   mkdir -p "$d/scripts" "$d/src"
   cp "$SOUS_TEST" "$d/scripts/check-canaris.sh"
+  cp "$RACINE/scripts/ci-vue.sh" "$d/scripts/ci-vue.sh"
   printf 'WHERE s.vu_le IS NULL\n' > "$d/src/m.php"
   printf 'b\n' > "$d/src/b.txt"
   git -C "$d" init -q

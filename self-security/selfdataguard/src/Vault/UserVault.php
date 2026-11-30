@@ -58,9 +58,30 @@ final class UserVault
      */
     public const PASSWORD_MIN_LEN = 12;
 
+    /**
+     * @param ?LockPepper $pepper the pepper on wrap_pwd and wrap_recov, as the
+     *                           façade always passes it; null seals and opens
+     *                           them bare, as 0.9.x did
+     */
     public function __construct(
-        private readonly ?\DateTimeImmutable $clock = null
+        private readonly ?\DateTimeImmutable $clock = null,
+        private readonly ?LockPepper $pepper = null
     ) {
+    }
+
+    /**
+     * The memorized secret is the fingerprint SelfRecover derives from the
+     * memorized word: 64 lower-case hex. Refused when sealing anything else —
+     * the word itself, or the fingerprint in capitals, which would seal
+     * another key —; never when opening, so that a vault sealed so still opens.
+     */
+    public static function assertMemorizedForm(#[\SensitiveParameter] string $memorized): void
+    {
+        if (preg_match('/^[0-9a-f]{64}$/D', $memorized) !== 1) {
+            throw new InvalidArgumentException(
+                'The memorized secret is sealed as the 64 lower-case hex fingerprint SelfRecover derives, never as the word itself'
+            );
+        }
     }
 
     /**
@@ -103,8 +124,8 @@ final class UserVault
             throw new InvalidArgumentException('userId must not be empty');
         }
         self::assertPasswordLength($password);
-        if ($memorized !== null && $memorized === '') {
-            throw new InvalidArgumentException('memorized, if provided, must not be empty');
+        if ($memorized !== null) {
+            self::assertMemorizedForm($memorized);
         }
         if ($passphrase !== null) {
             self::assertPassphraseLength($passphrase);
@@ -115,10 +136,10 @@ final class UserVault
         $ops           = Primitives::ARGON2_OPSLIMIT;
         $mem           = Primitives::ARGON2_MEMLIMIT;
 
-        $wrapPwd    = self::seal(Lock::Password, $password, $userSalt, $userId, $dataMasterKey, $ops, $mem);
+        $wrapPwd    = $this->sealNew(Lock::Password, $password, $userSalt, $userId, $dataMasterKey, $ops, $mem);
         $wrapRecov  = $memorized === null
             ? null
-            : self::seal(Lock::Memorized, $memorized, $userSalt, $userId, $dataMasterKey, $ops, $mem);
+            : $this->sealNew(Lock::Memorized, $memorized, $userSalt, $userId, $dataMasterKey, $ops, $mem);
         $wrapPhrase = $passphrase === null
             ? null
             : self::seal(Lock::Passphrase, $passphrase, $userSalt, $userId, $dataMasterKey, $ops, $mem);
@@ -138,7 +159,8 @@ final class UserVault
         );
 
         $unlocked = new UnlockedVault(
-            userId: $userId, masterKey: $dataMasterKey, vaultSalt: $userSalt, kdfOpslimit: $ops, kdfMemlimit: $mem
+            userId: $userId, masterKey: $dataMasterKey, vaultSalt: $userSalt, kdfOpslimit: $ops, kdfMemlimit: $mem,
+            pepper: $this->pepper
         );
         Primitives::zeroize($dataMasterKey);
 
@@ -153,7 +175,10 @@ final class UserVault
      *
      * @throws WrongSecretException     if the secret does not open the envelope — or
      *                                  the vault was never sealed for $lock
-     *                                  (MissingEnvelopeException, same message)
+     *                                  (MissingEnvelopeException, same message), the
+     *                                  envelope is a layer that does not peel under
+     *                                  the pepper, or a bare one once the upgrade is
+     *                                  over (UnlayeredLockException, same message)
      * @throws VaultTamperedException   if the profile is out of bounds — before any derivation
      * @throws LegacyCipherUnavailableException if the envelope is an AES blob
      *         this machine cannot decrypt — the secret may well be right
@@ -165,9 +190,7 @@ final class UserVault
         ?int $opslimit = null,
         ?int $memlimit = null
     ): UnlockedVault {
-        if ($secret === '' || ($lock === Lock::Passphrase && self::normalizePassphrase($secret) === '')) {
-            throw new InvalidArgumentException(self::secretName($lock) . ' must not be empty');
-        }
+        self::assertSecretGiven($lock, $secret);
         $wrap = self::wrapOf($record, $lock);
         $ops = $opslimit ?? $record->kdfOpslimit;
         $mem = $memlimit ?? $record->kdfMemlimit;
@@ -176,6 +199,15 @@ final class UserVault
                 "The vault of '{$record->userId}' claims an Argon2id profile no version of SelfDataGuard writes "
                 . "({$ops} / {$mem} bytes): nothing is derived under it"
             );
+        }
+        if ($this->pepper !== null && LockPepper::covers($lock)) {
+            $masterKey = $this->openPeppered($record, $lock, $wrap, $secret, $ops, $mem);
+            $unlocked = new UnlockedVault(
+                userId: $record->userId, masterKey: $masterKey, vaultSalt: $record->userSalt, kdfOpslimit: $ops, kdfMemlimit: $mem,
+                pepper: $this->pepper
+            );
+            Primitives::zeroize($masterKey);
+            return $unlocked;
         }
         $key = self::keyFor($lock, $secret, $record->userSalt, $ops, $mem);
         if ($wrap === null) {
@@ -200,15 +232,8 @@ final class UserVault
             // it, the secret is RIGHT and the vault is old — a different problem
             // and a different sentence. Silence here would send someone hunting
             // for a typo in a secret that is perfectly correct.
-            if ($lock === Lock::Memorized && $this->wrapIsLegacyV1($record, $secret)) {
-                throw new RuntimeException(
-                    'This vault predates the Argon2id recovery derivation '
-                    . '(SelfDataGuard < 0.3.0). The memorized secret is correct; '
-                    . 'unlock with another lock and call setLock(Lock::Memorized, …) to re-seal. '
-                    . 'Access is refused here on purpose: the legacy derivation is '
-                    . 'about 78 000 times cheaper to attack.',
-                    previous: $e
-                );
+            if ($lock === Lock::Memorized && $this->wrapIsLegacyV1($record, $wrap, $secret)) {
+                throw self::legacyV1($e);
             }
             throw new WrongSecretException(self::wrongSecret($lock), previous: $e);
         } finally {
@@ -216,10 +241,68 @@ final class UserVault
         }
 
         $unlocked = new UnlockedVault(
-            userId: $record->userId, masterKey: $masterKey, vaultSalt: $record->userSalt, kdfOpslimit: $ops, kdfMemlimit: $mem
+            userId: $record->userId, masterKey: $masterKey, vaultSalt: $record->userSalt, kdfOpslimit: $ops, kdfMemlimit: $mem,
+            pepper: $this->pepper
         );
         Primitives::zeroize($masterKey);
         return $unlocked;
+    }
+
+    /**
+     * The derivation an unlock of $lock costs, run on no envelope: what the
+     * façade spends on an account that does not exist, so that the time does
+     * not tell it from a wrong secret. Under the profile a new vault takes,
+     * and $salt, the same at every try for the same name: a remote pepper
+     * source sees the same data twice for an unknown name, as for a known one.
+     * An empty secret is refused first, as unlock() refuses it.
+     */
+    public function deriveInVain(string $userId, Lock $lock, #[\SensitiveParameter] string $secret, string $salt): void
+    {
+        self::assertSecretGiven($lock, $secret);
+        [$ops, $mem] = [Primitives::ARGON2_OPSLIMIT, Primitives::ARGON2_MEMLIMIT];
+        if ($this->pepper !== null && LockPepper::covers($lock)) {
+            try {
+                $this->pepper->open($lock, null, $secret, $userId, $salt, $ops, $mem, self::wrongSecret($lock));
+            } catch (MissingEnvelopeException) {
+            }
+            return;
+        }
+        $key = self::keyFor($lock, $secret, $salt, $ops, $mem);
+        Primitives::zeroize($key);
+    }
+
+    /**
+     * The master key, through the pepper — the legacy diagnosis kept for
+     * wrap_recov, bare or under the layer, on the envelope the opening already
+     * peeled: it asks the source nothing more.
+     */
+    private function openPeppered(
+        VaultRecord $record,
+        Lock $lock,
+        ?EncryptedBlob $wrap,
+        #[\SensitiveParameter] string $secret,
+        int $ops,
+        int $mem
+    ): string {
+        $legacy = $lock !== Lock::Memorized ? null : function (EncryptedBlob $bare, WrongSecretException $wrong) use ($record, $secret): void {
+            if ($this->wrapIsLegacyV1($record, $bare, $secret)) {
+                throw self::legacyV1($wrong);
+            }
+        };
+        return $this->pepper->open($lock, $wrap, $secret, $record->userId, $record->userSalt, $ops, $mem, self::wrongSecret($lock), $legacy);
+    }
+
+    /** The right memorized secret on an envelope sealed by the derivation of before 0.3.0: named, never opened. */
+    private static function legacyV1(RuntimeException $previous): RuntimeException
+    {
+        return new RuntimeException(
+            'This vault predates the Argon2id recovery derivation '
+            . '(SelfDataGuard < 0.3.0). The memorized secret is correct; '
+            . 'unlock with another lock and call setLock(Lock::Memorized, …) to re-seal. '
+            . 'Access is refused here on purpose: the legacy derivation is '
+            . 'about 78 000 times cheaper to attack.',
+            previous: $previous
+        );
     }
 
     /**
@@ -269,9 +352,7 @@ final class UserVault
         match ($lock) {
             Lock::Password   => self::assertPasswordLength($secret),
             Lock::Passphrase => self::assertPassphraseLength($secret),
-            Lock::Memorized  => $secret === ''
-                ? throw new InvalidArgumentException('memorized secret must not be empty')
-                : null,
+            Lock::Memorized  => self::assertMemorizedForm($secret),
         };
         self::assertSameVault($record, $unlocked);
         return self::withWrap($record, $lock, $unlocked->sealLock($lock, $secret), $this->now());
@@ -313,7 +394,7 @@ final class UserVault
      * never handed to a caller. Its single purpose is to tell "your secret is
      * wrong" apart from "your vault is old", which look identical from outside.
      */
-    private function wrapIsLegacyV1(VaultRecord $record, #[\SensitiveParameter] string $memorized): bool
+    private function wrapIsLegacyV1(VaultRecord $record, EncryptedBlob $wrapRecov, #[\SensitiveParameter] string $memorized): bool
     {
         $legacy = Primitives::deriveFromMemorizedLegacyV1(
             $memorized,
@@ -321,7 +402,7 @@ final class UserVault
         );
         try {
             $probe = Primitives::decryptAcrossFormats(
-                $record->wrapRecov,
+                $wrapRecov,
                 $legacy,
                 self::wrapAadFor($record->userId),
                 $record->userId
@@ -362,6 +443,21 @@ final class UserVault
                 $memlimit
             ),
         };
+    }
+
+    /** A new vault's envelope of $lock: through the pepper when it covers the lock. */
+    private function sealNew(
+        Lock $lock,
+        #[\SensitiveParameter] string $secret,
+        string $userSalt,
+        string $userId,
+        #[\SensitiveParameter] string $masterKey,
+        int $opslimit,
+        int $memlimit
+    ): EncryptedBlob {
+        return $this->pepper !== null && LockPepper::covers($lock)
+            ? $this->pepper->seal($lock, $secret, $masterKey, $userId, $userSalt, $opslimit, $memlimit)
+            : self::seal($lock, $secret, $userSalt, $userId, $masterKey, $opslimit, $memlimit);
     }
 
     /**
@@ -405,6 +501,13 @@ final class UserVault
             Lock::Memorized  => $record->wrapRecov,
             Lock::Passphrase => $record->wrapPhrase,
         };
+    }
+
+    private static function assertSecretGiven(Lock $lock, #[\SensitiveParameter] string $secret): void
+    {
+        if ($secret === '' || ($lock === Lock::Passphrase && self::normalizePassphrase($secret) === '')) {
+            throw new InvalidArgumentException(self::secretName($lock) . ' must not be empty');
+        }
     }
 
     private static function wrongSecret(Lock $lock): string

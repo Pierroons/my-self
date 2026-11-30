@@ -10,6 +10,28 @@ Ce changelog agrège les jalons transversaux du projet.
 
 ## [Non publié]
 
+### La démo bi-self range tout son état dans son dossier de sessions — 25 novembre 2026
+
+`SELFRECOVER_SESSIONS_DIR` déplaçait les sessions de la démo, mais pas le reste : le frein, le masquage
+des journaux et la purge écrivaient en dur le dossier de l'installation d'origine, qui est l'état de
+SelfJustice. Sous l'identité propre que le découpage des groupes d'ouvriers donne à bi-self, la variable
+seule aurait laissé le frein écrire dans un dossier qui lui est fermé, et ses écritures échouent sans
+bruit : plus de quota par adresse, plus de bannissement, et un plafond de dix sessions simultanées qui
+compte un dossier vide.
+
+- Les compteurs, la liste des bannis et le compte des sessions actives dérivent de
+  `DemoSession::baseDir()`, seule source de ce chemin. Le jeton de contournement et le journal d'abus
+  ont leur variable, `SELFRECOVER_BYPASS_TOKEN` et `SELFRECOVER_ABUSE_LOG`.
+- Le masquage des journaux reconnaît le dossier des sessions là où il est, et masque une valeur longue
+  avant de la couper : coupée d'abord, elle gardait ses 200 premiers caractères en clair.
+- La purge prend le même dossier par la même variable, et refuse un chemin qui n'est pas absolu ou qui
+  ne finit pas par `/demo-sessions` : elle efface tout sous-dossier sans `meta.json`.
+- Les défauts restent ceux de l'installation existante : rien ne change pour elle tant que les
+  variables ne sont pas posées. Le README de la démo (§4.2) les nomme.
+
+Un banc, `demo/bi-self-duo/tests/sanity_etat.php`, pose les quatre variables sur un dossier temporaire
+et vérifie chaque écriture : 25 cas, dont 18 rougissent sur le code d'avant.
+
 ### Le propriétaire d'une base servie est hérité, il n'est plus décidé par le script qui la remplace — 25 novembre 2026
 
 `update_legi.sh` remplace deux bases à chaque passage, et leur posait `www-data:www-data` **en dur**.
@@ -1209,6 +1231,67 @@ ayant renoncé aux contrôles qui touchent au système.
 
 ---
 
+## [SelfDataGuard v0.10.0] — 30 novembre 2026
+
+### SelfDataGuard 0.10.0 — un poivre hors de la base, un frein requis, et le titulaire qui s'oppose sans session — 30 novembre 2026
+
+Version mineure : le constructeur de la façade et le contrat de stockage changent.
+
+- **Les serrures du mot de passe et du mot mémorisé passent sous un poivre**, un secret du serveur rangé hors de la
+  base : une base volée seule ne permet plus d'essayer un mot de passe ni un mot hors ligne. La passphrase n'est pas
+  couverte. Une base 0.9.x monte par l'exploitant, sans secret d'utilisateur (`bin/pepper.php adopt`, `status`), et
+  redescend tant que la montée n'est pas close (`unlayer`).
+- **Le mot mémorisé ne se scelle plus qu'en empreinte de 64 hexadécimaux**, celle que dérive SelfRecover ; la démo
+  n'envoie plus le mot tel quel.
+- **Le frein est requis** aux sept portes où un secret venu de l'extérieur coûte un Argon2id, et un compte inconnu paie
+  la dérivation d'un secret faux.
+- **Le titulaire s'oppose à une lecture du séquestre sans session**, depuis un secret du coffre ou d'une archive, ancien
+  compris, et épingle au gardien le séquestre d'une archive. Il peut aussi **consentir** à une lecture, et le gardien
+  l'atteste.
+- **La cérémonie nomme les champs qu'elle lit**, et compare une valeur sans la rendre. **La clé d'administration
+  s'inscrit par l'exploitant**, s'étiquette sur chaque séquestre et se change par une passe.
+- **L'annonce du gardien tient sa boîte**, et **le journal d'audit tourne** sans perdre sa chaîne.
+- **Une relecture de sécurité, avant la publication.** Le dossier d'une lecture est du
+  texte à chaque porte qui l'ouvre, et l'objection prend tout dossier qu'une attestation peut porter : un
+  dossier illisible retirait au titulaire, pour de bon, sa vue et son objection. Un poivre
+  perdu se remplace (`bin/pepper.php replace`), et la passphrase rouvre ce qu'il couvrait. Le témoin du poivre couvre
+  chaque usage, une source distante s'éprouve par `bin/pepper-conformance.php`, et le nombre de calculs qu'on lui demande ne dit plus si un compte existe ni quelles serrures il porte. Chaque comparaison s'annonce sous son propre dossier, avec son délai, et ne répond que si le gardien atteste sa remise comme la seule de son annonce ; une objection au dossier, une fois celui-ci annoncé, arrête chacune de ses comparaisons. Les traces d'exception taisent
+  les fermetures qui portent un secret. L'exploitant garde chaque archive du journal depuis celle qui porte la dernière tête du témoin, et celle de l'ancre notée ; `verify-log` nomme l'archive de la tête du témoin. La démo dit ce qu'elle chiffre, et n'exécute que ses routes.
+
+1 642 contrôles sur 18 suites. Le détail, la montée, les intégrateurs à suivre et les limites déclarées :
+[`self-security/selfdataguard/CHANGELOG.md`](./self-security/selfdataguard/CHANGELOG.md).
+
+---
+
+## [SelfDataGuard v0.9.1] — 20 novembre 2026
+
+### SelfDataGuard 0.9.1 — le retour du titulaire tient, et rien ne s'efface pendant un litige — 20 novembre 2026
+
+Correctif de trois défauts, chacun critique au barème, qui empêchaient le coffre du titulaire de revenir après un
+niveau 3, ou permettaient de l'effacer.
+
+- **Une archive dont la ligne de séquestre ne se lit pas s'ouvre et revient quand même.**
+  - Son séquestre est marqué illisible au chargement (`escrowUnreadable`), au lieu de refuser l'archive entière.
+  - `readArchive()` rend les champs privés.
+  - La vue du titulaire dit `escrow-replaced` et l'objection part à chaque gardien.
+- **Une valeur indexée par un autre compte pendant la fenêtre ne bloque plus le retour.**
+  - Une archive réserve ses index aveugles pendant `RecoveryTickets::RETURN_WINDOW` (30 jours, la plus longue fenêtre
+    de SelfRecover), ou tant que son compte est gelé.
+  - Au-delà, le champ revient sans son index, et une trace le dit au titulaire (`lostIndexes()`) comme à l'exploitant
+    (`allLostIndexes()`).
+- **`eraseAccount()` n'efface plus l'archive du titulaire.**
+  - Un compte qui porte un ticket de niveau 3 garde toutes ses archives, jusqu'à `eraseArchive()`.
+  - Les tickets restent ; ils ne nomment plus personne quand le compte n'a plus rien.
+  - Sous gel, `eraseAccount()` et `eraseArchive()` n'effacent rien et lèvent `VaultFrozenException` : la demande
+    attend la clôture.
+
+Aucune signature de `StorageInterface` ne change ; quatre de ses comportements changent. Deux interfaces facultatives
+s'ajoutent, `ErasesArchives` et `TracesLostIndexes`. Le détail, la migration et les limites déclarées :
+[`self-security/selfdataguard/CHANGELOG.md`](./self-security/selfdataguard/CHANGELOG.md).
+
+Mesuré : 1 067 cas sur 14 suites (l'archive 121, la façade 189, la conformité du stockage 114) ; 24 canaris neufs,
+joués par la CI de `dev`.
+
 ## [SelfModerate v0.8.0] — 7 novembre 2026
 
 ### SelfModerate 0.8.0 : lever n'est plus gracier, et un refus du journal ne défait plus le vote — 4 novembre 2026
@@ -1282,7 +1365,7 @@ sans effet sur une fenêtre encore ouverte : corrigé ici par le refus.
 
 ## [SelfDataGuard v0.9.0] — 6 novembre 2026
 
-### SelfDataGuard 0.9.0 — un séquestre que l'administrateur seul n'ouvre plus — 2 novembre 2026
+### SelfDataGuard 0.9.0 — un séquestre que l'administrateur seul n'ouvre plus — 6 novembre 2026
 
 Sous un **gardien** — un second détenteur que l'intégrateur fait tourner hors de la machine qui sert —, le séquestre
 est scellé deux fois : l'administrateur n'ouvre la boîte intérieure qu'une fois le gardien la lui a rendue, après avoir

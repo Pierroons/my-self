@@ -5,7 +5,7 @@ A standalone clickable demo of SelfDataGuard's per-user envelope encryption, wit
 ## Prerequisites
 
 - **PHP 8.1+** with the `sodium`, `pdo`, `pdo_sqlite`, `json`, `mbstring` extensions
-- A modern browser (Firefox, Chromium, Safari…)
+- A modern browser (Firefox, Chromium, Safari…), on HTTPS or on `127.0.0.1` as `run.sh` serves it: the page hashes the memorized word with WebCrypto, which browsers give only to a secure context
 - Any CPU: encryption is XChaCha20-Poly1305, computed in software by libsodium
 - The `openssl` extension, only to read blobs written before 0.4.0 (AES-256-GCM) on a CPU where libsodium does not serve AES
 
@@ -29,15 +29,20 @@ Then open **<http://127.0.0.1:8081>** in your browser.
 
 To use a different port: `PORT=9000 ./run.sh`.
 
+`run.sh` serves the demo through a router (`run-router.php`): the root, the pages, scripts and style sheet of the first level, and the routes of `api/`. Anything else — `storage/` (the blind key and the visitors' databases), `api/_bootstrap.php`, `tests/` — gets 404.
+
 ### Member area — "Mon coffre" (escrow module)
 
 **<http://127.0.0.1:8081/coffre.html>** is the profile module demonstrating the
-**two-zone vault**: a private E2E zone (only the user reads it) and a consented
-**recovery-escrow** zone (an admin can recover it, but only after a litige).
+**two-zone vault**: a private zone encrypted at rest under the user's secret — a
+stolen database yields nothing of it, and the server decrypts it during the session
+(Lite mode, below), so a modified server could read it then — and a consented
+**recovery-escrow** zone: an administrator reads it through a ceremony its arbiter allows and its log records; under
+a keeper, not alone, and the holder sees each read. This demo has no keeper: its administrator can read it alone.
 
 - Open a coffre (a user you registered on the main demo), read the private zone.
 - Deposit escrow fields (`contact_secours`, `indice_recup`) — note the explicit
-  consent text: accessible to an admin **only** during a recovery litige.
+  consent text: an administrator reads them through a ceremony, and in this demo, without a keeper, alone.
 - The escrow is sealed to a demo admin recovery key generated on first run
   (`storage/admin-recovery.pub` + `.sealed`, demo passphrase
   `demo-admin-recovery-passphrase-2026`). Recover it from the CLI, on your own
@@ -53,7 +58,7 @@ To use a different port: `PORT=9000 ./run.sh`.
   DATAGUARD_ARBITER_FILE=arbitre-essai.php \
   DATAGUARD_WITNESS_FILE=temoin-essai.php \
   DATAGUARD_KEEPER_FILE=gardien-essai.php \
-  php ../../self-security/selfdataguard/bin/escrow-ceremony.php unlock <user> essai-local
+  php ../../self-security/selfdataguard/bin/escrow-ceremony.php unlock <user> essai-local contact_secours indice_recup
   ```
 
   `DATAGUARD_AUDIT_SECRET` signs the escrow audit chain: the floor is **32 characters**
@@ -72,7 +77,7 @@ To use a different port: `PORT=9000 ./run.sh`.
   require __DIR__ . '/../../self-security/selfdataguard/src/autoload.php';
   use Pierroons\SelfDataGuard\Escrow\{EscrowArbiter, Verdict};
   return new class implements EscrowArbiter {
-      public function verdict(string $userId, string $caseRef, ?string $archiveId): Verdict
+      public function verdict(string $userId, string $caseRef, ?string $archiveId, array $fieldNames): Verdict
       {
           return $caseRef === 'essai-local' ? Verdict::Open : Verdict::Unknown;
       }
@@ -99,7 +104,7 @@ The demo uses PHP's built-in web server, no Apache/nginx required, no `composer 
 
 ## What you can try (left column)
 
-1. **Register** a user with a password (≥12 chars) and an optional memorized recovery secret. Add some personal fields (email, phone, address, IBAN). The `email` and `phone` fields are automatically indexed for lookups.
+1. **Register** a user with a password (≥12 chars) and an optional memorized recovery word. The word does not leave the page: it sends the word's digest, computed by SelfRecover's `sr-derive.js` (linked, not copied) — HMAC-SHA256 keyed by the word, over the host name, the format version and the account's salt. The library seals the memorized lock on that digest, and refuses the word itself. Add some personal fields (email, phone, address, IBAN). The `email` and `phone` fields are automatically indexed for lookups.
 
 2. **Login & decrypt** — pick "with password" or "with memorized secret". The form's secret label adapts to your choice. On success you'll see the four personal fields decrypted in clear text in the response box.
 
@@ -133,11 +138,14 @@ rm -rf storage/sessions storage/blindkey.bin   # from demo/selfdataguard/
 
 Reload the page: your next registration starts a clean database, under a fresh server-side blind key. The blind key is auto-generated on first run and stored in `demo/selfdataguard/storage/blindkey.bin` (mode 0600), gitignored. **In production**, this key would live in a secret manager / Vault / HSM, not on disk next to the DB.
 
+The pepper of a local run lives in the system temporary directory (`selfdataguard-demo-pepper-…`): the library refuses a pepper file under the root the server serves. It outlives a reset, which does no harm — no database outlives it. The public instance names its three paths in its vhost (`deploy/selfdataguard/README.md`).
+
 ## What this demo doesn't do (production gaps)
 
 - **No session management**: each request reaches the server with the full credentials (the demo cookie only picks the visitor's database). A real app would use a short-lived session token + memory-only master key. The demo is intentionally simple to make the cryptography obvious.
+- **The memorized word's salt is derived from the identifier** (`mot.js`). SelfRecover draws it at registration and keeps it with the account; the demo has no SelfRecover account to keep it. The salt still differs from one account to the next, but it is known before the account exists.
 - **No password policy enforcement** beyond ≥12 chars. Production deployments must add HaveIBeenPwned checks, common-password blocklists, and zxcvbn entropy on the memorized secret (whitepaper §7).
-- **No rate limiting in the code**: the demo accepts unlimited authentication attempts. The public instance throttles its PHP in nginx (20 requests a minute per address); `run.sh` does not. Production needs Argon2id-based rate limits per user, anti-bruteforce on memorized secrets, IP throttling.
+- **No throttle in the code**: the demo gives the library `NoThrottle`, which says there is none. The public instance throttles its PHP in nginx (20 requests a minute per address); `run.sh` does not. A deployment gives the façade a `Throttle` of its own, keyed on the account and on the address.
 - **No TLS**: the demo runs on plain HTTP localhost. Production REQUIRES HTTPS with HSTS strict.
 - **No admin operational key**: only Lite mode is wired (master key in memory during session only). Hybrid mode (admin can read operational fields offline) is whitepaper §4.2 and is still not wired: `wrapAdmin` stays null, and a sanity check fails if it ever stops being null. The escrow compartment shipped in v0.2.0 solves the recovery case with a dedicated key instead.
 - **No 2FA**: the demo only authenticates via password OR memorized secret. Production would layer SelfRecover on top for multi-factor account recovery.
@@ -146,7 +154,7 @@ Reload the page: your next registration starts a clean database, under a fresh s
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────────┐
-│  SelfDataGuard v0.6.2 — Dump my database — and you get encrypted noise       │
+│  SelfDataGuard — Dump my database — and you get encrypted noise              │
 │  GitHub · Whitepaper EN · Whitepaper FR · AGPL-3.0                           │
 ├──────────────────────────────────────────────────────────────────────────────┤
 │ How this demo works (full-width explainer)                                   │

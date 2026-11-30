@@ -69,6 +69,8 @@ use Throwable;
  *     wrap_user   escrow_key wrapped by the master key (base64 EncryptedBlob)
  *     wrap_admin  escrow_key sealed to the admin public key (base64 sealed box)
  *     revision    bumped by every replacement (added in 0.9.0)
+ *     admin_key   fingerprint of the admin key wrap_admin is sealed to (added
+ *                 in 0.10.0; NULL for an escrow written before)
  *
  *   selfdataguard_escrow_fields   — escrow fields encrypted with escrow_key
  *
@@ -411,8 +413,8 @@ final class SqliteAdapter implements StorageInterface, ErasesArchives, TracesLos
             throw new InvalidArgumentException('The escrow record belongs to another userId than the generation');
         }
         $stmt = $this->pdo->prepare(
-            'INSERT INTO selfdataguard_escrow (user_id, wrap_user, wrap_admin, created_at, updated_at)
-             VALUES (:uid, :wu, :wa, :ca, :ua)'
+            'INSERT INTO selfdataguard_escrow (user_id, wrap_user, wrap_admin, created_at, updated_at, admin_key)
+             VALUES (:uid, :wu, :wa, :ca, :ua, :ak)'
         );
         $this->atomic(function () use ($stmt, $record, $generation): void {
             $this->assertGeneration($generation);
@@ -423,6 +425,7 @@ final class SqliteAdapter implements StorageInterface, ErasesArchives, TracesLos
                     ':wa'  => base64_encode($record->wrapAdmin),
                     ':ca'  => $record->createdAt->format('c'),
                     ':ua'  => $record->updatedAt->format('c'),
+                    ':ak'  => $record->adminKey,
                 ]);
             } catch (PDOException $e) {
                 $stmt->closeCursor();
@@ -468,7 +471,7 @@ final class SqliteAdapter implements StorageInterface, ErasesArchives, TracesLos
     public function loadEscrow(string $userId): ?EscrowRecord
     {
         $stmt = $this->pdo->prepare(
-            'SELECT user_id, wrap_user, wrap_admin, created_at, updated_at, revision, typeof(revision) AS revision_type
+            'SELECT user_id, wrap_user, wrap_admin, created_at, updated_at, revision, typeof(revision) AS revision_type, admin_key
              FROM selfdataguard_escrow WHERE user_id = :uid'
         );
         $stmt->execute([':uid' => $userId]);
@@ -599,6 +602,23 @@ final class SqliteAdapter implements StorageInterface, ErasesArchives, TracesLos
         return $out;
     }
 
+    public function accountIds(string $after = '', int $limit = 500): array
+    {
+        if ($limit < 1) {
+            throw new InvalidArgumentException("accountIds() takes a limit of at least 1, got {$limit}");
+        }
+        $stmt = $this->pdo->prepare(
+            'SELECT user_id FROM selfdataguard_vaults WHERE user_id > :after
+             UNION
+             SELECT user_id FROM selfdataguard_archives WHERE user_id > :after
+             ORDER BY 1 LIMIT :limit'
+        );
+        $stmt->bindValue(':after', $after);
+        $stmt->bindValue(':limit', $limit, PDO::PARAM_INT);
+        $stmt->execute();
+        return array_map('strval', $stmt->fetchAll(PDO::FETCH_COLUMN));
+    }
+
     public function listArchives(string $userId): array
     {
         // The locks are read from the package, the bytes an opening uses and the
@@ -614,7 +634,7 @@ final class SqliteAdapter implements StorageInterface, ErasesArchives, TracesLos
             $package = $this->package($row, $userId);
             $out[] = [
                 'id'         => (string) $row['archive_id'],
-                'archivedAt' => new DateTimeImmutable((string) $row['archived_at']),
+                'archivedAt' => self::dateOf('archived_at', $row['archived_at']),
                 'locks'      => $this->locksOf($package['vault']),
             ];
         }
@@ -661,7 +681,7 @@ final class SqliteAdapter implements StorageInterface, ErasesArchives, TracesLos
         $unreadable = $unreadable || !$fieldsRead;
         return new ArchivedVault(
             archiveId:        (string) $row['archive_id'],
-            archivedAt:       new DateTimeImmutable((string) $row['archived_at']),
+            archivedAt:       self::dateOf('archived_at', $row['archived_at']),
             record:           $this->rowToVault(['user_id' => $userId] + $package['vault']),
             kdfOpslimit:      (int) $package['kdf']['opslimit'],
             kdfMemlimit:      (int) $package['kdf']['memlimit'],
@@ -693,8 +713,8 @@ final class SqliteAdapter implements StorageInterface, ErasesArchives, TracesLos
             if (!is_array($package['escrow'] ?? null)) {
                 throw new EscrowNotFoundException("The archive '{$archiveId}' of '{$userId}' holds no escrow");
             }
-            $held = (int) ($package['escrow']['revision'] ?? 0);
-            if ($held !== $record->revision) {
+            $held = self::packageRevision($package['escrow']['revision'] ?? 0);
+            if ($held === null || $held !== $record->revision) {
                 throw new StaleEscrowException(
                     "The escrow of archive '{$archiveId}' was replaced since this record was read — reload it"
                 );
@@ -704,6 +724,7 @@ final class SqliteAdapter implements StorageInterface, ErasesArchives, TracesLos
                 'wrap_admin' => base64_encode($record->wrapAdmin),
                 'updated_at' => $record->updatedAt->format('c'),
                 'revision'   => $held + 1,
+                'admin_key'  => $record->adminKey,
             ] + $package['escrow'];
             // Decoded as arrays, the field maps are objects again before they are
             // written: a field named "0" would otherwise come back as a JSON list.
@@ -714,6 +735,67 @@ final class SqliteAdapter implements StorageInterface, ErasesArchives, TracesLos
                 ':id'  => $archiveId,
             ]);
         });
+    }
+
+    public function replaceArchiveVault(string $userId, string $archiveId, VaultRecord $record): int
+    {
+        if ($record->userId !== $userId) {
+            throw new InvalidArgumentException('The vault record belongs to another userId than the archive');
+        }
+        return $this->atomic(function () use ($userId, $archiveId, $record): int {
+            $stmt = $this->pdo->prepare(
+                'SELECT archive_id, package FROM selfdataguard_archives WHERE user_id = :uid AND archive_id = :id'
+            );
+            $stmt->execute([':uid' => $userId, ':id' => $archiveId]);
+            $row = $stmt->fetch();
+            $stmt->closeCursor();
+            if ($row === false) {
+                throw new VaultNotFoundException("No archive '{$archiveId}' for userId '{$userId}'");
+            }
+            $package = $this->readablePackage($row, $userId);
+            $vault   = is_array($package['vault'] ?? null) ? $package['vault'] : [];
+            $held    = self::packageRevision($vault['revision'] ?? 0);
+            if (
+                $held === null || $held !== $record->revision
+                || !hash_equals((string) ($vault['user_salt'] ?? ''), base64_encode($record->userSalt))
+            ) {
+                throw new StaleVaultException(
+                    "The vault of archive '{$archiveId}' is another one, or was replaced since this record was read — reload it"
+                );
+            }
+            $package['vault'] = [
+                'wrap_pwd'     => $record->wrapPwd->toBase64(),
+                'wrap_recov'   => $record->wrapRecov?->toBase64(),
+                'wrap_phrase'  => $record->wrapPhrase?->toBase64(),
+                'kdf_opslimit' => $record->kdfOpslimit,
+                'kdf_memlimit' => $record->kdfMemlimit,
+                'profile_seal' => $record->profileSeal === null ? null : base64_encode($record->profileSeal),
+                'updated_at'   => $record->updatedAt->format('c'),
+                'revision'     => $held + 1,
+            ] + $vault;
+            $package['kdf'] = ['opslimit' => $record->kdfOpslimit, 'memlimit' => $record->kdfMemlimit];
+            $package['fields']['private'] = (object) $package['fields']['private'];
+            $package['fields']['escrow']  = (object) $package['fields']['escrow'];
+            $this->pdo->prepare('UPDATE selfdataguard_archives SET package = :pkg, locks = :locks WHERE archive_id = :id')->execute([
+                ':pkg'   => json_encode($package, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES),
+                ':locks' => implode(',', array_map(static fn (Lock $l) => $l->value, $this->locksOf($package['vault']))),
+                ':id'    => $archiveId,
+            ]);
+            return $held + 1;
+        });
+    }
+
+    /**
+     * A revision kept in an archive package, when it is one the next write can
+     * bump: an integer — a string of digits, as an older PDO fetched it —,
+     * never a real or a boolean, which a cast would turn into one.
+     */
+    private static function packageRevision(mixed $raw): ?int
+    {
+        if (is_string($raw) && preg_match('/^\d{1,19}$/', $raw) === 1) {
+            $raw = filter_var($raw, FILTER_VALIDATE_INT);
+        }
+        return is_int($raw) && $raw >= 0 && $raw < PHP_INT_MAX ? $raw : null;
     }
 
     public function deleteArchive(VaultGeneration $generation, string $archiveId): bool
@@ -785,6 +867,37 @@ final class SqliteAdapter implements StorageInterface, ErasesArchives, TracesLos
         });
     }
 
+    public function updateFrozenLocks(VaultRecord $record): int
+    {
+        $stmt = $this->pdo->prepare(
+            'UPDATE selfdataguard_vaults
+             SET wrap_pwd = :wp, wrap_recov = :wr, wrap_phrase = :wph, profile_seal = :ps, updated_at = :ua,
+                 revision = revision + 1
+             WHERE user_id = :uid AND user_salt = :salt AND revision = :rev AND frozen_by IS NOT NULL'
+        );
+        $stmt->execute([
+            ':uid'  => $record->userId,
+            ':salt' => base64_encode($record->userSalt),
+            ':rev'  => $record->revision,
+            ':wp'   => $record->wrapPwd->toBase64(),
+            ':wr'   => $record->wrapRecov?->toBase64(),
+            ':wph'  => $record->wrapPhrase?->toBase64(),
+            ':ps'   => $record->profileSeal === null ? null : base64_encode($record->profileSeal),
+            ':ua'   => $record->updatedAt->format('c'),
+        ]);
+        if ($stmt->rowCount() === 0) {
+            $row = $this->fetchVaultRow($record->userId)
+                ?? throw new VaultNotFoundException("Vault not found for userId '{$record->userId}'");
+            if ($row['user_salt'] === base64_encode($record->userSalt) && $this->frozenState($record->userId) === null) {
+                throw new \LogicException("The vault of '{$record->userId}' is not frozen: updateVault() writes it");
+            }
+            throw new StaleVaultException(
+                "Vault for userId '{$record->userId}' changed or was replaced since this record was read — reload it"
+            );
+        }
+        return $record->revision + 1;
+    }
+
     public function archiveOfTicket(string $ticket): ?string
     {
         $stmt = $this->pdo->prepare(
@@ -804,7 +917,7 @@ final class SqliteAdapter implements StorageInterface, ErasesArchives, TracesLos
         $stmt->execute([':uid' => $userId]);
         $row = $stmt->fetch();
         $stmt->closeCursor();
-        return $row === false ? null : ['by' => (string) $row['frozen_by'], 'at' => new DateTimeImmutable((string) $row['frozen_at'])];
+        return $row === false ? null : ['by' => (string) $row['frozen_by'], 'at' => self::dateOf('frozen_at', $row['frozen_at'])];
     }
 
     public function eraseAccount(string $userId): int
@@ -851,7 +964,7 @@ final class SqliteAdapter implements StorageInterface, ErasesArchives, TracesLos
             $out[] = [
                 'userId'     => (string) $row['user_id'],
                 'id'         => (string) $row['archive_id'],
-                'archivedAt' => new DateTimeImmutable((string) $row['archived_at']),
+                'archivedAt' => self::dateOf('archived_at', $row['archived_at']),
             ];
         }
         return $out;
@@ -866,7 +979,7 @@ final class SqliteAdapter implements StorageInterface, ErasesArchives, TracesLos
         while ($row = $stmt->fetch()) {
             $package = json_decode((string) $row['package'], true);
             $fields  = is_array($package) && is_array($package['fields']['private'] ?? null) ? $package['fields']['private'] : [];
-            $until   = (new DateTimeImmutable((string) $row['archived_at']))->modify('+' . RecoveryTickets::RETURN_WINDOW . ' seconds');
+            $until   = self::dateOf('archived_at', $row['archived_at'])->modify('+' . RecoveryTickets::RETURN_WINDOW . ' seconds');
             foreach ($fields as $name => $field) {
                 $index = is_array($field) ? ($field['blind_index'] ?? null) : null;
                 if (is_string($index) && !str_starts_with($index, self::LOST_INDEX)) {
@@ -1031,7 +1144,7 @@ final class SqliteAdapter implements StorageInterface, ErasesArchives, TracesLos
             $escrowFields[(string) $f['field_name']] = $f['ciphertext'];
         }
 
-        unset($vault['user_id']);
+        unset($vault['user_id'], $vault['revision_type']);
         return json_encode([
             'format' => self::ARCHIVE_FORMAT,
             'kdf'    => ['opslimit' => (int) $vault['kdf_opslimit'], 'memlimit' => (int) $vault['kdf_memlimit']],
@@ -1475,10 +1588,12 @@ final class SqliteAdapter implements StorageInterface, ErasesArchives, TracesLos
                 created_at  TEXT NOT NULL,
                 updated_at  TEXT NOT NULL,
                 revision    INTEGER NOT NULL DEFAULT 0,
+                admin_key   TEXT,
                 FOREIGN KEY (user_id) REFERENCES selfdataguard_vaults(user_id) ON DELETE CASCADE
             )'
         );
         $this->addMissingColumn('selfdataguard_escrow', 'revision', 'INTEGER NOT NULL DEFAULT 0');
+        $this->addMissingColumn('selfdataguard_escrow', 'admin_key', 'TEXT');
         $this->pdo->exec(
             'CREATE TABLE IF NOT EXISTS selfdataguard_escrow_fields (
                 user_id     TEXT NOT NULL,
@@ -1616,6 +1731,20 @@ final class SqliteAdapter implements StorageInterface, ErasesArchives, TracesLos
     }
 
     /**
+     * A date read from a row, or the corruption named: a column that is not a
+     * date makes a row the storage cannot read, as a salt that is not base64
+     * does — a RuntimeException, which the passes name and go on past.
+     */
+    private static function dateOf(string $column, mixed $value): DateTimeImmutable
+    {
+        try {
+            return new DateTimeImmutable((string) $value);
+        } catch (\Exception $e) {
+            throw new RuntimeException("Corrupted {$column} in DB (not a date)", 0, $e);
+        }
+    }
+
+    /**
      * @param array<string, mixed> $row
      */
     private function rowToVault(array $row): VaultRecord
@@ -1624,14 +1753,23 @@ final class SqliteAdapter implements StorageInterface, ErasesArchives, TracesLos
         if ($salt === false) {
             throw new RuntimeException('Corrupted user_salt in DB (invalid base64)');
         }
+        // The live row (`revision_type`): the write compares the revision in
+        // SQL, where a text, a blob or a real equals no integer, and bumps it,
+        // which the largest integer does not survive.
+        if (array_key_exists('revision_type', $row) && (
+            $row['revision_type'] !== 'integer'
+            || filter_var($row['revision'], FILTER_VALIDATE_INT, ['options' => ['max_range' => PHP_INT_MAX - 1]]) === false
+        )) {
+            throw new RuntimeException('Corrupted revision in DB (not an integer the next write can bump)');
+        }
         return new VaultRecord(
             userId:    (string) $row['user_id'],
             userSalt:  $salt,
             wrapPwd:   EncryptedBlob::fromBase64((string) $row['wrap_pwd']),
             wrapRecov: $row['wrap_recov'] !== null ? EncryptedBlob::fromBase64((string) $row['wrap_recov']) : null,
             wrapAdmin: $row['wrap_admin'] !== null ? EncryptedBlob::fromBase64((string) $row['wrap_admin']) : null,
-            createdAt: new DateTimeImmutable((string) $row['created_at']),
-            updatedAt: new DateTimeImmutable((string) $row['updated_at']),
+            createdAt: self::dateOf('created_at', $row['created_at']),
+            updatedAt: self::dateOf('updated_at', $row['updated_at']),
             wrapPhrase: $row['wrap_phrase'] !== null ? EncryptedBlob::fromBase64((string) $row['wrap_phrase']) : null,
             revision:   (int) ($row['revision'] ?? 0),
             // An archive package written before 0.6.0 carries no profile columns.
@@ -1671,13 +1809,18 @@ final class SqliteAdapter implements StorageInterface, ErasesArchives, TracesLos
             ) {
                 throw new RuntimeException('Corrupted revision in DB (not an integer the next write can bump)');
             }
+            $adminKey = $row['admin_key'] ?? null;
+            if ($adminKey !== null && !is_string($adminKey)) {
+                throw new RuntimeException('Corrupted admin_key in DB (not a fingerprint)');
+            }
             return new EscrowRecord(
                 userId:    (string) $row['user_id'],
                 wrapUser:  EncryptedBlob::fromBase64((string) $row['wrap_user']),
                 wrapAdmin: $wrapAdmin,
-                createdAt: new DateTimeImmutable((string) $row['created_at']),
-                updatedAt: new DateTimeImmutable((string) $row['updated_at']),
+                createdAt: self::dateOf('created_at', $row['created_at']),
+                updatedAt: self::dateOf('updated_at', $row['updated_at']),
                 revision:  (int) $revision,
+                adminKey:  $adminKey,
             );
         });
     }
@@ -1690,7 +1833,7 @@ final class SqliteAdapter implements StorageInterface, ErasesArchives, TracesLos
     {
         $stmt = $this->pdo->prepare(
             'UPDATE selfdataguard_escrow
-             SET wrap_user = :wu, wrap_admin = :wa, updated_at = :ua, revision = revision + 1
+             SET wrap_user = :wu, wrap_admin = :wa, updated_at = :ua, admin_key = :ak, revision = revision + 1
              WHERE user_id = :uid AND revision = :rev'
         );
         $stmt->execute([
@@ -1698,6 +1841,7 @@ final class SqliteAdapter implements StorageInterface, ErasesArchives, TracesLos
             ':wu'  => $record->wrapUser->toBase64(),
             ':wa'  => base64_encode($record->wrapAdmin),
             ':ua'  => $record->updatedAt->format('c'),
+            ':ak'  => $record->adminKey,
             ':rev' => $record->revision,
         ]);
         if ($stmt->rowCount() === 0) {
@@ -1719,7 +1863,7 @@ final class SqliteAdapter implements StorageInterface, ErasesArchives, TracesLos
     {
         $stmt = $this->pdo->prepare(
             'SELECT user_id, user_salt, wrap_pwd, wrap_recov, wrap_admin, created_at, updated_at, wrap_phrase, revision,
-                    kdf_opslimit, kdf_memlimit, profile_seal
+                    kdf_opslimit, kdf_memlimit, profile_seal, typeof(revision) AS revision_type
              FROM selfdataguard_vaults WHERE user_id = :uid'
         );
         $stmt->execute([':uid' => $userId]);

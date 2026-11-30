@@ -281,7 +281,11 @@ for wf in sorted(list(rep.glob("*.yml")) + list(rep.glob("*.yaml"))
                 if chemin.startswith("./"):
                     examines += 1
                     p = pathlib.Path(chemin)
-                    if not ((p / "action.yml").exists() or (p / "action.yaml").exists()):
+                    # Un workflow appelé se désigne par son FICHIER, une action par son dossier.
+                    if p.parent == rep and p.suffix in (".yml", ".yaml"):
+                        if not p.is_file():
+                            morts.append(f"{wf}:{n}  uses: {chemin} (workflow appelé absent)")
+                    elif not ((p / "action.yml").exists() or (p / "action.yaml").exists()):
                         morts.append(f"{wf}:{n}  uses: {chemin} (aucun action.yml)")
             elif not (chemin.startswith("$") or chemin == "."):
                 examines += 1

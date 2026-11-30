@@ -17,6 +17,9 @@ use Throwable;
  * attestation do not come), keeper-failed (it refused or did not answer, or
  * the record of former keepers kept changing),
  * objection-partial (an objection some keepers recorded and others did not),
+ * objected (the holder objected to the case of a comparison), comparison-raced
+ * (the keeper does not attest the release of a comparison as the one release
+ * of its announcement),
  * or the reason of a KeeperAttestationException. Where each comes from: the
  * docblocks of the methods that raise it.
  */

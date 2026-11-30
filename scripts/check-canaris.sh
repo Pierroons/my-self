@@ -56,15 +56,29 @@ case "${1:-}" in
   --abandonner) ABANDONNER=1; shift ;;
 esac
 
-WORKFLOW="${1:-.github/workflows/structure.yml}"
 cd "$(dirname "$0")/.." || exit 1
 
-[ -f "$WORKFLOW" ] || { echo "✗ workflow introuvable : $WORKFLOW"; exit 1; }
+# Sans chemin, le périmètre est `structure.yml` AVEC les jobs de ses fichiers appelés :
+# `ci-vue.sh` les remet à leur place. Lire `structure.yml` seul rendrait vert sur les seuls
+# jobs qui y sont restés. La vue passe par un descripteur, parce que le `exec` plus bas ne
+# laisse aucun `trap` pour retirer un fichier temporaire.
+if [ -n "${1:-}" ]; then
+  WORKFLOW="$1" NOM="$1"
+  [ -f "$WORKFLOW" ] || { echo "✗ workflow introuvable : $WORKFLOW"; exit 1; }
+else
+  NOM=".github/workflows/structure.yml et ses fichiers appelés"
+  [ -f scripts/ci-vue.sh ] || { echo "✗ scripts/ci-vue.sh introuvable : la vue assemblée du workflow ne peut pas être lue"; exit 1; }
+  VUE=$(mktemp) || exit 1
+  bash scripts/ci-vue.sh > "$VUE" || { rm -f "$VUE"; echo "✗ la vue assemblée du workflow n'a pas pu être construite"; exit 1; }
+  exec 4< "$VUE"
+  rm -f "$VUE"
+  WORKFLOW=/dev/fd/4
+fi
 
 if [ "$STATIQUE" = 1 ]; then
-  echo "▸ périmètre des canaris de $WORKFLOW (statique, rien n'est lancé)"
+  echo "▸ périmètre des canaris de $NOM (statique, rien n'est lancé)"
 elif [ "$ABANDONNER" = 0 ]; then
-  echo "▸ canaris de $WORKFLOW"
+  echo "▸ canaris de $NOM"
 fi
 
 # `exec` : un SIGTERM adressé au script doit atteindre le Python, qui sait rétablir

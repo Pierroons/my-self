@@ -213,13 +213,17 @@ ok_si_lu() { if [ "$PLAGE_VIDE" = "1" ]; then note "$2"; else ok "$1"; fi; }
 #     SIGPIPE et rend 141, que `set -o pipefail` fait porter au tube entier : le
 #     `if` lit « pas trouvé » pendant que grep a trouvé.
 #
-#     ⚠️ Ce n'est pas un seuil, c'est une COURSE, et l'écrire comme un seuil
-#     fait rendre vert un essai sur deux. Tant que l'entrée tient dans le tampon
-#     de tube (65 536 octets, `F_GETPIPE_SZ`) le producteur a fini d'écrire et
-#     rien n'est perdu ; au-delà, c'est une course entre lui et `grep -q`, que la
-#     taille et la charge de la machine arbitrent. Mesuré sur ce poste, dix
-#     lancements par taille : 1 perte sur 10 à 65 556 octets, 0 sur 10 à 70 020,
-#     10 sur 10 à 200 014. Un essai unique autour du tampon ne prouve donc rien.
+#     ⚠️ C'est une COURSE entre le producteur et `grep -q`, pas un seuil net.
+#     Courbe mesurée sur ce poste le 29/11/2026, 2 000 lancements par taille,
+#     `echo` en producteur, motif en première ligne : aucune perte de 200
+#     octets à 32 Ko ; puis environ 1 sur 1 000 entre 33 et 40 Ko, 1 sur 100 à
+#     48 Ko, 1 sur 10 à 55 Ko, 8 sur 10 à 60 Ko, et toujours vers 200 Ko.
+#     La borne basse est une observation, pas une garantie : elle suit sans
+#     doute la taille de lecture de grep, ce qui n'a pas été vérifié ici. Deux
+#     choses en découlent. À l'unité la course ne se voit pas — dix essais
+#     passent là où un sur cent se perd. Et sans `pipefail` le tube rend le
+#     code de grep : la course a lieu, mais rien ne la lit (0 perte sur 2 000
+#     à 55 Ko), jusqu'au jour où quelqu'un ajoute `pipefail` à l'étape.
 #
 # Les deux formes qui ferment les deux, parce qu'elles n'engendrent aucun tube :
 #
