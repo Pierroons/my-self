@@ -24,7 +24,7 @@ change de propriétaire laisse le site sans accès à ses données ; un proprié
 changé sans que le groupe soit posé fait la même chose dans l'autre sens. Les
 deux gestes vont ensemble, site par site.
 
-## 📌 Où en est la pose — 25 novembre 2026, 06:34
+## 📌 Où en est la pose — 30 novembre 2026, 07:15
 
 Le découpage est posé **sur un site des trois**, et ce n'est pas un abandon : les deux autres
 dépendent d'un répertoire qui n'appartient pas à ce lot.
@@ -32,7 +32,7 @@ dépendent d'un répertoire qui n'appartient pas à ce lot.
 | site | état | ce qui l'établit |
 |---|---|---|
 | **SelfDataGuard** | ✅ **posé et cloisonné** | `blindkey.bin` lisible par `php-dataguard` · `www-data` ne lit plus `demo.sqlite` · purge éprouvée par un fichier témoin de 40 min, effacé · `api/inspect_db.php` rend 200 avec sa base |
-| **bi-self** | ⏸ ses deux groupes sont posés mais **inertes** — aucun vhost ne les nomme | ses sessions vivent chez SelfJustice, voir ci-dessous |
+| **bi-self** | ⏸ ses deux groupes et leurs sockets sont en service, mais **inertes** — aucun vhost ne les nomme | son vhost déclare encore la socket du groupe résiduel (mesuré le 30/11/2026 : `fastcgi_pass` vers `php8.4-fpm.sock`) |
 | **SelfJustice** | ⏸ **bloqué** | son état est écrit par `www-data` en permanence |
 | `www.conf` | ⏸ **non posé** | il retire la clé d'API que SelfJustice emploie encore |
 
@@ -63,6 +63,22 @@ de SelfJustice, en `775 www-data`.
    synchronisation n'en souffriraient pas — elles tournent en `root` avec
    `ReadWritePaths=/var/lib/selfjustice`, et root ignore le propriétaire. **Décision de la conv MCP**,
    à qui le constat est déposé (`PP-2511-0612`).
+
+➕ **30 novembre 2026, 07:10 — la sortie 1 est tranchée et envoyée, elle n'est
+pas posée, et la différence décide de tout.** Le correctif qui donne à bi-self
+son propre répertoire de sessions est sur la branche d'intégration depuis le
+29/11 au soir. Sur l'instance, il n'y est pas : les deux fichiers qu'il change
+datent du 03/11 et du 12/10, et le nom de la variable n'y compte **aucune**
+occurrence. Un seul fichier la porte — celui qui la portait déjà avant le
+correctif, inchangé depuis le 02/09 — ce qui suffit à faire croire le contraire
+à qui cherche le nom plutôt que la date. 🔑 **Une recherche par motif a
+répondu « c'est posé » là où une recherche par date répondait « non »** : sur un
+lot dont les fichiers ne changent pas tous, c'est la date du fichier servi qui
+tranche, jamais la présence du motif.
+
+⚠️ Conséquence directe : tant que cette pose n'a pas eu lieu, la démo écrit
+toujours sous l'arbre de SelfJustice et y lit son jeton de contournement.
+Reprendre les droits avant elle casse la démo ; le faire après ne casse rien.
 
 ⛔ **Ce qu'il ne faut PAS faire** : ajouter `php-biself` ou `php-justice` au groupe propriétaire. Un
 groupe partagé est exactement ce que ce découpage supprime, et 74 répertoires de l'arbre servi sont
@@ -157,12 +173,47 @@ lecture du code — il ferme l'accès à l'**état**.
    sudo chmod 700 /var/lib/selfrecover /var/lib/selfdataguard
    ```
 
-   ⚠️ **`/var/lib/selfjustice` n'est pas dans cette liste, et ce n'est pas un
-   oubli** : il est en `755` avec 52 fichiers lisibles par tout compte de la
-   machine, et ses sous-répertoires `admin` et `demo-sessions` en `775` (mesuré
-   le 24/11/2026). Reprendre ses droits appartient à la conv MCP, à qui le
-   constat a été déposé — le faire ici sans savoir ce que ses minuteries
-   attendent casserait les synchronisations.
+   ⚠️ **`/var/lib/selfjustice` ne se reprend PAS par un `chown -R`**, et la
+   raison est mesurée, pas prudentielle. Cinq de ses dix-sept entrées de premier
+   niveau appartiennent à `root` parce que des tâches planifiées les écrivent
+   sous ce compte — `check-fraicheur.state`, `jade-cache/`, `sources/`,
+   `rotation.txt`, `judilibre_last_update.txt` (relevé le 30/11/2026 par
+   `find -maxdepth 1 -printf '%M %u:%g %p'`). Un `-R` les donnerait au compte
+   servant, que la tâche suivante reprendrait, et l'écart ne se verrait nulle
+   part. Les douze autres se reprennent nommément.
+
+   🔑 **Ce qui compte pour la base de jurisprudence n'est pas son
+   propriétaire, c'est l'inscriptibilité de son répertoire.**
+   `db/judilibre_index.sqlite` est en mode WAL (octets 18-19 de son en-tête à
+   `2`, lus sans ouvrir le fichier) et appartient à `root` : un lecteur en WAL
+   doit créer ses `-shm` et `-wal` **à côté** de la base, donc `db/` doit
+   appartenir au compte servant, tandis que la base peut rester à `root` en
+   `644`. C'est l'inverse de l'intuition, et c'est ce qui décide si la
+   consultation répond.
+
+   ⚠️ **Deux des trois outils de synchronisation ne posent aucun
+   propriétaire** : `update_legi.sh` hérite de celui de la base en place depuis
+   le 25/11/2026, mais `update_judilibre.sh` et `update_jade.sh` n'ont pas de
+   `chown` du tout, donc leur base **renaît à `root` à chaque reconstruction**.
+   Sans conséquence tant que la règle ci-dessus tient ; fatal dès qu'on compte
+   sur le propriétaire du fichier.
+
+   🔴 **Le flux d'administration tourne hors du groupe d'ouvriers, et sa
+   ligne doit changer dans le MÊME geste que le `chown`.** `admin_feed.sh` est
+   lancé **toutes les deux minutes par le planificateur, sous le compte résiduel**
+   — pas par PHP-FPM. Reprendre `admin/` sans reprendre cette ligne arrête le
+   flux dans les deux minutes, et son échec ne réveille personne. Même logique
+   que l'étape 4, pour la même raison.
+
+   ⏱ **Trois fenêtres à éviter**, parce qu'une pose qui tombe dedans se
+   mesure sur un état en train de changer : la reconstruction de l'index de
+   jurisprudence, celle du catalogue et celle des bases du droit français ne
+   tournent pas au même rythme — leur prochain passage se lit avant de poser
+   (`systemctl list-timers` et `/etc/cron.d/`), jamais de mémoire.
+
+   ✅ **Et le passage de `755` à `750` vient après la sortie de bi-self**, pas
+   avant : tant que la démo lit son jeton de contournement et écrit ses sessions
+   sous cet arbre, fermer le bit de traversée la casse.
 
    ✅ **Et un répertoire d'état vit DANS l'arbre servi — il ne change PAS de
    propriétaire.** `demo/selfdataguard/storage` reste à `www-data`, donc
