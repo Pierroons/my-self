@@ -5681,7 +5681,9 @@ jobs:
           # collé à la parenthèse la fait rougir, un `WHERE` caché dans une chaîne lui
           # laissant son guillemet fermant. `drapeau_seul` retire la comparaison du drapeau
           # partiel : seule elle refuse la collation dont le nom cache `)WHERE`.
-          # `drapeau_partiel` cumule les deux.
+          # `drapeau_partiel` cumule les deux. De même, `marqueur_valide` retire à la fois la
+          # chute du marqueur avant la validation et le point de garde du compagnon : chacun
+          # suffit à ce qu'une mort après la validation ne défasse rien de l'hôte.
           for cas in colonne index_unique remplissage solde reprise_signaux reprise_bans relecture sans_verrou a_blanc \
                      refus_avale autoincrement hors_de_main doublons autre_definition transaction_hote marque errmode mode_rendu \
                      exige_index exige_schema constat prealable_config prealable_comptes \
@@ -5769,7 +5771,9 @@ jobs:
                                     "        return ($pdo->inTransaction() || (@$pdo->exec('BEGIN') !== false && $pdo->exec('ROLLBACK') !== false && false))\n"
                                     "            && self::$transactionOuverteSur !== $pdo;\n")],
               'marqueur_valide': [(M, "                self::$transactionOuverteSur = null;\n                try {\n                    self::ordonner($pdo, 'COMMIT');",
-                                      "                try {\n                    self::ordonner($pdo, 'COMMIT');")],
+                                      "                try {\n                    self::ordonner($pdo, 'COMMIT');"),
+                                  (M, "                    if (@$pdo->exec('ROLLBACK TO ' . self::GARDE) !== false) {\n                        @$pdo->exec('ROLLBACK');\n                    }\n",
+                                      "                    @$pdo->exec('ROLLBACK');\n")],
               'compagnon_vu': [(M, "                    if (@$pdo->exec('ROLLBACK TO ' . self::GARDE) !== false) {", "                    if ($pdo->inTransaction() && @$pdo->exec('ROLLBACK TO ' . self::GARDE) !== false) {")],
               'arret':        [(M, "            self::$transactionOuverteSur = $pdo;\n            self::defaireALArret();\n", "            self::$transactionOuverteSur = $pdo;\n")],
               'vote_nomme':   [(M, "            return $stmt;\n        } catch (\\PDOException $e) {\n            throw self::nommer($pdo, $e);\n",
