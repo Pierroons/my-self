@@ -209,13 +209,25 @@ fichier. On passe directement par `fastcgi.conf` + `SCRIPT_FILENAME` absolu.
 
 ### 4.5 Cleanup cron
 
+Le déploiement de l'arbre n'emporte pas `tools/` : la purge se pose à part, dans
+`/opt/selfjustice/bin/`, et tourne en root depuis une ligne de `/etc/cron.d/`.
+
 ```bash
 ssh <hôte> '
-  sudo cp /tmp/cleanup_demo_sessions.sh /opt/selfrecover-demo/
-  sudo chmod +x /opt/selfrecover-demo/cleanup_demo_sessions.sh
+  sudo install -m 0755 /tmp/cleanup_demo_sessions.sh /opt/selfjustice/bin/cleanup_demo_sessions.sh
 '
-ssh <hôte> 'crontab -l; echo "*/5 * * * * /opt/selfrecover-demo/cleanup_demo_sessions.sh"' | ssh <hôte> crontab -
 ```
+
+La ligne de planification (dans `/etc/cron.d/`, avec son champ utilisateur) :
+
+```
+*/5 * * * * root SELFRECOVER_SESSIONS_DIR=<le dossier du groupe d'ouvriers> /opt/selfjustice/bin/cleanup_demo_sessions.sh
+```
+
+⚠️ Pose la variable **dans le même geste** ici et dans le groupe d'ouvriers PHP
+(§4.2). Si un seul des deux la porte, la démo écrit dans un dossier et la purge en
+vide un autre, sans que rien ne le signale. Sans la variable des deux côtés, les deux
+prennent le défaut, `/var/lib/selfjustice/demo-sessions`.
 
 ### 4.6 Vérifier
 
