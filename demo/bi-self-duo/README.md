@@ -160,12 +160,22 @@ vivent à part, chacun nommé par sa variable, et la purge a son journal :
 
 Les défauts sont ceux de l'installation d'origine, qui range la démo dans l'état de
 SelfJustice. Si tu donnes à la démo sa propre identité PHP (`deploy/my-self/README.md`),
-donne-lui aussi son dossier, et passe la même `SELFRECOVER_SESSIONS_DIR` à la purge :
-elle refuse un chemin qui n'est pas absolu ou qui ne finit pas par `/demo-sessions`.
+donne-lui son état entier, dans un parent à elle :
+
+- **les trois variables** de la démo, pas la seule `SELFRECOVER_SESSIONS_DIR` : laissés
+  à leur défaut, le jeton et le journal d'abus garderaient la démo dans l'état de
+  SelfJustice, et leurs accès échouent sans un mot ;
+- **sur chaque groupe d'ouvriers qui sert la démo** : `api/events.php` lit les sessions,
+  et le flux a son propre groupe (`deploy/bi-self/php-fpm-flux.conf`) ;
+- **la même `SELFRECOVER_SESSIONS_DIR` à la purge** (§4.5), qui refuse un chemin qui
+  n'est pas absolu ou qui ne finit pas par `/demo-sessions` ;
+- **un parent qui n'appartient qu'à la démo** : rendre traversable un parent partagé
+  exposerait ce qu'un autre outil y range.
 
 ```bash
 ssh <hôte> '
-  sudo install -d -o <utilisateur du groupe> -g <utilisateur du groupe> -m 700 /var/lib/selfrecover/demo-sessions
+  sudo install -d -o <utilisateur du groupe> -g <utilisateur du groupe> -m 700 \
+    /var/lib/selfrecover-demo /var/lib/selfrecover-demo/demo-sessions
 '
 ```
 
@@ -182,8 +192,9 @@ ssh <hôte> '
 
 ### 4.3 Générer le bypass token
 
-Le jeton va au chemin que nomme `SELFRECOVER_BYPASS_TOKEN` ; l'exemple écrit le défaut, et
-le fichier doit être lisible par l'utilisateur du groupe d'ouvriers PHP, et par lui seul.
+Le jeton va au chemin que nomme `SELFRECOVER_BYPASS_TOKEN` — la page `/bypass/` et le
+frein le lisent tous deux là. L'exemple écrit le défaut ; le fichier doit être lisible par
+l'utilisateur du groupe d'ouvriers PHP, et par lui seul.
 
 ```bash
 BYPASS_TOKEN=$(openssl rand -hex 16)

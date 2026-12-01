@@ -103,6 +103,18 @@ try {
     $_COOKIE['sj_bypass'] = str_repeat('0', 32);
     verifier('un autre jeton ne contourne pas', !RateLimit::hasBypassCookie());
     unset($_COOKIE['sj_bypass']);
+    // La page qui POSE le cookie doit lire le jeton que le frein relit : sinon le
+    // cookie posé ne contourne jamais rien, ou la page répond 404 au bon jeton.
+    $page = static function (string $propose) use ($jeton): string {
+        $sortie = [];
+        exec('SELFRECOVER_BYPASS_TOKEN=' . escapeshellarg($jeton) . ' JETON_PROPOSE=' . escapeshellarg($propose)
+            . ' ' . escapeshellarg(PHP_BINARY) . ' -r '
+            . escapeshellarg('$_SERVER["SJ_BYPASS_TOKEN"] = getenv("JETON_PROPOSE"); include $argv[1];')
+            . ' -- ' . escapeshellarg(__DIR__ . '/../api/bypass.php') . ' 2>&1', $sortie);
+        return implode("\n", $sortie);
+    };
+    verifier('la page de contournement lit ce même jeton', str_contains($page($secret), 'Bypass rate-limit activé'));
+    verifier('… et rend 404 à un autre jeton', str_contains($page(str_repeat('0', 32)), 'Not Found'));
 
     echo "▸ le masquage voit le dossier là où il est\n";
     $chemin = $base . '/aaaaaaaa-0000-0000-0000-000000000001/log.jsonl';
@@ -134,15 +146,18 @@ try {
     preg_match('/^BASE="\$\{SELFRECOVER_SESSIONS_DIR:-([^}]+)\}"/m', (string) file_get_contents($purge), $m);
     verifier('la purge et la démo ont le même défaut', ($m[1] ?? '') === DemoSession::BASE_DIR_DEFAUT, $m[1] ?? 'motif absent');
     $enDur = [];
-    foreach (glob(__DIR__ . '/../lib/*.php') ?: [] as $f) {
+    // Les bibliothèques ET les pages servies : une page qui relit un chemin d'état par
+    // elle-même échappe à la variable comme une bibliothèque. Seuls passent les
+    // défauts déclarés (*_DEFAUT =), les commentaires et les motifs du masquage.
+    foreach (array_merge(glob(__DIR__ . '/../lib/*.php') ?: [], glob(__DIR__ . '/../api/*.php') ?: []) as $f) {
         foreach (file($f) ?: [] as $n => $ligne) {
-            if (str_contains($ligne, 'demo-sessions') && !str_contains($ligne, 'BASE_DIR_DEFAUT =')
-                && !preg_match('~^\s*(\*|//)~', $ligne) && !str_contains($ligne, "'#/var/lib/selfjustice/demo-sessions/")) {
-                $enDur[] = basename($f) . ':' . ($n + 1);
+            if (preg_match('~/var/(lib|log)/selfjustice~', $ligne) && !preg_match('~_DEFAUT\s*=~', $ligne)
+                && !preg_match('~^\s*(\*|//)~', $ligne) && !preg_match("~^\s*'#~", $ligne)) {
+                $enDur[] = basename(dirname($f)) . '/' . basename($f) . ':' . ($n + 1);
             }
         }
     }
-    verifier('aucune bibliothèque de la démo n\'écrit le chemin en dur', $enDur === [], implode(', ', $enDur));
+    verifier('aucun fichier de la démo n\'écrit un chemin d\'état en dur', $enDur === [], implode(', ', $enDur));
 } finally {
     putenv('SELFRECOVER_SESSIONS_DIR');
     putenv('SELFRECOVER_BYPASS_TOKEN');

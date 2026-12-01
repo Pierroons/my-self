@@ -69,10 +69,15 @@ final class RateLimit {
         return false;
     }
 
+    /** Le fichier du jeton : la page qui pose le cookie et le frein qui le vérifie lisent celui-là. */
+    public static function bypassTokenFile(): string {
+        return self::fromEnv('SELFRECOVER_BYPASS_TOKEN', self::BYPASS_TOKEN_DEFAUT);
+    }
+
     public static function hasBypassCookie(): bool {
         $provided = $_COOKIE['sj_bypass'] ?? '';
         if ($provided === '' || strlen($provided) < 16) return false;
-        $stored = @file_get_contents(self::fromEnv('SELFRECOVER_BYPASS_TOKEN', self::BYPASS_TOKEN_DEFAUT));
+        $stored = @file_get_contents(self::bypassTokenFile());
         if ($stored === false) return false;
         return hash_equals(trim($stored), $provided);
     }
