@@ -3,7 +3,8 @@
  * Bi-Self Demo — Endpoint de bypass du rate-limit.
  *
  * GET /bypass/<token>
- *   Si token match /var/lib/selfjustice/admin/bypass_token.txt
+ *   Si token match le jeton que nomme SELFRECOVER_BYPASS_TOKEN
+ *   (RateLimit::bypassTokenFile(), le fichier que le frein relit)
  *   → pose le cookie sj_bypass et redirect vers /
  *   Sinon → 404
  *
@@ -15,8 +16,10 @@
 
 declare(strict_types=1);
 
+require_once __DIR__ . '/../lib/rate_limit.php';
+
 $provided = $_SERVER['SJ_BYPASS_TOKEN'] ?? '';
-$token_file = '/var/lib/selfjustice/admin/bypass_token.txt';
+$token_file = RateLimit::bypassTokenFile();
 $stored = '';
 if (is_readable($token_file)) {
     $stored = trim((string) file_get_contents($token_file));

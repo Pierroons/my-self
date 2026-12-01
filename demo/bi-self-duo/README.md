@@ -160,12 +160,22 @@ vivent à part, chacun nommé par sa variable, et la purge a son journal :
 
 Les défauts sont ceux de l'installation d'origine, qui range la démo dans l'état de
 SelfJustice. Si tu donnes à la démo sa propre identité PHP (`deploy/my-self/README.md`),
-donne-lui aussi son dossier, et passe la même `SELFRECOVER_SESSIONS_DIR` à la purge :
-elle refuse un chemin qui n'est pas absolu ou qui ne finit pas par `/demo-sessions`.
+donne-lui son état entier, dans un parent à elle :
+
+- **les trois variables** de la démo, pas la seule `SELFRECOVER_SESSIONS_DIR` : laissés
+  à leur défaut, le jeton et le journal d'abus garderaient la démo dans l'état de
+  SelfJustice, et leurs accès échouent sans un mot ;
+- **sur chaque groupe d'ouvriers qui sert la démo** : `api/events.php` lit les sessions,
+  et le flux a son propre groupe (`deploy/bi-self/php-fpm-flux.conf`) ;
+- **la même `SELFRECOVER_SESSIONS_DIR` à la purge** (§4.5), qui refuse un chemin qui
+  n'est pas absolu ou qui ne finit pas par `/demo-sessions` ;
+- **un parent qui n'appartient qu'à la démo** : rendre traversable un parent partagé
+  exposerait ce qu'un autre outil y range.
 
 ```bash
 ssh <hôte> '
-  sudo install -d -o <utilisateur du groupe> -g <utilisateur du groupe> -m 700 /var/lib/selfrecover/demo-sessions
+  sudo install -d -o <utilisateur du groupe> -g <utilisateur du groupe> -m 700 \
+    /var/lib/selfrecover-demo /var/lib/selfrecover-demo/demo-sessions
 '
 ```
 
@@ -182,8 +192,9 @@ ssh <hôte> '
 
 ### 4.3 Générer le bypass token
 
-Le jeton va au chemin que nomme `SELFRECOVER_BYPASS_TOKEN` ; l'exemple écrit le défaut, et
-le fichier doit être lisible par l'utilisateur du groupe d'ouvriers PHP, et par lui seul.
+Le jeton va au chemin que nomme `SELFRECOVER_BYPASS_TOKEN` — la page `/bypass/` et le
+frein le lisent tous deux là. L'exemple écrit le défaut ; le fichier doit être lisible par
+l'utilisateur du groupe d'ouvriers PHP, et par lui seul.
 
 ```bash
 BYPASS_TOKEN=$(openssl rand -hex 16)
@@ -209,13 +220,25 @@ fichier. On passe directement par `fastcgi.conf` + `SCRIPT_FILENAME` absolu.
 
 ### 4.5 Cleanup cron
 
+Le déploiement de l'arbre n'emporte pas `tools/` : la purge se pose à part, dans
+`/opt/selfjustice/bin/`, et tourne en root depuis une ligne de `/etc/cron.d/`.
+
 ```bash
 ssh <hôte> '
-  sudo cp /tmp/cleanup_demo_sessions.sh /opt/selfrecover-demo/
-  sudo chmod +x /opt/selfrecover-demo/cleanup_demo_sessions.sh
+  sudo install -m 0755 /tmp/cleanup_demo_sessions.sh /opt/selfjustice/bin/cleanup_demo_sessions.sh
 '
-ssh <hôte> 'crontab -l; echo "*/5 * * * * /opt/selfrecover-demo/cleanup_demo_sessions.sh"' | ssh <hôte> crontab -
 ```
+
+La ligne de planification (dans `/etc/cron.d/`, avec son champ utilisateur) :
+
+```
+*/5 * * * * root SELFRECOVER_SESSIONS_DIR=<le dossier du groupe d'ouvriers> /opt/selfjustice/bin/cleanup_demo_sessions.sh
+```
+
+⚠️ Pose la variable **dans le même geste** ici et dans le groupe d'ouvriers PHP
+(§4.2). Si un seul des deux la porte, la démo écrit dans un dossier et la purge en
+vide un autre, sans que rien ne le signale. Sans la variable des deux côtés, les deux
+prennent le défaut, `/var/lib/selfjustice/demo-sessions`.
 
 ### 4.6 Vérifier
 

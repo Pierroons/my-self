@@ -183,6 +183,107 @@ else
   nok "la vue d'un workflow sans job appelant diffère de son fichier"
 fi
 
+echo "▸ deux fichiers appelés dans le même workflow : chacun donne SES portes"
+# 🔑 Pourquoi ce cas. Les cas d'au-dessus n'éprouvent qu'un seul job appelant.
+# La boucle de `ci-vue.sh` en traite autant qu'il y en a, mais tant qu'aucun banc
+# ne le montre, « elle devrait marcher » n'est pas « elle marche » — et le jour
+# où un second groupe sort, c'est la vue des deux qui sert de périmètre aux
+# contrôles. Ce cas donne aux deux appelants des portes DIFFÉRENTES : une vue qui
+# recopierait celles du premier sur les jobs du second passerait les cas d'au-dessus.
+depot deux
+cat > "$D/.github/workflows/structure.yml" <<'YAML'
+name: structure
+jobs:
+  modules:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo modules
+
+  groupe:
+    needs: modules
+    if: needs.modules.outputs.groupe == 'true'
+    uses: ./.github/workflows/structure-groupe.yml
+
+  autre:
+    needs: [modules, groupe]
+    if: needs.modules.outputs.autre == 'true'
+    uses: ./.github/workflows/structure-autre.yml
+
+  structure:
+    needs:
+      - modules
+      - groupe
+      - autre
+    steps:
+      - run: echo fin
+YAML
+appele "$D"
+cat > "$D/.github/workflows/structure-autre.yml" <<'YAML'
+# En-tête du second fichier appelé.
+name: structure-autre
+on:
+  workflow_call:
+permissions:
+  contents: read
+
+jobs:
+  autre-1:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo autre
+YAML
+voir "$D"
+ATTENDU_DEUX='name: structure
+jobs:
+  modules:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo modules
+
+  groupe-1:
+    needs: modules
+    if: needs.modules.outputs.groupe == '"'"'true'"'"'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Canari — premier
+        run: |
+          # @plante
+          sed -i s/a/b/ src/m.php
+
+  # Un commentaire entre deux jobs appelés.
+  groupe-2:
+    needs: modules
+    if: needs.modules.outputs.groupe == '"'"'true'"'"'
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo second
+
+  autre-1:
+    needs: [modules, groupe]
+    if: needs.modules.outputs.autre == '"'"'true'"'"'
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo autre
+
+  structure:
+    needs:
+      - modules
+      - groupe
+      - autre
+    steps:
+      - run: echo fin'
+if [ "$RC" = 0 ] && [ "$SORTIE" = "$ATTENDU_DEUX" ]; then
+  ok "les deux fichiers appelés reviennent, chacun avec les portes de son appelant"
+else
+  nok "la vue à deux fichiers appelés diffère du texte attendu (code $RC)"
+  diff <(printf '%s\n' "$ATTENDU_DEUX") <(printf '%s\n' "$SORTIE") >&2
+fi
+if ! grep -q '^    uses: \./\.github/workflows/' <<< "$SORTIE"; then
+  ok "aucun job appelant ne reste dans la vue"
+else
+  nok "un \`uses:\` de workflow survit dans la vue"
+fi
+
 # ── 2. Les refus ─────────────────────────────────────────────────────────────
 echo "▸ ce que la vue refuse"
 depot absent; appelant "$D"

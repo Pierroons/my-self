@@ -6,9 +6,11 @@
 # SELFRECOVER_SESSIONS_DIR, sinon le défaut de DemoSession::BASE_DIR_DEFAUT
 # (lib/session_manager.php), recopié ici et comparé par tests/sanity_etat.php.
 #
-# À exécuter via cron toutes les 5 minutes, avec la même variable que le groupe
-# d'ouvriers PHP de la démo :
-#   */5 * * * * SELFRECOVER_SESSIONS_DIR=… /opt/selfrecover-demo/cleanup_demo_sessions.sh
+# À exécuter toutes les 5 minutes, en root, avec la même variable que le groupe
+# d'ouvriers PHP de la démo — une ligne de /etc/cron.d/ :
+#   */5 * * * * root SELFRECOVER_SESSIONS_DIR=… /opt/selfjustice/bin/cleanup_demo_sessions.sh
+# Posée d'un seul côté, la variable sépare les deux dossiers : la démo écrit dans
+# l'un, la purge vide l'autre, et aucun des deux ne le signale.
 
 set -u
 
@@ -28,8 +30,14 @@ case "$BASE" in
         ;;
 esac
 
+# Le garde ci-dessus juge la forme du chemin, pas son existence. Le dossier est créé
+# à la pose (README §4.2), et par la démo à sa première session : absent, c'est que
+# la variable vise ailleurs que la démo. Sortir en 0 laisserait les sessions
+# s'accumuler là où la démo écrit, sans un mot.
 if [ ! -d "$BASE" ]; then
-    exit 0
+    echo "$(date -Iseconds) dossier absent : $BASE — rien n'est purgé" >> "$LOG"
+    echo "cleanup_demo_sessions : dossier absent « $BASE » — la variable vise-t-elle le dossier de la démo ?" >&2
+    exit 3
 fi
 
 # Itère sur les UUID (dossiers au format xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx)
