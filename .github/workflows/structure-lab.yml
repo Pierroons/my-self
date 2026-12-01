@@ -1736,128 +1736,6 @@ jobs:
             echo "✓ plantation « $cas » : le banc rougit, et sur son cas"
           done
 
-      - name: Canari — SelfModerate perd un signal, ferme ce que l'arbitre n'a pas vu, ou laisse la case mentir
-        run: |
-          # @plante
-          # Les gardes du signal par cause, retirées tour à tour : la fin d'un ban
-          # qui lève ses signaux d'état ; la dernière occurrence comptée, que
-          # les redétections ne déplacent pas ; le compte de détections affiché,
-          # que le geste compare ; la détection repliée qui le fait bouger ; le
-          # votant étendu qui ne le fait bouger qu'à un fait compté ; les listes
-          # passées au journal en texte ; la grâce qui ne ferme que ce qu'elle
-          # défait ; le maintien qui ne ferme que le ban automatique ; la case
-          # recalée sur la table ; l'ordre d'une page ; les signaux vus hors des
-          # trois lectures de la file ; le ban automatique repris à la migration ;
-          # la migration qui ne se rejoue pas ; la reprise oubliée, refusée à la
-          # lecture comme à la pose ; la chute reprise sous un ban d'arbitre, et le
-          # ban sans date de début ; la cause illisible, remplacée dans l'acte ; le
-          # balayage, qui ne fait bouger le jeton que sur la cible du vote qui le
-          # lance ; la troncature, comptée comme le votant étendu ; une détection
-          # qui ne compte que pour son signal ; l'état qui ne se recompte pas ; la
-          # borne du regroupement ; la cause inconnue, classée comme un
-          # comportement ; la levée d'état qui refuse un comportement ; les
-          # détections que porte l'acte ; la chute pendant un ban d'arbitre,
-          # signalée avec ou sans journal.
-          for cas in orphelin filet jeton replie etendu liste grace maintien resume ordre file comptes bans reprise migration \
-                     lecture pose arbitre debut illisible balayage balai etat cible borne anterieur machine fermedet \
-                     chute chute-hote; do
-            for f in bi-self/selfmoderate/src/Moderate.php demo/lab/lib/db.php; do cp "$f" "/tmp/signaux.$(basename "$f").intact"; done
-            CAS="$cas" python3 - <<'PY'
-          import os
-          M, D = 'bi-self/selfmoderate/src/Moderate.php', 'demo/lab/lib/db.php'
-          fichier, avant, apres, n = {
-              'orphelin':  (M, "        self::designaler($pdo, $accountId, ...$avance['tombent']);\n", "", 1),
-              'filet':     (M, "'UPDATE mod_signaux SET detections = detections + 1 WHERE account_id = ? AND cause = ?'",
-                               "'UPDATE mod_signaux SET detections = detections + 1, derniere_le = ' . self::maintenant() . ' WHERE account_id = ? AND cause = ?'", 1),
-              'jeton':     (M, "                return $s['detections'] === (int) ($vu['detections'] ?? 0)\n", "                return true\n", 1),
-              'replie':    (M, "        if ($suite->rowCount() === 1 || ($neuf && !in_array($cause, ['votant_etendu', 'comptes_recents'], true))) {\n", "        if ($suite->rowCount() === 1) {\n", 1),
-              'etendu':    (M, "        if ($suite->rowCount() === 1 || ($neuf && !in_array($cause, ['votant_etendu', 'comptes_recents'], true))) {\n", "        if (true) {\n", 1),
-              'liste':     (M, "                'ouverts'   => self::causesEnTexte($signaux),\n", "                'ouverts'   => array_column($signaux, 'cause'),\n", 1),
-              'ordre':     (M, "           ORDER BY s.ouvert_le, s.id LIMIT ?'", "           ORDER BY s.ouvert_le DESC, s.id LIMIT ?'", 1),
-              'file':      (M, "              WHERE s.cause = ? AND s.vu_le IS NULL\n", "              WHERE s.cause = ?\n", 1),
-              'comptes':   (M, "              WHERE s.vu_le IS NULL\n           GROUP BY s.account_id", "              WHERE 1\n           GROUP BY s.account_id", 1),
-              'bans':      (M, "AND s.cause = 'ban_auto' AND s.vu_le IS NULL", "AND s.cause = 'ban_auto'", 1),
-              'reprise':   (M, "CASE WHEN needs_review = 0 THEN updated_at END\n               FROM member_moderation\n              WHERE ban_origine",
-                               "CASE WHEN needs_review = 0 THEN updated_at END\n               FROM member_moderation\n              WHERE 0 AND ban_origine", 1),
-              'grace':     (M, "                $s['famille'] === 'etat' || ($s['cause'] === 'meute_recidive' && $rangEfface > 0) || $s['cause'] === 'bans_arbitre'));\n",
-                               "                true));\n", 1),
-              'maintien':  (M, "            self::retirerDeLaFile($pdo, $accountId, [$vise]);\n\n            return ['ok' => true, 'message' => static::t('Ban maintenu",
-                               "            self::retirerDeLaFile($pdo, $accountId, $etat['signaux']);\n\n            return ['ok' => true, 'message' => static::t('Ban maintenu", 1),
-              'resume':    (M, "        $pdo->prepare('UPDATE member_moderation SET needs_review = ?, review_reason = ?, updated_at = ? WHERE account_id = ?')\n            ->execute([$cause === null ? 0 : 1, $cause, self::maintenant(), $accountId]);\n",
-                               "        $pdo->prepare('UPDATE member_moderation SET needs_review = ?, review_reason = ?, updated_at = ? WHERE account_id = ?')\n            ->execute([$cause === null ? 0 : 1, null, self::maintenant(), $accountId]);\n", 1),
-              'migration': (D, "if (self::$pdo->query(\"SELECT 1 FROM lab_migrations WHERE nom = 'signaux-en-table'\")->fetchColumn() === false) {", "if (true) {", 2),
-              'lecture':   (M, "        if ($row !== false && (int) $row['needs_review'] && !(int) $row['signale']) {\n", "        if (false) {\n", 1),
-              'pose':      (M, "        self::exigerReprise($pdo, $accountId);\n        $maintenant = self::maintenant();\n", "        $maintenant = self::maintenant();\n", 1),
-              'arbitre':   (M, "convalescent = 1 AND (banned_until = 0 OR ban_origine IS NOT 'auto')", "convalescent = 1 AND banned_until = 0", 1),
-              'debut':     (M, "'ban_auto', COALESCE(NULLIF(ban_debut, 0), updated_at), COALESCE(NULLIF(ban_debut, 0), updated_at),",
-                               "'ban_auto', ban_debut, ban_debut,", 1),
-              'illisible': (M, "JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR);\n    }\n\n    /**\n     * Les signaux qu'un acte",
-                               "JSON_THROW_ON_ERROR);\n    }\n\n    /**\n     * Les signaux qu'un acte", 1),
-              'balayage':  (M, "($neuf && !in_array($cause, ['votant_etendu', 'comptes_recents'], true))",
-                               "!in_array($cause, ['votant_etendu', 'comptes_recents'], true)", 1),
-              'balai':     (M, "self::detecter($pdo, self::balayageDu($pdo) ? null : $author, $author);",
-                               "(self::balayageDu($pdo) ? self::detecter($pdo, null, null) : self::detecter($pdo, $author, $author));", 2),
-              'etat':      (M, "        if (self::famille($cause) === 'etat') {\n            return;\n        }\n        $suite", "        $suite", 1),
-              'cible':     (M, "detections = detections + 1 WHERE account_id = ? AND cause = ?')\n                ->execute([$accountId, $cause]);",
-                               "detections = detections + 1 WHERE account_id = ?')\n                ->execute([$accountId]);", 1),
-              'borne':     (M, "AND cause = ? AND derniere_le <= ?'", "AND cause = ? AND derniere_le < ?'", 1),
-              'anterieur': (M, "        return ['reputation_zero', 'ban_auto', 'journal_en_panne', 'levee_en_attente', 'ban_en_attente', 'droit_de_vote_perdu', 'perte_du_vote_due', 'ban_sans_fin', 'chute_sans_quorum', 'quorum_tenu'];",
-                               "        return ['reputation_zero', 'ban_auto', 'journal_en_panne', 'levee_en_attente', 'ban_en_attente', 'droit_de_vote_perdu', 'perte_du_vote_due', 'ban_sans_fin', 'chute_sans_quorum', 'quorum_tenu', 'signal_anterieur'];", 1),
-              'machine':   (M, "                throw new \\LogicException('SelfModerate : seul un arbitre ferme un signal de comportement (' . $cause . ').');\n",
-                               "                continue;\n", 1),
-              'fermedet':  (M, "            'detections'  => $s['detections'],\n        ], $signaux)", "        ], $signaux)", 1),
-              'chute':     (M, "        if ((int) $etat['banned_until'] > 0) {\n            if (!self::enPeineAutomatique($pdo, $accountId)) {",
-                               "        if ((int) $etat['banned_until'] > 0) {\n            if (false) {", 1),
-              'chute-hote': (M, "        if (self::$journal === null || self::dansLaTransactionDeLHote($pdo)) {\n            if (!self::enPeineAutomatique($pdo, $accountId)) {",
-                               "        if (self::$journal === null || self::dansLaTransactionDeLHote($pdo)) {\n            if (false) {", 1),
-          }[os.environ['CAS']]
-          s = open(fichier, encoding='utf-8').read()
-          assert s.count(avant) == n, 'plantation impossible'
-          open(fichier, 'w', encoding='utf-8').write(s.replace(avant, apres))
-          PY
-            plante=$?
-            restaurer() { for f in bi-self/selfmoderate/src/Moderate.php demo/lab/lib/db.php; do cp "/tmp/signaux.$(basename "$f").intact" "$f"; done; }
-            [ $plante -eq 0 ] || { restaurer; echo "::error::la plantation « $cas » n'a pas pris — ce canari ne prouve rien"; exit 1; }
-            if sortie=$(php demo/lab/tests/sanity_moderate.php 2>&1); then
-              restaurer; echo "$sortie"; echo "::error::le banc reste VERT avec la plantation « $cas »"; exit 1
-            fi
-            restaurer
-            for f in bi-self/selfmoderate/src/Moderate.php demo/lab/lib/db.php; do
-              cmp -s "/tmp/signaux.$(basename "$f").intact" "$f" || { echo "::error::$f n'a pas été restauré à l'identique"; exit 1; }
-            done
-            if grep -qE 'Fatal error|Uncaught' <<< "$sortie"; then
-              echo "$sortie"; echo "::error::la plantation « $cas » casse le banc au lieu de le faire rougir — ce canari ne prouve rien"; exit 1
-            fi
-            case $cas in
-              orphelin)  attendu='un signal survit à la fin du ban' ;;
-              filet)     attendu="le signal compte les détections, ou l'arbitre ferme ce qu'il n'a pas vu" ;;
-              jeton)     attendu="le signal compte les détections, ou l'arbitre ferme ce qu'il n'a pas vu" ;;
-              replie)    attendu="le signal compte les détections, ou l'arbitre ferme ce qu'il n'a pas vu" ;;
-              etendu)    attendu='le votant étendu tient le classement, ou un fait neuf passe inaperçu' ;;
-              liste)     attendu='un acte porte une valeur non scalaire' ;;
-              grace)     attendu="la grâce ferme plus, ou moins, qu'elle ne défait" ;;
-              maintien)  attendu='maintien :' ;;
-              resume)    attendu='un état et son signal se sont séparés, ou la case ment' ;;
-              ordre)     attendu='un flot de salves enfouit le signal grave' ;;
-              file)      attendu='un état vu quitte la base trop tôt, ou un ban se classe' ;;
-              comptes)   attendu='un état vu quitte la base trop tôt, ou un ban se classe' ;;
-              bans)      attendu='maintien :' ;;
-              reprise)   attendu='la migration perd un signal, en invente un, ou se rejoue' ;;
-              migration) attendu='la migration perd un signal, en invente un, ou se rejoue' ;;
-              lecture|pose)    attendu='une reprise oubliée se tait, ou la case est écrasée' ;;
-              arbitre|debut)   attendu='la migration perd un signal, en invente un, ou se rejoue' ;;
-              illisible)       attendu='une cause illisible fige le compte' ;;
-              balayage|balai)  attendu='le balayage périme un affichage sans vote neuf, ou laisse passer une salve repliée' ;;
-              etat|cible|borne) attendu="le compte d'un signal suit autre chose que ses faits" ;;
-              anterieur|machine) attendu='une cause inconnue reste en base une fois classée, ou la machine ferme un comportement' ;;
-              fermedet)        attendu="le signal compte les détections, ou l'arbitre ferme ce qu'il n'a pas vu" ;;
-              chute|chute-hote) attendu="une chute pendant un ban d'arbitre passe inaperçue" ;;
-            esac
-            grep -qF "$attendu" <<< "$sortie" \
-              || { echo "$sortie"; echo "::error::rouge, mais pas sur le cas « $cas »"; exit 1; }
-            echo "✓ plantation « $cas » : le banc rougit, et sur son cas"
-          done
-
       - name: Canari — SelfModerate tait une reprise oubliée à l'arbitre, fait tomber le vote d'un tiers, ou laisse le journal fermer un geste
         run: |
           # @plante
@@ -2297,299 +2175,6 @@ jobs:
           cmp -s /tmp/schemas.module.intact "$S" && cmp -s /tmp/schemas.lab.intact "$L" \
             || { echo "::error::un schéma n'a pas été restauré à l'identique"; exit 1; }
 
-      - name: Canari — SelfModerate, les deux régimes
-        run: |
-          # @plante
-          # Témoin d'abord : le banc intact doit jouer tous ses contrôles.
-          sortie=$(php demo/lab/tests/sanity_moderate.php 2>&1) && rc=0 || rc=$?
-          grep -qx '✅ 317/317 contrôles passés' <<< "$sortie" \
-            || { grep -m 5 -e '✗' <<< "$sortie" || true; tail -2 <<< "$sortie"
-                 echo "::error::le banc de modération intact ne joue pas ses 317 contrôles (rc=$rc) : ce canari ne prouverait rien"; exit 1; }
-          # La déclaration de l'hôte et ce qu'elle décide : le repli sur la démonstration,
-          # le ban et le retrait du vote en service, les bornes du service et de la
-          # démonstration, `dm` sous HORS_MOTEUR ; la sanction due et la réponse de
-          # l'arbitre — rouverte à la rechute, sortie de la file par un ban ou une
-          # suspension, gardée hors de la file au plancher, sans relancer le quorum ; les
-          # actes du retrait et des deux gestes, leurs gardes et leurs motifs ; le ban en
-          # attente au vote de soutien ; l'état du site ; l'`\Error` du journal contenue
-          # au retrait. Chaque plantation est jugée, même après l'échec d'une autre, et
-          # doit rougir sur ce qui la nomme.
-          M=bi-self/selfmoderate/src/Moderate.php
-          C=bi-self/selfmoderate/src/Config.php
-          A=demo/lab/public/admin.php
-          R=demo/lab/public/api/admin.php
-          for f in "$M" "$C" "$A" "$R"; do cp "$f" "/tmp/regimes.$(basename "$(dirname "$f")").$(basename "$f").intact"; done
-          retablir() { for f in "$M" "$C" "$A" "$R"; do cp "/tmp/regimes.$(basename "$(dirname "$f")").$(basename "$f").intact" "$f"; done; }
-          echecs=0
-          cas_liste="repli plancher plafond quorum_eteint borne_ban ban_du_rechute ban_arbitre suspension_acte texte_meute liens_muets balayage_perte retrait_sans_journal attente_classable quorum_rendu retrait_acte garde_peine suspension_quorum suspension_seuil suspension_eternelle retrait_suspendu plancher_perte plancher_en_file soutien_attente borne_retrait borne_plancher ordre_seuils meute_service meute_zero balayage_zero rendu_motif rendu_rattrape rendu_origine date_au_jour perte_classable erreur_contenue ban_ferme_perte route_suspendre console_composition ban_compose"
-          for cas in $cas_liste; do
-            attendu=$(CAS="$cas" python3 - <<'PY'
-          import os
-          M = 'bi-self/selfmoderate/src/Moderate.php'
-          C = 'bi-self/selfmoderate/src/Config.php'
-          A = 'demo/lab/public/admin.php'
-          R = 'demo/lab/public/api/admin.php'
-          RENDRE = 'public static function adminRendreVote('
-          CONSOLE = "✗ ⭐ la console du lab ne sert pas les gestes du vote"
-          BORNE = "✗ ⭐ la démonstration retire le vote plus d'une heure"
-          SERVICE = "✗ ⭐ un service accepte un réglage plus faible que prod()"
-          SUSPENSION = "✗ ⭐ une suspension du vote passe sans ses gardes"
-          RETOUR = "✗ ⭐ la perte due revient à l'arbitre pendant la suspension, ou se tait après elle"
-          RENDU = "✗ ⭐ rendre le vote accepte un motif vide de sens"
-          REGLAGE = "✗ ⭐ un réglage vide ou plus faible que prod() passe"
-          RELANCE = "✗ ⭐ la perte du vote due relance le quorum"
-          TRACE = "✗ ⭐ le vote se retire sans trace"
-          ERREUR = "✗ ⭐ une \\Error du journal au retrait du vote remonte"
-          fichier, portee, avant, apres, attendu = {
-              'repli':          (M, None, "return self::$config ?? throw new \\LogicException(",
-                                 "return self::$config ??= Config::demo() ?? throw new \\LogicException(",
-                                 "✗ ⭐ le moteur tourne sans déclaration, ou sans sa config"),
-              'plancher':       (C, None, "if ($this->$champ < $minimum) {", "if (false) {", SERVICE),
-              'plafond':        (C, None, "if ($this->$champ > $maximum) {", "if (false) {", SERVICE),
-              'quorum_eteint':  (C, None, "if (!$this->quorumAuxSeuils) {", "if (false) {", SERVICE),
-              'borne_ban':      (C, None, "max($this->dureesBan) > self::PALIER_DEMONSTRATION_MAX", "false",
-                                 "✗ ⭐ la démonstration accepte un palier de plus"),
-              'ban_du_rechute': (M, None, "                if ($service && $avant > self::config()->banA) {\n                    self::rouvrirEtat($pdo, $accountId, 'reputation_zero');",
-                                 "                if (false) {\n                    self::rouvrirEtat($pdo, $accountId, 'reputation_zero');",
-                                 "✗ ⭐ le ban dû classé ne revient pas à la rechute"),
-              'ban_arbitre':    (M, None, "            self::designaler($pdo, $accountId, 'ban_en_attente');\n            self::retirerDeLaFile($pdo, $accountId, self::deCause($etat['signaux'], 'reputation_zero', 'perte_du_vote_due'));\n",
-                                 "", "✗ ⭐ un ban d'arbitre laisse ouverte une sanction due"),
-              'suspension_acte': (M, None, "                'acte'       => 'vote_retire',\n                'compte'     => $accountId,\n                'origine'    => 'admin',",
-                                  "                'acte'       => 'autre',\n                'compte'     => $accountId,\n                'origine'    => 'admin',", SUSPENSION),
-              'texte_meute':    (M, None, "Droit de vote suspendu par un arbitre jusqu\\'au %s.",
-                                 "Droit de vote suspendu jusqu\\'au %s (participation à une meute).", "✗ la remontée a effacé la peine"),
-              'liens_muets':    (M, None, "                $etats[] = ['cause' => 'liens_muets', 'depuis' => (int) $premier];\n", "",
-                                 "✗ ⭐ des liens muets passent sous silence"),
-              'balayage_perte': (M, None, "s.cause IN ('chute_sans_quorum', 'perte_du_vote_due')", "s.cause IN ('chute_sans_quorum')", RELANCE),
-              'retrait_sans_journal': (M, None, "        if (self::$journal === null || self::dansLaTransactionDeLHote($pdo)) {\n            return false;",
-                                       "        if (false) {\n            return false;", TRACE),
-              'attente_classable': (M, None, "['ban_auto', 'journal_en_panne', 'ban_en_attente']", "['ban_auto', 'journal_en_panne']",
-                                    "✗ ⭐ le ban en attente se classe"),
-              'quorum_rendu':   (M, None, "$voteEnJeu = $votait && !$voteDu && !$suspendu;", "$voteEnJeu = $votait && !$suspendu;", RELANCE),
-              'retrait_acte':   (M, None, "                'acte'       => 'vote_retire',\n                'compte'     => $accountId,\n                'origine'    => 'auto',",
-                                 "                'acte'       => 'autre',\n                'compte'     => $accountId,\n                'origine'    => 'auto',", TRACE),
-              'garde_peine':    (M, None, "        if ($reputation <= self::config()->banA && $libre) {\n            self::exigerAucunePeineOuverte($pdo, $accountId);\n        }\n",
-                                 "", "✗ ⭐ un retrait du vote reste au journal"),
-              'suspension_quorum': (M, None, "$voteEnJeu = $votait && !$voteDu && !$suspendu;", "$voteEnJeu = $votait && !$voteDu;", RETOUR),
-              'suspension_seuil': (M, None, "        if ($suspendu && !$auPlancher) {", "        if (false) {", RETOUR),
-              'suspension_eternelle': (M, None, "(int) $droit['vote_muted_until'] > self::maintenant();", "(int) $droit['vote_muted_until'] > 0;", RETOUR),
-              'retrait_suspendu': (M, None, "$retire = $votait && !$service && !$suspendu && self::retirerLeVote(",
-                                   "$retire = $votait && !$service && self::retirerLeVote(",
-                                   "✗ ⭐ en démonstration, la machine retire le vote par-dessus une suspension"),
-              'plancher_perte': (M, None, "            if ($service && $votait && $quorum(self::config()->perteDroitDeVoteSous - 1)) {\n                self::poserHorsDeLaFile",
-                                 "            if (false) {\n                self::poserHorsDeLaFile",
-                                 "✗ ⭐ au plancher, en service, une chute ou une perte due répondues reviennent"),
-              'plancher_en_file': (M, None, "                self::poserHorsDeLaFile($pdo, $accountId, 'perte_du_vote_due');",
-                                   "                self::signaler($pdo, $accountId, 'perte_du_vote_due');",
-                                   "✗ ⭐ au plancher, en service, une chute ou une perte due répondues reviennent"),
-              'soutien_attente': (M, None, "        if ($value === 1 && $newRep > self::config()->banA) {\n            self::designaler($pdo, $author, 'ban_en_attente');\n        }\n",
-                                  "", "✗ ⭐ le ban en attente survit à un vote de soutien"),
-              'borne_retrait':  (C, None, "$this->usage === Usage::DEMONSTRATION && $remontee > self::PALIER_DEMONSTRATION_MAX", "false", BORNE),
-              'borne_plancher': (C, None, "$remontee = ($this->perteDroitDeVoteSous - $this->banA) * $this->intervalleConvalescenceSecondes;",
-                                 "$remontee = $this->perteDroitDeVoteSous * $this->intervalleConvalescenceSecondes;", BORNE),
-              'ordre_seuils':   (C, None, "        if (!($this->banA < $this->perteDroitDeVoteSous && ", "        if (false && !($this->banA < $this->perteDroitDeVoteSous && ", BORNE),
-              'meute_service':  (C, None, "        'fenetreMeuteJours',\n", "", REGLAGE),
-              'meute_zero':     (C, None, "if ($this->fenetreMeuteJours < 1) {", "if (false) {", REGLAGE),
-              'balayage_zero':  (C, None, "if ($this->balayagePeriodeSecondes < 1) {", "if (false) {", REGLAGE),
-              'rendu_motif':    (M, RENDRE, "        if ($motif !== '') {\n            [$motifOk, $pourquoi] = self::validateReason($motif);",
-                                 "        if (false) {\n            [$motifOk, $pourquoi] = self::validateReason($motif);", RENDU),
-              'rendu_rattrape': (M, RENDRE, "        self::rattraperSeul($pdo, $accountId);\n", "", RENDU),
-              'rendu_origine':  (M, RENDRE, "                'origine'    => 'admin',\n", "", SUSPENSION),
-              'date_au_jour':   (M, None, "date('d/m/Y H:i', $rep['vote_muted_until'])", "date('d/m/Y', $rep['vote_muted_until'])", SUSPENSION),
-              'perte_classable': (M, None, "\n                    && !($s['cause'] === 'perte_du_vote_due' && self::config()->usage === Usage::DEMONSTRATION),", ",",
-                                  "✗ ⭐ en démonstration, la perte du vote due se classe"),
-              'erreur_contenue': (M, None, "        } catch (\\Throwable $e) {\n            if ($e instanceof LectureDansUneEcriture) {\n                throw $e;\n            }\n            error_log(sprintf('SelfModerate : retrait du vote",
-                                  "        } catch (\\Exception $e) {\n            if ($e instanceof LectureDansUneEcriture) {\n                throw $e;\n            }\n            error_log(sprintf('SelfModerate : retrait du vote", ERREUR),
-              'ban_ferme_perte': (M, None, "'reputation_zero', 'ban_en_attente', 'droit_de_vote_perdu', 'perte_du_vote_due', 'chute_sans_quorum'",
-                                  "'reputation_zero', 'ban_en_attente', 'droit_de_vote_perdu', 'chute_sans_quorum'", ERREUR),
-              'route_suspendre': (R, None, "            'suspendre' => Moderate::adminSuspendreVote(", "            'suspendre_hors_service' => Moderate::adminSuspendreVote(", CONSOLE),
-              'console_composition': (A, None, "in_array($f['cause'], ['chute_sans_quorum', 'reputation_zero', 'perte_du_vote_due'], true)",
-                                      "in_array($f['cause'], ['chute_sans_quorum'], true)", CONSOLE),
-              'ban_compose':    (M, None, "                'chute'      => self::compositionChute($pdo, (int) $r['account_id'], $debut),",
-                                 "                'chute'      => $r['ban_origine'] === 'auto' ? self::compositionChute($pdo, (int) $r['account_id'], $debut) : null,", CONSOLE),
-          }[os.environ['CAS']]
-          s = open(fichier, encoding='utf-8').read()
-          debut, fin = 0, len(s)
-          if portee:
-              debut = s.index(portee)
-              suite = s.find('\n    public static function ', debut + 1)
-              fin = len(s) if suite < 0 else suite
-          zone = s[debut:fin]
-          assert zone.count(avant) == 1, 'plantation impossible'
-          open(fichier, 'w', encoding='utf-8').write(s[:debut] + zone.replace(avant, apres) + s[fin:])
-          print(attendu)
-          PY
-            ) || { retablir; echo "::error::la plantation « $cas » n'a pas pris — elle ne prouve rien"; echecs=$((echecs + 1)); continue; }
-            sortie=$(php demo/lab/tests/sanity_moderate.php 2>&1) && rc=0 || rc=$?
-            retablir
-            if [ "$rc" -eq 0 ]; then
-              echo "::error::le banc reste VERT avec la plantation « $cas »"; echecs=$((echecs + 1)); continue
-            fi
-            if grep -qE 'Fatal error|Uncaught' <<< "$sortie"; then
-              grep -E 'Fatal error|Uncaught' <<< "$sortie" | head -2 || true
-              echo "::error::la plantation « $cas » casse le banc au lieu de le faire rougir"; echecs=$((echecs + 1)); continue
-            fi
-            if ! grep -qF -- "$attendu" <<< "$sortie"; then
-              grep -E '✗' <<< "$sortie" | head -3 || true
-              echo "::error::rouge avec « $cas », mais pas sur ce qui la nomme : $attendu"; echecs=$((echecs + 1)); continue
-            fi
-            echo "✓ plantation « $cas » : le banc rougit, et sur ce qui la nomme"
-          done
-          for f in "$M" "$C" "$A" "$R"; do
-            cmp -s "/tmp/regimes.$(basename "$(dirname "$f")").$(basename "$f").intact" "$f" || { echo "::error::$f n'a pas été restauré à l'identique"; exit 1; }
-          done
-          [ "$echecs" -eq 0 ] || { echo "::error::$echecs plantation(s) sur $(wc -w <<< "$cas_liste") ne rendent pas le rouge attendu"; exit 1; }
-
-      - name: Canari — SelfModerate, le chemin du vote
-        run: |
-          # @plante
-          # Témoin d'abord : le banc intact doit jouer tous ses contrôles.
-          sortie=$(php demo/lab/tests/sanity_moderate.php 2>&1) && rc=0 || rc=$?
-          grep -qx '✅ 317/317 contrôles passés' <<< "$sortie" \
-            || { grep -m 5 -e '✗' <<< "$sortie" || true; tail -2 <<< "$sortie"
-                 echo "::error::le banc de modération intact ne joue pas ses 317 contrôles (rc=$rc) : ce canari ne prouverait rien"; exit 1; }
-          # Ce que rend un vote que les votes des autres font tomber, la lecture des
-          # comptes votés, le seuil des motifs par sens et sur les motifs rendus ; le droit
-          # de vote relu sous le verrou, le motif jugé avant lui, l'auteur qui doit être un
-          # compte ; la classe que garde un vote, et le plafond des seules cibles
-          # établies ; le silence refusé — une date de compte ou de message illisible, une
-          # horloge qui recule —, le quorum tenu par des soutiens, le vote gardé retiré
-          # pendant un ban, l'ancre de la convalescence arrondie ; l'ordre des votes tenu sous
-          # une horloge qui recule, un message illisible caché derrière des messages lisibles,
-          # le quorum tenu relu par la passe de balayage, des soutiens supprimés qui le font
-          # taire, le plafond contourné par un vote sur un compte
-          # neuf, le critique disparu compté pour une voix, le balayage occupé par des bannis,
-          # la récidive effacée au croisement. Chaque plantation est jugée, même après
-          # l'échec d'une autre, et doit rougir sur ce qui la nomme.
-          M=bi-self/selfmoderate/src/Moderate.php
-          cp "$M" /tmp/chemin.intact
-          echecs=0
-          cas_liste="retour_croise retour_part comptes_recus motifs_par_sens motifs_ancien droit_sous_verrou motif_avant_verrou auteur_absent classe_jointure classe_sans_date plafond_etabli plafond_cible_neuve date_compte etat_dates dates_comptees date_journal dm_millisecondes dm_decide dm_premier dm_a_venir dm_cite horloge_temoin horloge_ecriture horloge_etat soldee_par_date fenetre_bornee ancre_recule salve_a_venir soutiens_signal soutiens_tranche soutiens_seuil soutiens_lies soutiens_rendu soutiens_illisible soutiens_balayage soutiens_relire soutiens_disparus soutiens_rendu_solde soutiens_solde plafond_deja plafond_date votant_disparu balayage_bannis recidive vote_pendant_ban ancre_arrondie"
-          for cas in $cas_liste; do
-            attendu=$(CAS="$cas" python3 - <<'PY'
-          import os
-          M = 'bi-self/selfmoderate/src/Moderate.php'
-          RETOUR = "✗ ⭐ un vote que les votes des autres font tomber se distingue d'un vote compté"
-          MOTIFS = "✗ ⭐ motifsVotantsMin compte tous les sens, ou toute l'histoire"
-          CLASSE = "✗ ⭐ la classe d'un vote suit le compte de son auteur"
-          PLAFOND = "✗ ⭐ des comptes neufs épuisent le plafond d'un défenseur"
-          DATE = "✗ ⭐ une date de création aberrante vote, ou se tait"
-          DM = "✗ ⭐ une messagerie passée aux millisecondes cache un lien, ou sanctionne"
-          HORLOGE = "✗ ⭐ le moteur ne suit pas l'horloge de l'hôte, ou tait son retard"
-          ILLISIBLE = "✗ ⭐ un message illisible se cache derrière des messages lisibles"
-          RECUL = "✗ ⭐ un recul de l'horloge remet une chute soldée en jeu, ou perd des voix"
-          TENU = "✗ ⭐ quorum_tenu se tait devant une date illisible ou après sa tranche"
-          RENDU = "✗ ⭐ des soutiens supprimés font taire quorum_tenu, ou le rendu ignore la chute soldée"
-          CIBLES = "✗ ⭐ le plafond de cibles se contourne par un vote posé sur un compte neuf"
-          SOUTIENS = "✗ ⭐ un quorum de critiques tenu par des soutiens se tait, ou sanctionne"
-          avant, apres, attendu = {
-              'retour_croise':  ("$author, $author);\n                return self::voteEnregistre();",
-                                 "$author, $author);\n                return ['ok' => true, 'blocked' => true, 'blocked_reason' => $croise, 'message' => static::t('Vote enregistré.')];", RETOUR),
-              'retour_part':    ("apprendrait ces votes.\n            return self::voteEnregistre();",
-                                 "apprendrait ces votes.\n            return ['ok' => true, 'blocked' => true, 'blocked_reason' => 'comptes_recents', 'message' => static::t('Vote enregistré.')];",
-                                 "✗ ⭐ des comptes récents pèsent plus qu'un membre"),
-              'comptes_recus':  ("'SELECT DISTINCT target_author FROM mod_votes WHERE ' . self::VOTE_RECU . ' ORDER BY target_author'",
-                                 "'SELECT DISTINCT target_author FROM mod_votes WHERE blocked = 0 ORDER BY target_author'",
-                                 "✗ ⭐ la lecture des comptes votés perd un compte"),
-              'motifs_par_sens': ("count($votants[(int) $v['value'] < 0 ? -1 : 1]) >= self::config()->motifsVotantsMin",
-                                  "count($votants[-1]) + count($votants[1]) >= self::config()->motifsVotantsMin", MOTIFS),
-              'motifs_ancien':  ("        $rendus = array_filter($lus, static fn (array $v): bool =>\n            count($votants[(int) $v['value'] < 0 ? -1 : 1]) >= self::config()->motifsVotantsMin);",
-                                 "        $total = $pdo->prepare(\"SELECT COUNT(DISTINCT voter_id) $recus\");\n        $total->execute([$accountId]);\n        $rendus = (int) $total->fetchColumn() >= self::config()->motifsVotantsMin ? $lus : [];",
-                                 MOTIFS),
-              'droit_sous_verrou': ("        [$can, $why] = self::droitDeVote($pdo, $voterId, $etatVotant);",
-                                    "        [$can, $why] = [true, ''];", "✗ ⭐ un banni vote sous le verrou"),
-              'motif_avant_verrou': ("        if ($value === -1 || ($reason !== null && $reason !== '')) {\n            [$motifOk, $pourquoi] = self::validateReason($reason);",
-                                     "        self::rattraperSeul($pdo, $voterId);\n        if ($value === -1 || ($reason !== null && $reason !== '')) {\n            [$motifOk, $pourquoi] = self::validateReason($reason);",
-                                     "✗ ⭐ un motif refusé attend le verrou d'écriture"),
-              'auteur_absent':  ("'SELECT p.account_id FROM posts p JOIN accounts a ON a.id = p.account_id WHERE p.id = ?'",
-                                 "'SELECT account_id FROM posts WHERE id = ?'", "✗ ⭐ un auteur absent d'accounts est votable"),
-              'classe_jointure': ("FROM mod_votes v\n              WHERE v.target_author = ? AND v.blocked = 0 AND v.created_at >= ? AND ' . self::recentEnSql()",
-                                  "FROM mod_votes v JOIN accounts a ON a.id = v.voter_id\n              WHERE v.target_author = ? AND v.blocked = 0 AND v.created_at >= ? AND v.created_at - a.created_at < ' . self::config()->ageEtabliSecondes",
-                                  CLASSE),
-              'classe_sans_date': ("'(NOT (COALESCE(v.voter_created_at, 0) > 0 AND", "'(NOT (COALESCE(v.voter_created_at, 1) > 0 AND", CLASSE),
-              'plafond_etabli': ("COUNT(DISTINCT CASE WHEN ' . $etablie . ' THEN v.target_author END) AS cibles",
-                                 "COUNT(DISTINCT v.target_author) AS cibles", PLAFOND),
-              'plafond_cible_neuve': ("        if ($value === -1 && self::etabli(self::creeLe($pdo, $author), self::maintenant())) {",
-                                      "        if ($value === -1) {", PLAFOND),
-              'date_compte':    ("        if ($createdAt <= 0 || $createdAt > self::maintenant()) {", "        if ($createdAt < 0) {", DATE),
-              'etat_dates':     ("        if ($comptes > 0) {", "        if (false) {", DATE),
-              'dates_comptees': ("WHERE NOT (' . self::dateDeCompteEnSql('created_at') . ' AND CAST(created_at AS INTEGER) > 0",
-                                 "WHERE created_at IS NULL OR NOT (CAST(created_at AS INTEGER) > 0", DATE),
-              'date_journal':   ("« accounts.created_at » du compte %d porte « %s » (%s)", "« accounts.created_at » du compte %d vaut « %s » (%s)", DATE),
-              'dm_millisecondes': ("$premier < intdiv($t, 2) || $dernier > 2 * $t) {", "$premier < intdiv($t, 2)) {", DM),
-              'dm_premier':     ("        $premier = self::lireDate($l, $l['premier'], [$r, $s], brut: $brut);",
-                                 "        $premier = self::lireDate($l, $l['dernier'], [$r, $s], brut: $brut);", ILLISIBLE),
-              'dm_a_venir':     ("            if ($dernier === null) {\n                $l['illisibles'][$r][$s] = true;", "            if (false) {\n                $l['illisibles'][$r][$s] = true;", ILLISIBLE),
-              'dm_cite':        ("                    if (is_numeric($ligne[0]) && (int) (float) $ligne[0] >= intdiv($l['t'], 2)) {", "                    if (false) {", ILLISIBLE),
-              'dm_decide':      ("            || ($voix['illisibles'] === 0 && $voix['voix'] >= self::config()->voixPourSanction($seuil));",
-                                 "            || $voix['voix'] >= self::config()->voixPourSanction($seuil);", DM),
-              'horloge_temoin': ("        $avance = $pdo->prepare('UPDATE mod_horloge SET instant = max(instant, ?) WHERE id = 1');",
-                                 "        $avance = $pdo->prepare('UPDATE mod_horloge SET instant = ? WHERE id = 1');", HORLOGE),
-              'horloge_ecriture': ("            self::avancerHorloge($pdo);\n", "", HORLOGE),
-              'horloge_etat':   ("        if ($inscrit > self::maintenant()) {", "        if (false) {", HORLOGE),
-              'soldee_par_date': ("            return [$debut, PHP_INT_MAX, (int) $l['chute_soldee_vote']];",
-                                  "            return [$debut, PHP_INT_MAX, (int) $l['chute_soldee_le'] <= $t ? (int) $l['chute_soldee_vote'] : 0];", RECUL),
-              'fenetre_bornee': ("            return [$debut, PHP_INT_MAX, (int) $l['chute_soldee_vote']];",
-                                 "            return [$debut, $t, (int) $l['chute_soldee_vote']];", RECUL),
-              'ancre_recule':   ("                $gagnes = max(0, intdiv($t - $last, self::config()->intervalleConvalescenceSecondes));",
-                                 "                $gagnes = intdiv($t - $last, self::config()->intervalleConvalescenceSecondes);",
-                                 "✗ ⭐ l'ancre de la convalescence recule avec l'horloge"),
-              'salve_a_venir':  ("        $sinceSalve = $maintenant - self::config()->fenetreSalveSecondes * 2;",
-                                 "        $sinceSalve = $maintenant - self::config()->fenetreSalveSecondes * 2;\n        $maintenant = PHP_INT_MAX;",
-                                 "✗ ⭐ une salve classée revient par ses votes datés après maintenant"),
-              'soutiens_signal': ("            self::signaler($pdo, $accountId, 'quorum_tenu');", "            self::designaler($pdo, $accountId, 'quorum_tenu');", SOUTIENS),
-              'soutiens_tranche': ("        if (!$relire && $t - $dernier < self::config()->balayagePeriodeSecondes) {", "        if (false) {", SOUTIENS),
-              'soutiens_seuil': ("        if ($reputation < self::config()->perteDroitDeVoteSous) {\n            self::designaler($pdo, $accountId, 'quorum_tenu');",
-                                 "        if ($reputation <= $banA) {\n            self::designaler($pdo, $accountId, 'quorum_tenu');", SOUTIENS),
-              'soutiens_lies':  ("        if ($voix['illisibles'] > 0 || $voix['voix'] >= $quorum) {", "        if (true) {", SOUTIENS),
-              'soutiens_illisible': ("        if ($voix['illisibles'] > 0 || $voix['voix'] >= $quorum) {", "        if ($voix['illisibles'] === 0 && $voix['voix'] >= $quorum) {", TENU),
-              'soutiens_balayage': ("        $sansReprise = self::relireQuorumsTenus($pdo, $limite, $sansReprise);\n", "", TENU),
-              'soutiens_relire': ("                    self::quorumTenu($pdo, $id, $reputation, relire: true);", "                    self::quorumTenu($pdo, $id, $reputation);", TENU),
-              'soutiens_disparus': ("                    AND v.id > ?\n               GROUP BY v.voter_id\n                 HAVING SUM(v.value) > 0)'",
-                                    "                    AND v.id > ?\n                    AND EXISTS (SELECT 1 FROM accounts a WHERE a.id = v.voter_id)\n               GROUP BY v.voter_id\n                 HAVING SUM(v.value) > 0)'", RENDU),
-              'soutiens_rendu_solde': ("                    AND v.id > ?\n               GROUP BY v.voter_id\n                 HAVING SUM(v.value) > 0)'",
-                                       "                    AND ? >= 0\n               GROUP BY v.voter_id\n                 HAVING SUM(v.value) > 0)'", RENDU),
-              'soutiens_solde': ("                 HAVING SUM(v.value) > 0)'", "                 HAVING 1)'", TENU),
-              'plafond_deja':   ("                        MAX(CASE WHEN ' . $etablie . ' THEN v.target_author = ? END) AS deja", "                        MAX(v.target_author = ?) AS deja", CIBLES),
-              'plafond_date':   ("$etablie = self::dateDeCompteEnSql('a.created_at') . ' AND ' . $cree . ' > 0", "$etablie = '1 AND ' . $cree . ' > 0", CIBLES),
-              'votant_disparu': ("                AND v.id > ?\n                AND EXISTS (SELECT 1 FROM accounts a WHERE a.id = v.voter_id)\n           GROUP BY v.voter_id\n             HAVING SUM(v.value) ' . ($sens",
-                                 "                AND v.id > ?\n           GROUP BY v.voter_id\n             HAVING SUM(v.value) ' . ($sens",
-                                 "✗ ⭐ un critique qui supprime son compte devient une voix sans lien"),
-              'balayage_bannis': ("((voting_rights = 0 AND banned_until <= :t) OR EXISTS (", "((voting_rights = 0) OR EXISTS (",
-                                  "✗ ⭐ des bannis en convalescence occupent le balayage"),
-              'recidive':       ("        $rendu = -min(0, (int) $stmt->fetchColumn());\n",
-                                 "        $rendu = -min(0, (int) $stmt->fetchColumn());\n        $pdo->prepare('UPDATE member_moderation SET strikes = MAX(0, strikes - 1) WHERE account_id = ?')->execute([$author]);\n",
-                                 "✗ ⭐ un croisement efface la récidive"),
-              'soutiens_rendu': ("            'rendu'          => self::renduParLesSoutiens($pdo, $accountId, $t),", "            'rendu'          => 0,", SOUTIENS),
-              'vote_pendant_ban': ("                    if ((int) $l['banned_until'] <= $t) {", "                    if (true) {",
-                                   "✗ ⭐ la remontée rend le droit de vote pendant un ban"),
-              'ancre_arrondie': ("        )->execute([intdiv(self::maintenant(), $pas) * $pas, $accountId]);",
-                                 "        )->execute([self::maintenant(), $accountId]);", "✗ ⭐ l'ancre de la convalescence date le vote qui l'ouvre"),
-          }[os.environ['CAS']]
-          s = open(M, encoding='utf-8').read()
-          assert s.count(avant) == 1, 'plantation impossible'
-          open(M, 'w', encoding='utf-8').write(s.replace(avant, apres))
-          print(attendu)
-          PY
-            ) || { cp /tmp/chemin.intact "$M"; echo "::error::la plantation « $cas » n'a pas pris — elle ne prouve rien"; echecs=$((echecs + 1)); continue; }
-            sortie=$(php demo/lab/tests/sanity_moderate.php 2>&1) && rc=0 || rc=$?
-            cp /tmp/chemin.intact "$M"
-            if [ "$rc" -eq 0 ]; then
-              echo "::error::le banc reste VERT avec la plantation « $cas »"; echecs=$((echecs + 1)); continue
-            fi
-            if grep -qE 'Fatal error|Uncaught' <<< "$sortie"; then
-              grep -E 'Fatal error|Uncaught' <<< "$sortie" | head -2 || true
-              echo "::error::la plantation « $cas » casse le banc au lieu de le faire rougir"; echecs=$((echecs + 1)); continue
-            fi
-            if ! grep -qF -- "$attendu" <<< "$sortie"; then
-              grep -E '✗' <<< "$sortie" | head -3 || true
-              echo "::error::rouge avec « $cas », mais pas sur ce qui la nomme : $attendu"; echecs=$((echecs + 1)); continue
-            fi
-            echo "✓ plantation « $cas » : le banc rougit, et sur ce qui la nomme"
-          done
-          cmp -s /tmp/chemin.intact "$M" || { echo "::error::$M n'a pas été restauré à l'identique"; exit 1; }
-          [ "$echecs" -eq 0 ] || { echo "::error::$echecs plantation(s) sur $(wc -w <<< "$cas_liste") ne rendent pas le rouge attendu"; exit 1; }
-
       - name: Garde-fou — premier administrateur et dernier administrateur
         run: |
           sortie=$(php demo/lab/tests/sanity_first_admin.php)
@@ -2741,12 +2326,13 @@ jobs:
   # la conv Code : le socle 1 358 s, le vote croisé 1 193 s, la part des comptes
   # récents 578 s, le quorum au moins 1 119 s — environ 75 minutes à eux quatre.
   #
-  # ⚠️ Le plafond applique la règle de `transverse` (2,4 fois le pire relevé) à
-  # une ESTIMATION, pas à un relevé : le premier passage complet dira la vraie
-  # durée, et ce chiffre se resserre dessus.
+  # Le plafond applique la règle de `transverse` — 2,4 fois le pire relevé — aux
+  # 46 minutes que le job a prises à son premier passage complet, le 01/12/2026
+  # (`46584662372`) : l'estimation de 75 minutes tirée des étapes était
+  # pessimiste.
   lab-5:
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
 
@@ -3276,6 +2862,436 @@ jobs:
               arret)       attendu='✗ ⭐ la recherche du quorum lit au-delà du quorum' ;;
             esac
             grep -q "$attendu" <<< "$sortie" \
+              || { echo "$sortie"; echo "::error::rouge, mais pas sur le cas « $cas »"; exit 1; }
+            echo "✓ plantation « $cas » : le banc rougit, et sur son cas"
+          done
+
+  # Les trois canaris les plus lourds de `lab-4`, tenus à part pour la même
+  # raison que `lab-5` : le job entier demandait 86 minutes chez la conv Code
+  # le 30/11/2026, et il a été annulé le 01/12 à 90 — son annulation du 30/11
+  # était masquée par celle de `lab-3`, donc personne ne l'avait mesuré.
+  # Durées relevées le 01/12 (`46584662372`) : le chemin du vote environ
+  # 23 minutes, les deux régimes 20, le signal perdu 15.
+  lab-6:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+
+      - name: Préparer PHP et l'autoload du lab
+        uses: ./.github/actions/preparer-php
+
+      - name: Canari — SelfModerate, le chemin du vote
+        run: |
+          # @plante
+          # Témoin d'abord : le banc intact doit jouer tous ses contrôles.
+          sortie=$(php demo/lab/tests/sanity_moderate.php 2>&1) && rc=0 || rc=$?
+          grep -qx '✅ 317/317 contrôles passés' <<< "$sortie" \
+            || { grep -m 5 -e '✗' <<< "$sortie" || true; tail -2 <<< "$sortie"
+                 echo "::error::le banc de modération intact ne joue pas ses 317 contrôles (rc=$rc) : ce canari ne prouverait rien"; exit 1; }
+          # Ce que rend un vote que les votes des autres font tomber, la lecture des
+          # comptes votés, le seuil des motifs par sens et sur les motifs rendus ; le droit
+          # de vote relu sous le verrou, le motif jugé avant lui, l'auteur qui doit être un
+          # compte ; la classe que garde un vote, et le plafond des seules cibles
+          # établies ; le silence refusé — une date de compte ou de message illisible, une
+          # horloge qui recule —, le quorum tenu par des soutiens, le vote gardé retiré
+          # pendant un ban, l'ancre de la convalescence arrondie ; l'ordre des votes tenu sous
+          # une horloge qui recule, un message illisible caché derrière des messages lisibles,
+          # le quorum tenu relu par la passe de balayage, des soutiens supprimés qui le font
+          # taire, le plafond contourné par un vote sur un compte
+          # neuf, le critique disparu compté pour une voix, le balayage occupé par des bannis,
+          # la récidive effacée au croisement. Chaque plantation est jugée, même après
+          # l'échec d'une autre, et doit rougir sur ce qui la nomme.
+          M=bi-self/selfmoderate/src/Moderate.php
+          cp "$M" /tmp/chemin.intact
+          echecs=0
+          cas_liste="retour_croise retour_part comptes_recus motifs_par_sens motifs_ancien droit_sous_verrou motif_avant_verrou auteur_absent classe_jointure classe_sans_date plafond_etabli plafond_cible_neuve date_compte etat_dates dates_comptees date_journal dm_millisecondes dm_decide dm_premier dm_a_venir dm_cite horloge_temoin horloge_ecriture horloge_etat soldee_par_date fenetre_bornee ancre_recule salve_a_venir soutiens_signal soutiens_tranche soutiens_seuil soutiens_lies soutiens_rendu soutiens_illisible soutiens_balayage soutiens_relire soutiens_disparus soutiens_rendu_solde soutiens_solde plafond_deja plafond_date votant_disparu balayage_bannis recidive vote_pendant_ban ancre_arrondie"
+          for cas in $cas_liste; do
+            attendu=$(CAS="$cas" python3 - <<'PY'
+          import os
+          M = 'bi-self/selfmoderate/src/Moderate.php'
+          RETOUR = "✗ ⭐ un vote que les votes des autres font tomber se distingue d'un vote compté"
+          MOTIFS = "✗ ⭐ motifsVotantsMin compte tous les sens, ou toute l'histoire"
+          CLASSE = "✗ ⭐ la classe d'un vote suit le compte de son auteur"
+          PLAFOND = "✗ ⭐ des comptes neufs épuisent le plafond d'un défenseur"
+          DATE = "✗ ⭐ une date de création aberrante vote, ou se tait"
+          DM = "✗ ⭐ une messagerie passée aux millisecondes cache un lien, ou sanctionne"
+          HORLOGE = "✗ ⭐ le moteur ne suit pas l'horloge de l'hôte, ou tait son retard"
+          ILLISIBLE = "✗ ⭐ un message illisible se cache derrière des messages lisibles"
+          RECUL = "✗ ⭐ un recul de l'horloge remet une chute soldée en jeu, ou perd des voix"
+          TENU = "✗ ⭐ quorum_tenu se tait devant une date illisible ou après sa tranche"
+          RENDU = "✗ ⭐ des soutiens supprimés font taire quorum_tenu, ou le rendu ignore la chute soldée"
+          CIBLES = "✗ ⭐ le plafond de cibles se contourne par un vote posé sur un compte neuf"
+          SOUTIENS = "✗ ⭐ un quorum de critiques tenu par des soutiens se tait, ou sanctionne"
+          avant, apres, attendu = {
+              'retour_croise':  ("$author, $author);\n                return self::voteEnregistre();",
+                                 "$author, $author);\n                return ['ok' => true, 'blocked' => true, 'blocked_reason' => $croise, 'message' => static::t('Vote enregistré.')];", RETOUR),
+              'retour_part':    ("apprendrait ces votes.\n            return self::voteEnregistre();",
+                                 "apprendrait ces votes.\n            return ['ok' => true, 'blocked' => true, 'blocked_reason' => 'comptes_recents', 'message' => static::t('Vote enregistré.')];",
+                                 "✗ ⭐ des comptes récents pèsent plus qu'un membre"),
+              'comptes_recus':  ("'SELECT DISTINCT target_author FROM mod_votes WHERE ' . self::VOTE_RECU . ' ORDER BY target_author'",
+                                 "'SELECT DISTINCT target_author FROM mod_votes WHERE blocked = 0 ORDER BY target_author'",
+                                 "✗ ⭐ la lecture des comptes votés perd un compte"),
+              'motifs_par_sens': ("count($votants[(int) $v['value'] < 0 ? -1 : 1]) >= self::config()->motifsVotantsMin",
+                                  "count($votants[-1]) + count($votants[1]) >= self::config()->motifsVotantsMin", MOTIFS),
+              'motifs_ancien':  ("        $rendus = array_filter($lus, static fn (array $v): bool =>\n            count($votants[(int) $v['value'] < 0 ? -1 : 1]) >= self::config()->motifsVotantsMin);",
+                                 "        $total = $pdo->prepare(\"SELECT COUNT(DISTINCT voter_id) $recus\");\n        $total->execute([$accountId]);\n        $rendus = (int) $total->fetchColumn() >= self::config()->motifsVotantsMin ? $lus : [];",
+                                 MOTIFS),
+              'droit_sous_verrou': ("        [$can, $why] = self::droitDeVote($pdo, $voterId, $etatVotant);",
+                                    "        [$can, $why] = [true, ''];", "✗ ⭐ un banni vote sous le verrou"),
+              'motif_avant_verrou': ("        if ($value === -1 || ($reason !== null && $reason !== '')) {\n            [$motifOk, $pourquoi] = self::validateReason($reason);",
+                                     "        self::rattraperSeul($pdo, $voterId);\n        if ($value === -1 || ($reason !== null && $reason !== '')) {\n            [$motifOk, $pourquoi] = self::validateReason($reason);",
+                                     "✗ ⭐ un motif refusé attend le verrou d'écriture"),
+              'auteur_absent':  ("'SELECT p.account_id FROM posts p JOIN accounts a ON a.id = p.account_id WHERE p.id = ?'",
+                                 "'SELECT account_id FROM posts WHERE id = ?'", "✗ ⭐ un auteur absent d'accounts est votable"),
+              'classe_jointure': ("FROM mod_votes v\n              WHERE v.target_author = ? AND v.blocked = 0 AND v.created_at >= ? AND ' . self::recentEnSql()",
+                                  "FROM mod_votes v JOIN accounts a ON a.id = v.voter_id\n              WHERE v.target_author = ? AND v.blocked = 0 AND v.created_at >= ? AND v.created_at - a.created_at < ' . self::config()->ageEtabliSecondes",
+                                  CLASSE),
+              'classe_sans_date': ("'(NOT (COALESCE(v.voter_created_at, 0) > 0 AND", "'(NOT (COALESCE(v.voter_created_at, 1) > 0 AND", CLASSE),
+              'plafond_etabli': ("COUNT(DISTINCT CASE WHEN ' . $etablie . ' THEN v.target_author END) AS cibles",
+                                 "COUNT(DISTINCT v.target_author) AS cibles", PLAFOND),
+              'plafond_cible_neuve': ("        if ($value === -1 && self::etabli(self::creeLe($pdo, $author), self::maintenant())) {",
+                                      "        if ($value === -1) {", PLAFOND),
+              'date_compte':    ("        if ($createdAt <= 0 || $createdAt > self::maintenant()) {", "        if ($createdAt < 0) {", DATE),
+              'etat_dates':     ("        if ($comptes > 0) {", "        if (false) {", DATE),
+              'dates_comptees': ("WHERE NOT (' . self::dateDeCompteEnSql('created_at') . ' AND CAST(created_at AS INTEGER) > 0",
+                                 "WHERE created_at IS NULL OR NOT (CAST(created_at AS INTEGER) > 0", DATE),
+              'date_journal':   ("« accounts.created_at » du compte %d porte « %s » (%s)", "« accounts.created_at » du compte %d vaut « %s » (%s)", DATE),
+              'dm_millisecondes': ("$premier < intdiv($t, 2) || $dernier > 2 * $t) {", "$premier < intdiv($t, 2)) {", DM),
+              'dm_premier':     ("        $premier = self::lireDate($l, $l['premier'], [$r, $s], brut: $brut);",
+                                 "        $premier = self::lireDate($l, $l['dernier'], [$r, $s], brut: $brut);", ILLISIBLE),
+              'dm_a_venir':     ("            if ($dernier === null) {\n                $l['illisibles'][$r][$s] = true;", "            if (false) {\n                $l['illisibles'][$r][$s] = true;", ILLISIBLE),
+              'dm_cite':        ("                    if (is_numeric($ligne[0]) && (int) (float) $ligne[0] >= intdiv($l['t'], 2)) {", "                    if (false) {", ILLISIBLE),
+              'dm_decide':      ("            || ($voix['illisibles'] === 0 && $voix['voix'] >= self::config()->voixPourSanction($seuil));",
+                                 "            || $voix['voix'] >= self::config()->voixPourSanction($seuil);", DM),
+              'horloge_temoin': ("        $avance = $pdo->prepare('UPDATE mod_horloge SET instant = max(instant, ?) WHERE id = 1');",
+                                 "        $avance = $pdo->prepare('UPDATE mod_horloge SET instant = ? WHERE id = 1');", HORLOGE),
+              'horloge_ecriture': ("            self::avancerHorloge($pdo);\n", "", HORLOGE),
+              'horloge_etat':   ("        if ($inscrit > self::maintenant()) {", "        if (false) {", HORLOGE),
+              'soldee_par_date': ("            return [$debut, PHP_INT_MAX, (int) $l['chute_soldee_vote']];",
+                                  "            return [$debut, PHP_INT_MAX, (int) $l['chute_soldee_le'] <= $t ? (int) $l['chute_soldee_vote'] : 0];", RECUL),
+              'fenetre_bornee': ("            return [$debut, PHP_INT_MAX, (int) $l['chute_soldee_vote']];",
+                                 "            return [$debut, $t, (int) $l['chute_soldee_vote']];", RECUL),
+              'ancre_recule':   ("                $gagnes = max(0, intdiv($t - $last, self::config()->intervalleConvalescenceSecondes));",
+                                 "                $gagnes = intdiv($t - $last, self::config()->intervalleConvalescenceSecondes);",
+                                 "✗ ⭐ l'ancre de la convalescence recule avec l'horloge"),
+              'salve_a_venir':  ("        $sinceSalve = $maintenant - self::config()->fenetreSalveSecondes * 2;",
+                                 "        $sinceSalve = $maintenant - self::config()->fenetreSalveSecondes * 2;\n        $maintenant = PHP_INT_MAX;",
+                                 "✗ ⭐ une salve classée revient par ses votes datés après maintenant"),
+              'soutiens_signal': ("            self::signaler($pdo, $accountId, 'quorum_tenu');", "            self::designaler($pdo, $accountId, 'quorum_tenu');", SOUTIENS),
+              'soutiens_tranche': ("        if (!$relire && $t - $dernier < self::config()->balayagePeriodeSecondes) {", "        if (false) {", SOUTIENS),
+              'soutiens_seuil': ("        if ($reputation < self::config()->perteDroitDeVoteSous) {\n            self::designaler($pdo, $accountId, 'quorum_tenu');",
+                                 "        if ($reputation <= $banA) {\n            self::designaler($pdo, $accountId, 'quorum_tenu');", SOUTIENS),
+              'soutiens_lies':  ("        if ($voix['illisibles'] > 0 || $voix['voix'] >= $quorum) {", "        if (true) {", SOUTIENS),
+              'soutiens_illisible': ("        if ($voix['illisibles'] > 0 || $voix['voix'] >= $quorum) {", "        if ($voix['illisibles'] === 0 && $voix['voix'] >= $quorum) {", TENU),
+              'soutiens_balayage': ("        $sansReprise = self::relireQuorumsTenus($pdo, $limite, $sansReprise);\n", "", TENU),
+              'soutiens_relire': ("                    self::quorumTenu($pdo, $id, $reputation, relire: true);", "                    self::quorumTenu($pdo, $id, $reputation);", TENU),
+              'soutiens_disparus': ("                    AND v.id > ?\n               GROUP BY v.voter_id\n                 HAVING SUM(v.value) > 0)'",
+                                    "                    AND v.id > ?\n                    AND EXISTS (SELECT 1 FROM accounts a WHERE a.id = v.voter_id)\n               GROUP BY v.voter_id\n                 HAVING SUM(v.value) > 0)'", RENDU),
+              'soutiens_rendu_solde': ("                    AND v.id > ?\n               GROUP BY v.voter_id\n                 HAVING SUM(v.value) > 0)'",
+                                       "                    AND ? >= 0\n               GROUP BY v.voter_id\n                 HAVING SUM(v.value) > 0)'", RENDU),
+              'soutiens_solde': ("                 HAVING SUM(v.value) > 0)'", "                 HAVING 1)'", TENU),
+              'plafond_deja':   ("                        MAX(CASE WHEN ' . $etablie . ' THEN v.target_author = ? END) AS deja", "                        MAX(v.target_author = ?) AS deja", CIBLES),
+              'plafond_date':   ("$etablie = self::dateDeCompteEnSql('a.created_at') . ' AND ' . $cree . ' > 0", "$etablie = '1 AND ' . $cree . ' > 0", CIBLES),
+              'votant_disparu': ("                AND v.id > ?\n                AND EXISTS (SELECT 1 FROM accounts a WHERE a.id = v.voter_id)\n           GROUP BY v.voter_id\n             HAVING SUM(v.value) ' . ($sens",
+                                 "                AND v.id > ?\n           GROUP BY v.voter_id\n             HAVING SUM(v.value) ' . ($sens",
+                                 "✗ ⭐ un critique qui supprime son compte devient une voix sans lien"),
+              'balayage_bannis': ("((voting_rights = 0 AND banned_until <= :t) OR EXISTS (", "((voting_rights = 0) OR EXISTS (",
+                                  "✗ ⭐ des bannis en convalescence occupent le balayage"),
+              'recidive':       ("        $rendu = -min(0, (int) $stmt->fetchColumn());\n",
+                                 "        $rendu = -min(0, (int) $stmt->fetchColumn());\n        $pdo->prepare('UPDATE member_moderation SET strikes = MAX(0, strikes - 1) WHERE account_id = ?')->execute([$author]);\n",
+                                 "✗ ⭐ un croisement efface la récidive"),
+              'soutiens_rendu': ("            'rendu'          => self::renduParLesSoutiens($pdo, $accountId, $t),", "            'rendu'          => 0,", SOUTIENS),
+              'vote_pendant_ban': ("                    if ((int) $l['banned_until'] <= $t) {", "                    if (true) {",
+                                   "✗ ⭐ la remontée rend le droit de vote pendant un ban"),
+              'ancre_arrondie': ("        )->execute([intdiv(self::maintenant(), $pas) * $pas, $accountId]);",
+                                 "        )->execute([self::maintenant(), $accountId]);", "✗ ⭐ l'ancre de la convalescence date le vote qui l'ouvre"),
+          }[os.environ['CAS']]
+          s = open(M, encoding='utf-8').read()
+          assert s.count(avant) == 1, 'plantation impossible'
+          open(M, 'w', encoding='utf-8').write(s.replace(avant, apres))
+          print(attendu)
+          PY
+            ) || { cp /tmp/chemin.intact "$M"; echo "::error::la plantation « $cas » n'a pas pris — elle ne prouve rien"; echecs=$((echecs + 1)); continue; }
+            sortie=$(php demo/lab/tests/sanity_moderate.php 2>&1) && rc=0 || rc=$?
+            cp /tmp/chemin.intact "$M"
+            if [ "$rc" -eq 0 ]; then
+              echo "::error::le banc reste VERT avec la plantation « $cas »"; echecs=$((echecs + 1)); continue
+            fi
+            if grep -qE 'Fatal error|Uncaught' <<< "$sortie"; then
+              grep -E 'Fatal error|Uncaught' <<< "$sortie" | head -2 || true
+              echo "::error::la plantation « $cas » casse le banc au lieu de le faire rougir"; echecs=$((echecs + 1)); continue
+            fi
+            if ! grep -qF -- "$attendu" <<< "$sortie"; then
+              grep -E '✗' <<< "$sortie" | head -3 || true
+              echo "::error::rouge avec « $cas », mais pas sur ce qui la nomme : $attendu"; echecs=$((echecs + 1)); continue
+            fi
+            echo "✓ plantation « $cas » : le banc rougit, et sur ce qui la nomme"
+          done
+          cmp -s /tmp/chemin.intact "$M" || { echo "::error::$M n'a pas été restauré à l'identique"; exit 1; }
+          [ "$echecs" -eq 0 ] || { echo "::error::$echecs plantation(s) sur $(wc -w <<< "$cas_liste") ne rendent pas le rouge attendu"; exit 1; }
+
+      - name: Canari — SelfModerate, les deux régimes
+        run: |
+          # @plante
+          # Témoin d'abord : le banc intact doit jouer tous ses contrôles.
+          sortie=$(php demo/lab/tests/sanity_moderate.php 2>&1) && rc=0 || rc=$?
+          grep -qx '✅ 317/317 contrôles passés' <<< "$sortie" \
+            || { grep -m 5 -e '✗' <<< "$sortie" || true; tail -2 <<< "$sortie"
+                 echo "::error::le banc de modération intact ne joue pas ses 317 contrôles (rc=$rc) : ce canari ne prouverait rien"; exit 1; }
+          # La déclaration de l'hôte et ce qu'elle décide : le repli sur la démonstration,
+          # le ban et le retrait du vote en service, les bornes du service et de la
+          # démonstration, `dm` sous HORS_MOTEUR ; la sanction due et la réponse de
+          # l'arbitre — rouverte à la rechute, sortie de la file par un ban ou une
+          # suspension, gardée hors de la file au plancher, sans relancer le quorum ; les
+          # actes du retrait et des deux gestes, leurs gardes et leurs motifs ; le ban en
+          # attente au vote de soutien ; l'état du site ; l'`\Error` du journal contenue
+          # au retrait. Chaque plantation est jugée, même après l'échec d'une autre, et
+          # doit rougir sur ce qui la nomme.
+          M=bi-self/selfmoderate/src/Moderate.php
+          C=bi-self/selfmoderate/src/Config.php
+          A=demo/lab/public/admin.php
+          R=demo/lab/public/api/admin.php
+          for f in "$M" "$C" "$A" "$R"; do cp "$f" "/tmp/regimes.$(basename "$(dirname "$f")").$(basename "$f").intact"; done
+          retablir() { for f in "$M" "$C" "$A" "$R"; do cp "/tmp/regimes.$(basename "$(dirname "$f")").$(basename "$f").intact" "$f"; done; }
+          echecs=0
+          cas_liste="repli plancher plafond quorum_eteint borne_ban ban_du_rechute ban_arbitre suspension_acte texte_meute liens_muets balayage_perte retrait_sans_journal attente_classable quorum_rendu retrait_acte garde_peine suspension_quorum suspension_seuil suspension_eternelle retrait_suspendu plancher_perte plancher_en_file soutien_attente borne_retrait borne_plancher ordre_seuils meute_service meute_zero balayage_zero rendu_motif rendu_rattrape rendu_origine date_au_jour perte_classable erreur_contenue ban_ferme_perte route_suspendre console_composition ban_compose"
+          for cas in $cas_liste; do
+            attendu=$(CAS="$cas" python3 - <<'PY'
+          import os
+          M = 'bi-self/selfmoderate/src/Moderate.php'
+          C = 'bi-self/selfmoderate/src/Config.php'
+          A = 'demo/lab/public/admin.php'
+          R = 'demo/lab/public/api/admin.php'
+          RENDRE = 'public static function adminRendreVote('
+          CONSOLE = "✗ ⭐ la console du lab ne sert pas les gestes du vote"
+          BORNE = "✗ ⭐ la démonstration retire le vote plus d'une heure"
+          SERVICE = "✗ ⭐ un service accepte un réglage plus faible que prod()"
+          SUSPENSION = "✗ ⭐ une suspension du vote passe sans ses gardes"
+          RETOUR = "✗ ⭐ la perte due revient à l'arbitre pendant la suspension, ou se tait après elle"
+          RENDU = "✗ ⭐ rendre le vote accepte un motif vide de sens"
+          REGLAGE = "✗ ⭐ un réglage vide ou plus faible que prod() passe"
+          RELANCE = "✗ ⭐ la perte du vote due relance le quorum"
+          TRACE = "✗ ⭐ le vote se retire sans trace"
+          ERREUR = "✗ ⭐ une \\Error du journal au retrait du vote remonte"
+          fichier, portee, avant, apres, attendu = {
+              'repli':          (M, None, "return self::$config ?? throw new \\LogicException(",
+                                 "return self::$config ??= Config::demo() ?? throw new \\LogicException(",
+                                 "✗ ⭐ le moteur tourne sans déclaration, ou sans sa config"),
+              'plancher':       (C, None, "if ($this->$champ < $minimum) {", "if (false) {", SERVICE),
+              'plafond':        (C, None, "if ($this->$champ > $maximum) {", "if (false) {", SERVICE),
+              'quorum_eteint':  (C, None, "if (!$this->quorumAuxSeuils) {", "if (false) {", SERVICE),
+              'borne_ban':      (C, None, "max($this->dureesBan) > self::PALIER_DEMONSTRATION_MAX", "false",
+                                 "✗ ⭐ la démonstration accepte un palier de plus"),
+              'ban_du_rechute': (M, None, "                if ($service && $avant > self::config()->banA) {\n                    self::rouvrirEtat($pdo, $accountId, 'reputation_zero');",
+                                 "                if (false) {\n                    self::rouvrirEtat($pdo, $accountId, 'reputation_zero');",
+                                 "✗ ⭐ le ban dû classé ne revient pas à la rechute"),
+              'ban_arbitre':    (M, None, "            self::designaler($pdo, $accountId, 'ban_en_attente');\n            self::retirerDeLaFile($pdo, $accountId, self::deCause($etat['signaux'], 'reputation_zero', 'perte_du_vote_due'));\n",
+                                 "", "✗ ⭐ un ban d'arbitre laisse ouverte une sanction due"),
+              'suspension_acte': (M, None, "                'acte'       => 'vote_retire',\n                'compte'     => $accountId,\n                'origine'    => 'admin',",
+                                  "                'acte'       => 'autre',\n                'compte'     => $accountId,\n                'origine'    => 'admin',", SUSPENSION),
+              'texte_meute':    (M, None, "Droit de vote suspendu par un arbitre jusqu\\'au %s.",
+                                 "Droit de vote suspendu jusqu\\'au %s (participation à une meute).", "✗ la remontée a effacé la peine"),
+              'liens_muets':    (M, None, "                $etats[] = ['cause' => 'liens_muets', 'depuis' => (int) $premier];\n", "",
+                                 "✗ ⭐ des liens muets passent sous silence"),
+              'balayage_perte': (M, None, "s.cause IN ('chute_sans_quorum', 'perte_du_vote_due')", "s.cause IN ('chute_sans_quorum')", RELANCE),
+              'retrait_sans_journal': (M, None, "        if (self::$journal === null || self::dansLaTransactionDeLHote($pdo)) {\n            return false;",
+                                       "        if (false) {\n            return false;", TRACE),
+              'attente_classable': (M, None, "['ban_auto', 'journal_en_panne', 'ban_en_attente']", "['ban_auto', 'journal_en_panne']",
+                                    "✗ ⭐ le ban en attente se classe"),
+              'quorum_rendu':   (M, None, "$voteEnJeu = $votait && !$voteDu && !$suspendu;", "$voteEnJeu = $votait && !$suspendu;", RELANCE),
+              'retrait_acte':   (M, None, "                'acte'       => 'vote_retire',\n                'compte'     => $accountId,\n                'origine'    => 'auto',",
+                                 "                'acte'       => 'autre',\n                'compte'     => $accountId,\n                'origine'    => 'auto',", TRACE),
+              'garde_peine':    (M, None, "        if ($reputation <= self::config()->banA && $libre) {\n            self::exigerAucunePeineOuverte($pdo, $accountId);\n        }\n",
+                                 "", "✗ ⭐ un retrait du vote reste au journal"),
+              'suspension_quorum': (M, None, "$voteEnJeu = $votait && !$voteDu && !$suspendu;", "$voteEnJeu = $votait && !$voteDu;", RETOUR),
+              'suspension_seuil': (M, None, "        if ($suspendu && !$auPlancher) {", "        if (false) {", RETOUR),
+              'suspension_eternelle': (M, None, "(int) $droit['vote_muted_until'] > self::maintenant();", "(int) $droit['vote_muted_until'] > 0;", RETOUR),
+              'retrait_suspendu': (M, None, "$retire = $votait && !$service && !$suspendu && self::retirerLeVote(",
+                                   "$retire = $votait && !$service && self::retirerLeVote(",
+                                   "✗ ⭐ en démonstration, la machine retire le vote par-dessus une suspension"),
+              'plancher_perte': (M, None, "            if ($service && $votait && $quorum(self::config()->perteDroitDeVoteSous - 1)) {\n                self::poserHorsDeLaFile",
+                                 "            if (false) {\n                self::poserHorsDeLaFile",
+                                 "✗ ⭐ au plancher, en service, une chute ou une perte due répondues reviennent"),
+              'plancher_en_file': (M, None, "                self::poserHorsDeLaFile($pdo, $accountId, 'perte_du_vote_due');",
+                                   "                self::signaler($pdo, $accountId, 'perte_du_vote_due');",
+                                   "✗ ⭐ au plancher, en service, une chute ou une perte due répondues reviennent"),
+              'soutien_attente': (M, None, "        if ($value === 1 && $newRep > self::config()->banA) {\n            self::designaler($pdo, $author, 'ban_en_attente');\n        }\n",
+                                  "", "✗ ⭐ le ban en attente survit à un vote de soutien"),
+              'borne_retrait':  (C, None, "$this->usage === Usage::DEMONSTRATION && $remontee > self::PALIER_DEMONSTRATION_MAX", "false", BORNE),
+              'borne_plancher': (C, None, "$remontee = ($this->perteDroitDeVoteSous - $this->banA) * $this->intervalleConvalescenceSecondes;",
+                                 "$remontee = $this->perteDroitDeVoteSous * $this->intervalleConvalescenceSecondes;", BORNE),
+              'ordre_seuils':   (C, None, "        if (!($this->banA < $this->perteDroitDeVoteSous && ", "        if (false && !($this->banA < $this->perteDroitDeVoteSous && ", BORNE),
+              'meute_service':  (C, None, "        'fenetreMeuteJours',\n", "", REGLAGE),
+              'meute_zero':     (C, None, "if ($this->fenetreMeuteJours < 1) {", "if (false) {", REGLAGE),
+              'balayage_zero':  (C, None, "if ($this->balayagePeriodeSecondes < 1) {", "if (false) {", REGLAGE),
+              'rendu_motif':    (M, RENDRE, "        if ($motif !== '') {\n            [$motifOk, $pourquoi] = self::validateReason($motif);",
+                                 "        if (false) {\n            [$motifOk, $pourquoi] = self::validateReason($motif);", RENDU),
+              'rendu_rattrape': (M, RENDRE, "        self::rattraperSeul($pdo, $accountId);\n", "", RENDU),
+              'rendu_origine':  (M, RENDRE, "                'origine'    => 'admin',\n", "", SUSPENSION),
+              'date_au_jour':   (M, None, "date('d/m/Y H:i', $rep['vote_muted_until'])", "date('d/m/Y', $rep['vote_muted_until'])", SUSPENSION),
+              'perte_classable': (M, None, "\n                    && !($s['cause'] === 'perte_du_vote_due' && self::config()->usage === Usage::DEMONSTRATION),", ",",
+                                  "✗ ⭐ en démonstration, la perte du vote due se classe"),
+              'erreur_contenue': (M, None, "        } catch (\\Throwable $e) {\n            if ($e instanceof LectureDansUneEcriture) {\n                throw $e;\n            }\n            error_log(sprintf('SelfModerate : retrait du vote",
+                                  "        } catch (\\Exception $e) {\n            if ($e instanceof LectureDansUneEcriture) {\n                throw $e;\n            }\n            error_log(sprintf('SelfModerate : retrait du vote", ERREUR),
+              'ban_ferme_perte': (M, None, "'reputation_zero', 'ban_en_attente', 'droit_de_vote_perdu', 'perte_du_vote_due', 'chute_sans_quorum'",
+                                  "'reputation_zero', 'ban_en_attente', 'droit_de_vote_perdu', 'chute_sans_quorum'", ERREUR),
+              'route_suspendre': (R, None, "            'suspendre' => Moderate::adminSuspendreVote(", "            'suspendre_hors_service' => Moderate::adminSuspendreVote(", CONSOLE),
+              'console_composition': (A, None, "in_array($f['cause'], ['chute_sans_quorum', 'reputation_zero', 'perte_du_vote_due'], true)",
+                                      "in_array($f['cause'], ['chute_sans_quorum'], true)", CONSOLE),
+              'ban_compose':    (M, None, "                'chute'      => self::compositionChute($pdo, (int) $r['account_id'], $debut),",
+                                 "                'chute'      => $r['ban_origine'] === 'auto' ? self::compositionChute($pdo, (int) $r['account_id'], $debut) : null,", CONSOLE),
+          }[os.environ['CAS']]
+          s = open(fichier, encoding='utf-8').read()
+          debut, fin = 0, len(s)
+          if portee:
+              debut = s.index(portee)
+              suite = s.find('\n    public static function ', debut + 1)
+              fin = len(s) if suite < 0 else suite
+          zone = s[debut:fin]
+          assert zone.count(avant) == 1, 'plantation impossible'
+          open(fichier, 'w', encoding='utf-8').write(s[:debut] + zone.replace(avant, apres) + s[fin:])
+          print(attendu)
+          PY
+            ) || { retablir; echo "::error::la plantation « $cas » n'a pas pris — elle ne prouve rien"; echecs=$((echecs + 1)); continue; }
+            sortie=$(php demo/lab/tests/sanity_moderate.php 2>&1) && rc=0 || rc=$?
+            retablir
+            if [ "$rc" -eq 0 ]; then
+              echo "::error::le banc reste VERT avec la plantation « $cas »"; echecs=$((echecs + 1)); continue
+            fi
+            if grep -qE 'Fatal error|Uncaught' <<< "$sortie"; then
+              grep -E 'Fatal error|Uncaught' <<< "$sortie" | head -2 || true
+              echo "::error::la plantation « $cas » casse le banc au lieu de le faire rougir"; echecs=$((echecs + 1)); continue
+            fi
+            if ! grep -qF -- "$attendu" <<< "$sortie"; then
+              grep -E '✗' <<< "$sortie" | head -3 || true
+              echo "::error::rouge avec « $cas », mais pas sur ce qui la nomme : $attendu"; echecs=$((echecs + 1)); continue
+            fi
+            echo "✓ plantation « $cas » : le banc rougit, et sur ce qui la nomme"
+          done
+          for f in "$M" "$C" "$A" "$R"; do
+            cmp -s "/tmp/regimes.$(basename "$(dirname "$f")").$(basename "$f").intact" "$f" || { echo "::error::$f n'a pas été restauré à l'identique"; exit 1; }
+          done
+          [ "$echecs" -eq 0 ] || { echo "::error::$echecs plantation(s) sur $(wc -w <<< "$cas_liste") ne rendent pas le rouge attendu"; exit 1; }
+
+      - name: Canari — SelfModerate perd un signal, ferme ce que l'arbitre n'a pas vu, ou laisse la case mentir
+        run: |
+          # @plante
+          # Les gardes du signal par cause, retirées tour à tour : la fin d'un ban
+          # qui lève ses signaux d'état ; la dernière occurrence comptée, que
+          # les redétections ne déplacent pas ; le compte de détections affiché,
+          # que le geste compare ; la détection repliée qui le fait bouger ; le
+          # votant étendu qui ne le fait bouger qu'à un fait compté ; les listes
+          # passées au journal en texte ; la grâce qui ne ferme que ce qu'elle
+          # défait ; le maintien qui ne ferme que le ban automatique ; la case
+          # recalée sur la table ; l'ordre d'une page ; les signaux vus hors des
+          # trois lectures de la file ; le ban automatique repris à la migration ;
+          # la migration qui ne se rejoue pas ; la reprise oubliée, refusée à la
+          # lecture comme à la pose ; la chute reprise sous un ban d'arbitre, et le
+          # ban sans date de début ; la cause illisible, remplacée dans l'acte ; le
+          # balayage, qui ne fait bouger le jeton que sur la cible du vote qui le
+          # lance ; la troncature, comptée comme le votant étendu ; une détection
+          # qui ne compte que pour son signal ; l'état qui ne se recompte pas ; la
+          # borne du regroupement ; la cause inconnue, classée comme un
+          # comportement ; la levée d'état qui refuse un comportement ; les
+          # détections que porte l'acte ; la chute pendant un ban d'arbitre,
+          # signalée avec ou sans journal.
+          for cas in orphelin filet jeton replie etendu liste grace maintien resume ordre file comptes bans reprise migration \
+                     lecture pose arbitre debut illisible balayage balai etat cible borne anterieur machine fermedet \
+                     chute chute-hote; do
+            for f in bi-self/selfmoderate/src/Moderate.php demo/lab/lib/db.php; do cp "$f" "/tmp/signaux.$(basename "$f").intact"; done
+            CAS="$cas" python3 - <<'PY'
+          import os
+          M, D = 'bi-self/selfmoderate/src/Moderate.php', 'demo/lab/lib/db.php'
+          fichier, avant, apres, n = {
+              'orphelin':  (M, "        self::designaler($pdo, $accountId, ...$avance['tombent']);\n", "", 1),
+              'filet':     (M, "'UPDATE mod_signaux SET detections = detections + 1 WHERE account_id = ? AND cause = ?'",
+                               "'UPDATE mod_signaux SET detections = detections + 1, derniere_le = ' . self::maintenant() . ' WHERE account_id = ? AND cause = ?'", 1),
+              'jeton':     (M, "                return $s['detections'] === (int) ($vu['detections'] ?? 0)\n", "                return true\n", 1),
+              'replie':    (M, "        if ($suite->rowCount() === 1 || ($neuf && !in_array($cause, ['votant_etendu', 'comptes_recents'], true))) {\n", "        if ($suite->rowCount() === 1) {\n", 1),
+              'etendu':    (M, "        if ($suite->rowCount() === 1 || ($neuf && !in_array($cause, ['votant_etendu', 'comptes_recents'], true))) {\n", "        if (true) {\n", 1),
+              'liste':     (M, "                'ouverts'   => self::causesEnTexte($signaux),\n", "                'ouverts'   => array_column($signaux, 'cause'),\n", 1),
+              'ordre':     (M, "           ORDER BY s.ouvert_le, s.id LIMIT ?'", "           ORDER BY s.ouvert_le DESC, s.id LIMIT ?'", 1),
+              'file':      (M, "              WHERE s.cause = ? AND s.vu_le IS NULL\n", "              WHERE s.cause = ?\n", 1),
+              'comptes':   (M, "              WHERE s.vu_le IS NULL\n           GROUP BY s.account_id", "              WHERE 1\n           GROUP BY s.account_id", 1),
+              'bans':      (M, "AND s.cause = 'ban_auto' AND s.vu_le IS NULL", "AND s.cause = 'ban_auto'", 1),
+              'reprise':   (M, "CASE WHEN needs_review = 0 THEN updated_at END\n               FROM member_moderation\n              WHERE ban_origine",
+                               "CASE WHEN needs_review = 0 THEN updated_at END\n               FROM member_moderation\n              WHERE 0 AND ban_origine", 1),
+              'grace':     (M, "                $s['famille'] === 'etat' || ($s['cause'] === 'meute_recidive' && $rangEfface > 0) || $s['cause'] === 'bans_arbitre'));\n",
+                               "                true));\n", 1),
+              'maintien':  (M, "            self::retirerDeLaFile($pdo, $accountId, [$vise]);\n\n            return ['ok' => true, 'message' => static::t('Ban maintenu",
+                               "            self::retirerDeLaFile($pdo, $accountId, $etat['signaux']);\n\n            return ['ok' => true, 'message' => static::t('Ban maintenu", 1),
+              'resume':    (M, "        $pdo->prepare('UPDATE member_moderation SET needs_review = ?, review_reason = ?, updated_at = ? WHERE account_id = ?')\n            ->execute([$cause === null ? 0 : 1, $cause, self::maintenant(), $accountId]);\n",
+                               "        $pdo->prepare('UPDATE member_moderation SET needs_review = ?, review_reason = ?, updated_at = ? WHERE account_id = ?')\n            ->execute([$cause === null ? 0 : 1, null, self::maintenant(), $accountId]);\n", 1),
+              'migration': (D, "if (self::$pdo->query(\"SELECT 1 FROM lab_migrations WHERE nom = 'signaux-en-table'\")->fetchColumn() === false) {", "if (true) {", 2),
+              'lecture':   (M, "        if ($row !== false && (int) $row['needs_review'] && !(int) $row['signale']) {\n", "        if (false) {\n", 1),
+              'pose':      (M, "        self::exigerReprise($pdo, $accountId);\n        $maintenant = self::maintenant();\n", "        $maintenant = self::maintenant();\n", 1),
+              'arbitre':   (M, "convalescent = 1 AND (banned_until = 0 OR ban_origine IS NOT 'auto')", "convalescent = 1 AND banned_until = 0", 1),
+              'debut':     (M, "'ban_auto', COALESCE(NULLIF(ban_debut, 0), updated_at), COALESCE(NULLIF(ban_debut, 0), updated_at),",
+                               "'ban_auto', ban_debut, ban_debut,", 1),
+              'illisible': (M, "JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR);\n    }\n\n    /**\n     * Les signaux qu'un acte",
+                               "JSON_THROW_ON_ERROR);\n    }\n\n    /**\n     * Les signaux qu'un acte", 1),
+              'balayage':  (M, "($neuf && !in_array($cause, ['votant_etendu', 'comptes_recents'], true))",
+                               "!in_array($cause, ['votant_etendu', 'comptes_recents'], true)", 1),
+              'balai':     (M, "self::detecter($pdo, self::balayageDu($pdo) ? null : $author, $author);",
+                               "(self::balayageDu($pdo) ? self::detecter($pdo, null, null) : self::detecter($pdo, $author, $author));", 2),
+              'etat':      (M, "        if (self::famille($cause) === 'etat') {\n            return;\n        }\n        $suite", "        $suite", 1),
+              'cible':     (M, "detections = detections + 1 WHERE account_id = ? AND cause = ?')\n                ->execute([$accountId, $cause]);",
+                               "detections = detections + 1 WHERE account_id = ?')\n                ->execute([$accountId]);", 1),
+              'borne':     (M, "AND cause = ? AND derniere_le <= ?'", "AND cause = ? AND derniere_le < ?'", 1),
+              'anterieur': (M, "        return ['reputation_zero', 'ban_auto', 'journal_en_panne', 'levee_en_attente', 'ban_en_attente', 'droit_de_vote_perdu', 'perte_du_vote_due', 'ban_sans_fin', 'chute_sans_quorum', 'quorum_tenu'];",
+                               "        return ['reputation_zero', 'ban_auto', 'journal_en_panne', 'levee_en_attente', 'ban_en_attente', 'droit_de_vote_perdu', 'perte_du_vote_due', 'ban_sans_fin', 'chute_sans_quorum', 'quorum_tenu', 'signal_anterieur'];", 1),
+              'machine':   (M, "                throw new \\LogicException('SelfModerate : seul un arbitre ferme un signal de comportement (' . $cause . ').');\n",
+                               "                continue;\n", 1),
+              'fermedet':  (M, "            'detections'  => $s['detections'],\n        ], $signaux)", "        ], $signaux)", 1),
+              'chute':     (M, "        if ((int) $etat['banned_until'] > 0) {\n            if (!self::enPeineAutomatique($pdo, $accountId)) {",
+                               "        if ((int) $etat['banned_until'] > 0) {\n            if (false) {", 1),
+              'chute-hote': (M, "        if (self::$journal === null || self::dansLaTransactionDeLHote($pdo)) {\n            if (!self::enPeineAutomatique($pdo, $accountId)) {",
+                               "        if (self::$journal === null || self::dansLaTransactionDeLHote($pdo)) {\n            if (false) {", 1),
+          }[os.environ['CAS']]
+          s = open(fichier, encoding='utf-8').read()
+          assert s.count(avant) == n, 'plantation impossible'
+          open(fichier, 'w', encoding='utf-8').write(s.replace(avant, apres))
+          PY
+            plante=$?
+            restaurer() { for f in bi-self/selfmoderate/src/Moderate.php demo/lab/lib/db.php; do cp "/tmp/signaux.$(basename "$f").intact" "$f"; done; }
+            [ $plante -eq 0 ] || { restaurer; echo "::error::la plantation « $cas » n'a pas pris — ce canari ne prouve rien"; exit 1; }
+            if sortie=$(php demo/lab/tests/sanity_moderate.php 2>&1); then
+              restaurer; echo "$sortie"; echo "::error::le banc reste VERT avec la plantation « $cas »"; exit 1
+            fi
+            restaurer
+            for f in bi-self/selfmoderate/src/Moderate.php demo/lab/lib/db.php; do
+              cmp -s "/tmp/signaux.$(basename "$f").intact" "$f" || { echo "::error::$f n'a pas été restauré à l'identique"; exit 1; }
+            done
+            if grep -qE 'Fatal error|Uncaught' <<< "$sortie"; then
+              echo "$sortie"; echo "::error::la plantation « $cas » casse le banc au lieu de le faire rougir — ce canari ne prouve rien"; exit 1
+            fi
+            case $cas in
+              orphelin)  attendu='un signal survit à la fin du ban' ;;
+              filet)     attendu="le signal compte les détections, ou l'arbitre ferme ce qu'il n'a pas vu" ;;
+              jeton)     attendu="le signal compte les détections, ou l'arbitre ferme ce qu'il n'a pas vu" ;;
+              replie)    attendu="le signal compte les détections, ou l'arbitre ferme ce qu'il n'a pas vu" ;;
+              etendu)    attendu='le votant étendu tient le classement, ou un fait neuf passe inaperçu' ;;
+              liste)     attendu='un acte porte une valeur non scalaire' ;;
+              grace)     attendu="la grâce ferme plus, ou moins, qu'elle ne défait" ;;
+              maintien)  attendu='maintien :' ;;
+              resume)    attendu='un état et son signal se sont séparés, ou la case ment' ;;
+              ordre)     attendu='un flot de salves enfouit le signal grave' ;;
+              file)      attendu='un état vu quitte la base trop tôt, ou un ban se classe' ;;
+              comptes)   attendu='un état vu quitte la base trop tôt, ou un ban se classe' ;;
+              bans)      attendu='maintien :' ;;
+              reprise)   attendu='la migration perd un signal, en invente un, ou se rejoue' ;;
+              migration) attendu='la migration perd un signal, en invente un, ou se rejoue' ;;
+              lecture|pose)    attendu='une reprise oubliée se tait, ou la case est écrasée' ;;
+              arbitre|debut)   attendu='la migration perd un signal, en invente un, ou se rejoue' ;;
+              illisible)       attendu='une cause illisible fige le compte' ;;
+              balayage|balai)  attendu='le balayage périme un affichage sans vote neuf, ou laisse passer une salve repliée' ;;
+              etat|cible|borne) attendu="le compte d'un signal suit autre chose que ses faits" ;;
+              anterieur|machine) attendu='une cause inconnue reste en base une fois classée, ou la machine ferme un comportement' ;;
+              fermedet)        attendu="le signal compte les détections, ou l'arbitre ferme ce qu'il n'a pas vu" ;;
+              chute|chute-hote) attendu="une chute pendant un ban d'arbitre passe inaperçue" ;;
+            esac
+            grep -qF "$attendu" <<< "$sortie" \
               || { echo "$sortie"; echo "::error::rouge, mais pas sur le cas « $cas »"; exit 1; }
             echo "✓ plantation « $cas » : le banc rougit, et sur son cas"
           done
