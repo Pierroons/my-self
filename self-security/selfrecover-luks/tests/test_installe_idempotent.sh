@@ -259,6 +259,75 @@ cas "… et n'écrit rien" test "$(photo "$R")" = "$APRES"
 
 # ======================================================================
 echo
+echo "▸ Les pièces livrées : inchangées depuis leur pose, ou retouchées ; la clé fusionnée"
+SKGR="$R/etc/selfkeyguard"
+AKR="$R/etc/dropbear/initramfs/authorized_keys"
+FILR="$R/root/selfrecover-filets"
+# Une version suivante du dépôt change le hook ; celui de la machine est resté tel
+# que l'installation l'a posé, et sa somme est au manifeste.
+printf '# version suivante\n' >> "$ATELIER/initramfs-hook-selfrecover"
+printf '# retouche locale\n' >> "$SKGR/selfrecover-secours.sh"
+ssh-keygen -q -t ed25519 -N '' -C banc-autre -f "$BANC/autre" || { echo "❌ ssh-keygen"; exit 1; }
+printf '# ajoutée à la main\n%s\n' "$(cat "$BANC/autre.pub")" >> "$AKR"
+somme() { sha256sum < "$1" | cut -c1-64; }
+base64_de() { cut -d' ' -f2 "$1"; }
+AVANT="$(photo "$R")"
+lancer "$R" "${SERVEUR[@]}" -- --verifier
+cas "--verifier : il reste, code 3, rien n'est écrit" test "$CODE:$(photo "$R")" = "3:$AVANT"
+cas "… le hook est d'une version antérieure" dit "hooks/selfrecover : d'une version antérieure"
+cas "… le secours est dit retouché" dit "selfrecover-secours.sh : RETOUCHÉE"
+cas "… la clé d'amorçage a une clé à borner" dit "0 clé(s) ajoutée(s), 1 bornée(s)"
+
+: > "$JOURNAL"
+lancer "$R" "${SERVEUR[@]}" PIECES_RETOUCHEES=garder
+cas "retouche gardée : INCOMPLET, code 3" code_est 3
+cas "… le verdict nomme la pièce retouchée" \
+  bash -c 'sed -n "/INCOMPLET/,\$p" <<<"$1" | grep -q "selfrecover-secours.sh : RETOUCHÉE"' _ "$SORTIE"
+cas "… le secours retouché est intact" grep -q '^# retouche locale' "$SKGR/selfrecover-secours.sh"
+cas "… le manifeste garde pour lui la somme de sa pose" \
+  grep -q "selfrecover-secours.sh	$(somme "$ATELIER/selfrecover-secours.sh")\$" "$SKGR/installe.sha256"
+cas "… le hook est remplacé par celui du dépôt" cmp -s "$ATELIER/initramfs-hook-selfrecover" "$R/etc/initramfs-tools/hooks/selfrecover"
+cas "… l'ancien est dans les filets, sans le droit d'exécution" \
+  test "$(stat -c %a "$FILR"/selfrecover.avant-0.7.0.* 2>/dev/null)" = 600
+cas "… aucune copie dans hooks/, qu'update-initramfs exécuterait" test "$(ls "$R/etc/initramfs-tools/hooks")" = selfrecover
+cas "… l'image est régénérée une fois" test "$(journal_n "update-initramfs $KR")" = 1
+cas "… la clé ajoutée à la main est gardée, bornée sur le secours" \
+  grep -q "^command=\"/etc/selfkeyguard/selfrecover-secours.sh\".* $(base64_de "$BANC/autre.pub")" "$AKR"
+cas "… son commentaire aussi" grep -q '^# ajoutée à la main$' "$AKR"
+cas "… notre clé n'y est qu'une fois" test "$(grep -c -- "$(base64_de "$BANC/cle.pub")" "$AKR")" = 1
+
+: > "$JOURNAL"
+lancer "$R" "${SERVEUR[@]}"
+cas "relancé, la question reçoit « o » : TERMINÉ, code 0" code_est 0
+cas "… le secours est celui du dépôt" cmp -s "$ATELIER/selfrecover-secours.sh" "$SKGR/selfrecover-secours.sh"
+cas "… la retouche est dans les filets" grep -q '^# retouche locale' "$FILR"/selfrecover-secours.sh.avant-0.7.0.*
+APRES="$(photo "$R")"; : > "$JOURNAL"
+lancer "$R" "${SERVEUR[@]}"
+cas "relancé encore : TERMINÉ sans un geste, l'arbre identique" \
+  test "$CODE:$(wc -l < "$JOURNAL"):$(photo "$R")" = "0:0:$APRES"
+lancer "$R" "${SERVEUR[@]}" SSH_PUBKEY="$AKR"
+cas "SSH_PUBKEY qui EST le fichier en place : code 0, rien d'écrit" test "$CODE:$(photo "$R")" = "0:$APRES"
+
+echo
+echo "▸ Une machine posée avant le manifeste : la table des versions que le dépôt a portées"
+rm "$SKGR/installe.sha256"
+# Une version que le dépôt a portée, simulée : sa somme entre dans la table de l'atelier.
+printf '# version publiée antérieure\n' >> "$SKGR/format-slot.sh"
+printf 'format-slot.sh\t%s\n' "$(somme "$SKGR/format-slot.sh")" >> "$ATELIER/pieces-avant-manifeste.sha256"
+printf '# retouche\n' >> "$R/etc/initramfs/post-update.d/zz-verifie-selfrecover"
+lancer "$R" "${SERVEUR[@]}" PIECES_RETOUCHEES=garder
+cas "une version de la table est remplacée" cmp -s "$ATELIER/format-slot.sh" "$SKGR/format-slot.sh"
+cas "… sa copie est nommée au récapitulatif" dit "selfrecover-filets/format-slot.sh.avant-0.7.0"
+cas "… une pièce hors de la table est gardée : INCOMPLET, code 3" \
+  test "$CODE:$(grep -c '^# retouche$' "$R/etc/initramfs/post-update.d/zz-verifie-selfrecover")" = "3:1"
+cas "… le manifeste réécrit n'a pas de ligne pour la pièce gardée" \
+  test "$(grep -c zz-verifie "$SKGR/installe.sha256"):$(grep -c format-slot "$SKGR/installe.sha256")" = "0:1"
+# La table livrée : une pièce du module et une somme par ligne.
+cas "la table du module : chaque ligne nomme une pièce livrée et une somme" \
+  test "$(grep -v '^#' "$MODULE/pieces-avant-manifeste.sha256" | grep -cvP '^(format-slot\.sh|initramfs-post-update-verifie-selfrecover|selfrecover-secours\.sh|initramfs-hook-selfrecover|selfrecover-keyscript\.sh)\t[0-9a-f]{64}$')" = 0
+
+# ======================================================================
+echo
 echo "▸ Une installation arrêtée entre le keyscript et le slot (la 0.6.x posait le keyscript d'abord)"
 R="$BANC/interrompue"; mkdir -p "$R"
 volume "$BANC/racine2.img" 33333333-banc-0000-0000-000000000003
@@ -360,6 +429,9 @@ cas "… dit pourquoi" dit "n'est pas un volume LUKS"
 cas "… rien n'est écrit" test "$(photo "$R")" = "$AVANT"
 lancer "$R" ROOT_DEV="$BANC/racine4.img" DROPBEAR=oui SSH_PUBKEY="$BANC/cle.pub" SHELL_AMORCAGE=peut-etre
 cas "SHELL_AMORCAGE invalide : refus, code 1, rien n'est écrit" \
+  test "$CODE:$(photo "$R")" = "1:$AVANT"
+lancer "$R" ROOT_DEV="$BANC/racine4.img" DROPBEAR=non J_ACCEPTE_SANS_SAUVEGARDE=oui PIECES_RETOUCHEES=peut-etre
+cas "PIECES_RETOUCHEES invalide : refus, code 1, rien n'est écrit" \
   test "$CODE:$(photo "$R")" = "1:$AVANT"
 
 echo

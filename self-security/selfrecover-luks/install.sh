@@ -35,6 +35,11 @@ DROPBEAR_PORT="${DROPBEAR_PORT:-2222}"
 # dans le dos de l'opérateur le priverait d'un choix qui lui appartient. Ce que
 # la question coûte de chaque côté est énoncé à l'étape 0, où elle se pose.
 SHELL_AMORCAGE="${SHELL_AMORCAGE:-demander}"
+# Une pièce livrée retouchée à la main depuis sa pose (étape 3).
+#   demander (défaut) | garder | remplacer
+# Gardée, l'installation reste INCOMPLÈTE. Remplacée, la retouche est copiée dans
+# /root/selfrecover-filets/ avant.
+PIECES_RETOUCHEES="${PIECES_RETOUCHEES:-demander}"
 DROPBEAR="${DROPBEAR:-auto}"        # auto | oui | non — SSH d'amorçage.
                                     # auto : oui si le paquet ET la clé sont là, non sinon.
                                     # Sur un poste, dropbear est un serveur SSH qui écoute
@@ -178,6 +183,10 @@ case "$SHELL_AMORCAGE" in
   demander|ferme|ouvert) ;;
   *) die "SHELL_AMORCAGE invalide : $SHELL_AMORCAGE (demander|ferme|ouvert)" ;;
 esac
+case "$PIECES_RETOUCHEES" in
+  demander|garder|remplacer) ;;
+  *) die "PIECES_RETOUCHEES invalide : $PIECES_RETOUCHEES (demander|garder|remplacer)" ;;
+esac
 # auto-détection ROOT_NAME depuis crypttab
 if [ -z "$ROOT_NAME" ]; then
   ROOT_NAME="$(awk '$0!~/^#/ && $2!~/noauto/ && $4~/x-initrd.attach|luks/ {print $1; exit}' "$CT" 2>/dev/null || true)"
@@ -268,6 +277,76 @@ remplacer() {  # remplacer <destination> <contenu> <mode>
   install -m "$3" "$2" "$1.nouveau"
   mv "$1.nouveau" "$1"
 }
+
+# --- Les pièces livrées : ce que la pose a relevé, et ce que le dépôt a porté ---
+# Version, chemin inscrit, somme : ce que cette installation a posé, relu par la suivante.
+MANIFESTE="$S/installe.sha256"
+# Les sommes de chaque version des pièces que le dépôt a portée avant le manifeste :
+# sur une machine posée avant lui, elles distinguent une pièce d'origine d'une retouche.
+ANTERIEURES="$HERE/pieces-avant-manifeste.sha256"
+# Une pièce exécutable se copie dans les filets, sans le droit d'exécution, jamais à
+# côté d'elle : update-initramfs exécute tout fichier exécutable du dossier hooks/
+# dont le nom ne porte que des lettres, des chiffres, des points et des tirets.
+copie_filet() {  # copie_filet <fichier>
+  local c; c="$FILETS/$(basename "$1").avant-$SELFRECOVER_LUKS_VERSION.$(date +%s).$$"
+  install -d -m 0700 "$FILETS"
+  install -m 0600 "$1" "$c"
+  COPIES+=("${c#"$RACINE"}")
+}
+# voie_piece <source> <destination> <chemin inscrit> : absente, a_jour, mode (le
+# contenu du dépôt sans le droit d'exécution), posee (inchangée depuis sa pose) ou
+# retouchee. Le manifeste fait foi quand il nomme la pièce ; sinon, la table des
+# versions antérieures.
+voie_piece() {
+  local src="$1" dst="$2" inscrit="$3" somme releve
+  [ -e "$dst" ] || { echo absente; return 0; }
+  if cmp -s "$src" "$dst"; then
+    if [ -x "$dst" ]; then echo a_jour; else echo mode; fi
+    return 0
+  fi
+  somme="$(sha256sum < "$dst" | cut -d' ' -f1)"
+  releve="$(c="$inscrit" awk -F'\t' '$2 == ENVIRON["c"] { print $3; exit }' "$MANIFESTE" 2>/dev/null || true)"
+  if [ -n "$releve" ]; then
+    if [ "$somme" = "$releve" ]; then echo posee; else echo retouchee; fi
+  elif p="$(basename "$src")" s="$somme" \
+       awk -F'\t' '$1 == ENVIRON["p"] && $2 == ENVIRON["s"] { t = 1 } END { exit !t }' "$ANTERIEURES"; then
+    echo posee
+  else
+    echo retouchee
+  fi
+}
+remplacer_retouchee() {  # remplacer_retouchee <chemin inscrit>
+  case "$PIECES_RETOUCHEES" in
+    remplacer) return 0 ;;
+    garder) return 1 ;;
+  esac
+  demander "remplacer $1 par celle du dépôt (la retouche est d'abord copiée dans /root/selfrecover-filets/) ?"
+}
+# poser_piece <source> <destination> <chemin inscrit> : fait ce que voie_piece juge.
+# Une pièce retouchée que l'opérateur garde s'ajoute à GARDEES.
+poser_piece() {
+  local src="$1" dst="$2" inscrit="$3"
+  case "$(voie_piece "$src" "$dst" "$inscrit")" in
+    a_jour) return 0 ;;
+    mode) chmod 0755 "$dst"; return 0 ;;
+    absente) ;;
+    posee) copie_filet "$dst" ;;
+    retouchee)
+      warn "$inscrit a été retouchée depuis sa pose. Pour voir quoi : diff $inscrit $src"
+      if ! remplacer_retouchee "$inscrit"; then GARDEES="$GARDEES $inscrit"; return 0; fi
+      copie_filet "$dst" ;;
+  esac
+  install -d -m 0755 "$(dirname "$dst")"
+  remplacer "$dst" "$src" 0755
+}
+# Ce qui reste d'une pièce, pour RAISON ; vide si elle est à jour.
+reste_piece() {  # reste_piece <voie>
+  case "$1" in
+    absente) echo "à poser" ;;
+    mode|posee) echo "d'une version antérieure, à remplacer" ;;
+    retouchee) echo "RETOUCHÉE à la main, gardée — PIECES_RETOUCHEES=remplacer la remplace" ;;
+  esac
+}
 renonce() { grep -q -- "$1" "$S/renoncements.log" 2>/dev/null; }
 renoncer() {  # un choix de l'opérateur s'inscrit, une fois
   renonce "$1" && return 0
@@ -287,9 +366,12 @@ etat_binaire() {
     || { RAISON="différent de celui que le source compile"; return 1; }
   return 0
 }
+# Le binaire se juge à ce que le source compile, jamais au manifeste : un autre
+# compilateur rend d'autres octets pour le même source, ce qui n'est pas une retouche.
 faire_binaire() {
   install -d -m 0755 "$S"
-  install -m 0755 "$TMP/selfrecover_derive" "$S/selfrecover_derive_c"
+  if [ -e "$S/selfrecover_derive_c" ]; then copie_filet "$S/selfrecover_derive_c"; fi
+  remplacer "$S/selfrecover_derive_c" "$TMP/selfrecover_derive" 0755
 }
 
 # ---------- 2. Sel de déploiement ----------
@@ -325,29 +407,36 @@ faire_sel() {
 # kernel/postinst.d : update-initramfs y passe à CHAQUE régénération. Le script de
 # secours est posé avant l'image qui l'embarque : le hook ne peut embarquer que ce
 # qui est déjà sur le disque.
+#
+# Chaque pièce se juge en trois voies (voie_piece). Identique au dépôt : rien.
+# Inchangée depuis sa pose : copiée dans les filets, puis remplacée. Retouchée à la
+# main : gardée, et l'installation reste INCOMPLÈTE, sauf si l'opérateur la fait
+# remplacer (PIECES_RETOUCHEES).
 PIECES=(
-  "format-slot.sh|$S/format-slot.sh"
-  "initramfs-post-update-verifie-selfrecover|$GARDE"
-  "selfrecover-secours.sh|$S/selfrecover-secours.sh"
-  "initramfs-hook-selfrecover|$HOOK"
+  "$HERE/format-slot.sh|$S/format-slot.sh|$SKG/format-slot.sh"
+  "$HERE/initramfs-post-update-verifie-selfrecover|$GARDE|/etc/initramfs/post-update.d/zz-verifie-selfrecover"
+  "$HERE/selfrecover-secours.sh|$S/selfrecover-secours.sh|$SKG/selfrecover-secours.sh"
+  "$HERE/initramfs-hook-selfrecover|$HOOK|/etc/initramfs-tools/hooks/selfrecover"
 )
 etat_pieces() {
-  local p src dst manquent=""
+  local p src dst inscrit r
+  RAISON=""
   for p in "${PIECES[@]}"; do
-    src="${p%%|*}"; dst="${p#*|}"
-    { [ -x "$dst" ] && cmp -s "$HERE/$src" "$dst"; } || manquent="$manquent ${dst#"$RACINE"}"
+    IFS='|' read -r src dst inscrit <<<"$p"
+    r="$(reste_piece "$(voie_piece "$src" "$dst" "$inscrit")")"
+    [ -z "$r" ] || RAISON="${RAISON:+$RAISON ; }$inscrit : $r"
   done
-  [ -z "$manquent" ] && return 0
-  RAISON="absentes ou différentes du dépôt :$manquent"; return 1
+  [ -z "$RAISON" ] && return 0
+  return 1
 }
 faire_pieces() {
-  local p src dst
+  local p src dst inscrit
+  GARDEES=""
   for p in "${PIECES[@]}"; do
-    src="${p%%|*}"; dst="${p#*|}"
-    { [ -x "$dst" ] && cmp -s "$HERE/$src" "$dst"; } && continue
-    install -d -m 0755 "$(dirname "$dst")"
-    install -m 0755 "$HERE/$src" "$dst"
+    IFS='|' read -r src dst inscrit <<<"$p"
+    poser_piece "$src" "$dst" "$inscrit"
   done
+  if [ -n "$GARDEES" ]; then LAISSE="retouchée(s) à la main, gardée(s) :$GARDEES"; fi
 }
 
 # ---------- 3 bis. Les deux secrets irréversibles sont-ils hors de cette machine ? ----------
@@ -444,14 +533,14 @@ etat_keyscript() {
        > "$TMP/format.txt" 2>&1; then
     RAISON="$(sans_couleur < "$TMP/format.txt")"; return 2
   fi
-  [ -e "$S/selfrecover-keyscript.sh" ] || { RAISON="absent"; return 1; }
-  cmp -s "$HERE/selfrecover-keyscript.sh" "$S/selfrecover-keyscript.sh" \
-    || { RAISON="différent de celui du dépôt"; return 1; }
-  return 0
+  RAISON="$(reste_piece "$(voie_piece "$HERE/selfrecover-keyscript.sh" "$S/selfrecover-keyscript.sh" "$KS_INSCRIT")")"
+  [ -z "$RAISON" ] && return 0
+  return 1
 }
 faire_keyscript() {
-  install -d -m 0755 "$S"
-  install -m 0755 "$HERE/selfrecover-keyscript.sh" "$S/selfrecover-keyscript.sh"
+  GARDEES=""
+  poser_piece "$HERE/selfrecover-keyscript.sh" "$S/selfrecover-keyscript.sh" "$KS_INSCRIT"
+  if [ -n "$GARDEES" ]; then LAISSE="retouché à la main, gardé"; fi
 }
 
 etat_crypttab() {
@@ -549,20 +638,20 @@ etat_module() {
 }
 faire_module() { echo "$NET_MODULE" >> "$ITC/modules"; }
 
-# La clé que l'étape doit laisser : telle quelle, ou chaque ligne bornée sur le
-# script de secours (cle-amorcage.sh, qui sait où mettre l'espace).
+# Le fichier que l'étape doit laisser (cle-amorcage.sh fusionner, qui sait où mettre
+# l'espace) : chaque ligne en place gardée, la clé de SSH_PUBKEY ajoutée si elle
+# manque. Shell fermé : chaque clé sans command= reçoit celui du script de secours —
+# une seule clé sans lui rend un shell à qui la détient.
 cle_voulue() {
-  if [ "$REP_SHELL" = ferme ]; then
-    bash "$HERE/cle-amorcage.sh" borner "$SSH_PUBKEY" "$SR_OPTS" > "$TMP/ak.voulu"
-  else
-    cp "$SSH_PUBKEY" "$TMP/ak.voulu"
-  fi
+  local options=()
+  if [ "$REP_SHELL" = ferme ]; then options=("$SR_OPTS"); fi
+  bash "$HERE/cle-amorcage.sh" fusionner "$AK" "$SSH_PUBKEY" "${options[@]}" > "$TMP/ak.voulu" 2> "$TMP/ak.bilan"
 }
 etat_cle() {
   [ -n "$REP_SHELL" ] || { RAISON="le choix du shell d'amorçage n'est pas fait (SHELL_AMORCAGE=ferme|ouvert)"; return 1; }
-  cle_voulue || { RAISON="la clé $SSH_PUBKEY ne se borne pas"; return 2; }
+  cle_voulue || { RAISON="$(sans_couleur < "$TMP/ak.bilan")"; return 2; }
   [ -e "$AK" ] || { RAISON="absente"; return 1; }
-  cmp -s "$TMP/ak.voulu" "$AK" || { RAISON="différente de celle que l'étape pose (shell $REP_SHELL)"; return 1; }
+  cmp -s "$TMP/ak.voulu" "$AK" || { RAISON="à compléter : $(cat "$TMP/ak.bilan") (shell $REP_SHELL)"; return 1; }
   if [ "$REP_SHELL" = ouvert ] && ! renonce shell-amorcage-laisse-ouvert; then
     RAISON="shell laissé ouvert sans que le choix soit inscrit"; return 1
   fi
@@ -570,33 +659,29 @@ etat_cle() {
   return 0
 }
 faire_cle() {
-  local av ap nu
+  local bornees=() k
   install -d -m 0755 "$DBI"
-  if [ "$REP_SHELL" = ferme ]; then
-    # Chaque clé du fichier est préfixée, pas seulement la première : un fichier
-    # à deux clés dont une seule est bornée ne ferme rien.
-    # ⚠️ PAS de no-pty : `command=` suffit à interdire le shell (dropbear exécute
-    # cette commande et ignore ce que le client demande), tandis que sans PTY,
-    # `stty -echo` ne coupe rien et la passphrase native s'afficherait EN CLAIR
-    # à la saisie. L'option qui ressemble à un durcissement ferait ici une fuite.
-    #
-    # Contre-témoin AVANT de remplacer : autant de clés bornées que de clés à poser,
-    # plus aucune ligne de clé sans option, et chaque ligne relue comme le serveur SSH
-    # la lira. Un fichier tronqué ou illisible rendrait la machine injoignable au
-    # prochain démarrage, et on ne le verrait qu'à ce moment-là.
-    av=$(grep -cE "$CLE_NUE" "$SSH_PUBKEY" || true)
-    ap=$(grep -c 'command=' "$TMP/ak.voulu" || true)
-    nu=$(grep -cE "$CLE_NUE" "$TMP/ak.voulu" || true)
-    if [ "$av" -eq 0 ] || [ "$ap" -ne "$av" ] || [ "$nu" -ne 0 ]; then
-      die "pose du command= incohérente ($av clés, $ap bornées, $nu nues) — fichier laissé intact."
-    fi
-    bash "$HERE/cle-amorcage.sh" verifier "$TMP/ak.voulu" \
-      || die "clé d'amorçage illisible après la pose du command= — fichier laissé intact."
-  fi
-  [ -e "$AK" ] && copie_datee "$AK" cle
+  # ⚠️ PAS de no-pty dans les options : `command=` suffit à interdire le shell
+  # (dropbear exécute cette commande et ignore ce que le client demande), tandis que
+  # sans PTY, `stty -echo` ne coupe rien et la passphrase native s'afficherait EN
+  # CLAIR à la saisie. L'option qui ressemble à un durcissement ferait ici une fuite.
+  #
+  # Contre-témoin AVANT de remplacer : chaque clé de SSH_PUBKEY présente, chaque
+  # ligne relue comme le serveur SSH la lira, et, shell fermé, aucune clé sans
+  # command=. Un fichier tronqué ou illisible rendrait la machine injoignable au
+  # prochain démarrage, et on ne le verrait qu'à ce moment-là.
+  while read -r _ k; do
+    grep -qF -- "$k" "$TMP/ak.voulu" \
+      || die "la clé ${k:0:30}… de $SSH_PUBKEY manque au fichier fusionné — fichier laissé intact."
+  done < <(grep -oE '(ssh|ecdsa|sk)-[^[:space:]]+[[:space:]]+[A-Za-z0-9+/]+={0,3}' "$SSH_PUBKEY")
+  if [ "$REP_SHELL" = ferme ]; then bornees=(--toutes-bornees); fi
+  bash "$HERE/cle-amorcage.sh" verifier "$TMP/ak.voulu" "${bornees[@]}" \
+    || die "clé d'amorçage refusée après la fusion — fichier laissé intact."
+  if [ -e "$AK" ]; then copie_datee "$AK" cle; fi
   remplacer "$AK" "$TMP/ak.voulu" 0600
+  ok "clé d'amorçage : $(cat "$TMP/ak.bilan"), les autres lignes gardées"
   if [ "$REP_SHELL" = ferme ]; then
-    ok "shell d'amorçage FERMÉ — clé(s) bornée(s) sur selfrecover-secours.sh"
+    ok "shell d'amorçage FERMÉ — chaque clé bornée sur selfrecover-secours.sh ou sur sa propre commande"
     ok "les deux passphrases restent utilisables à distance (menu à la connexion)"
   else
     warn "shell d'amorçage LAISSÉ OUVERT — choix de l'opérateur, inscrit au journal"
@@ -857,15 +942,10 @@ faire_image() {
 }
 
 # ---------- 9. Manifeste des pièces installées ----------
-# Version, chemin, somme : ce que cette installation a posé, relu par la suivante.
-MANIFESTE="$S/installe.sha256"
 MANIFESTE_PIECES=(
   "$TMP/selfrecover_derive|$S/selfrecover_derive_c|$SKG/selfrecover_derive_c"
-  "$HERE/format-slot.sh|$S/format-slot.sh|$SKG/format-slot.sh"
+  "${PIECES[@]}"
   "$HERE/selfrecover-keyscript.sh|$S/selfrecover-keyscript.sh|$KS_INSCRIT"
-  "$HERE/selfrecover-secours.sh|$S/selfrecover-secours.sh|$SKG/selfrecover-secours.sh"
-  "$HERE/initramfs-post-update-verifie-selfrecover|$GARDE|/etc/initramfs/post-update.d/zz-verifie-selfrecover"
-  "$HERE/initramfs-hook-selfrecover|$HOOK|/etc/initramfs-tools/hooks/selfrecover"
 )
 manifeste_voulu() {
   local p src dst inscrit
@@ -1018,10 +1098,12 @@ cat <<EOF
      en image d'amorçage par raspi-firmware), garde-fou
      /etc/initramfs/post-update.d/zz-verifie-selfrecover à chaque régénération.
 EOF
-  if [ ${#COPIES[@]} -gt 0 ]; then
-    printf '     Copies datées faites par cette exécution :\n'
-    printf '       %s\n' "${COPIES[@]}"
-  fi
+fi
+# Hors du bloc précédent : une étape laissée en l'état ne compte pas comme un geste,
+# et peut pourtant avoir copié puis remplacé d'autres pièces.
+if [ ${#COPIES[@]} -gt 0 ]; then
+  printf '\n  Copies datées faites par cette exécution :\n'
+  printf '    %s\n' "${COPIES[@]}"
 fi
 
 if [ ${#BILAN[@]} -eq 0 ]; then

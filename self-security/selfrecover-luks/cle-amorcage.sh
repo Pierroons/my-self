@@ -18,11 +18,20 @@
 #       devant une clé nue, une virgule devant des options déjà présentes. Les
 #       commentaires et les lignes vides passent tels quels.
 #
-#   verifier <authorized_keys>
+#   fusionner <authorized_keys en place> <clés à poser> [<options>]
+#       écrit sur la sortie le fichier en place, chaque ligne gardée, puis chaque clé à
+#       poser qui n'y est pas encore. Une clé se reconnaît à son type et à sa partie
+#       base64, pas à ses options ni à son commentaire. Avec <options>, chaque clé qui
+#       n'a pas de `command=`, gardée ou ajoutée, reçoit <options> devant elle : une
+#       seule clé sans `command=` rend un shell à qui la détient. Un fichier en place
+#       absent se lit vide. Le bilan (clés ajoutées, clés bornées) va sur l'erreur.
+#
+#   verifier <authorized_keys> [--toutes-bornees]
 #       chaque ligne de clé est-elle lisible ? Sa forme d'abord — des options sans
 #       blanc hors guillemets, une espace, un type de clé connu, la clé en base64 —,
 #       puis sa lecture par `ssh-keygen` quand il est installé. Refuse un fichier sans
-#       aucune clé : personne n'entrerait au démarrage.
+#       aucune clé : personne n'entrerait au démarrage. Avec --toutes-bornees, refuse
+#       aussi toute clé dont les options n'ont pas de `command=`.
 #
 # Sortie : 0 si conforme ; 1 si refusé (les lignes fautives sont nommées) ; 2 si mal appelé.
 set -uo pipefail
@@ -30,7 +39,8 @@ set -uo pipefail
 refus() { printf '❌ %s\n' "$*" >&2; exit 1; }
 usage() {
   echo "usage : $0 borner <authorized_keys> <options>" >&2
-  echo "        $0 verifier <authorized_keys>" >&2
+  echo "        $0 fusionner <authorized_keys en place> <clés à poser> [<options>]" >&2
+  echo "        $0 verifier <authorized_keys> [--toutes-bornees]" >&2
   exit 2
 }
 
@@ -39,6 +49,32 @@ CLE="($TYPES)[[:space:]]+[A-Za-z0-9+/]+={0,3}([[:space:]].*)?$"
 CLE_NUE="^$CLE"
 AVEC_OPTIONS="^([^[:space:]\"]|\"[^\"]*\")+[[:space:]]+$CLE"
 VIDE_OU_COMMENTAIRE='^[[:space:]]*(#|$)'
+OPTIONS_PUIS_RESTE='^(([^[:space:]"]|"[^"]*")+)[[:space:]]+(.*)$'
+TYPE_ET_BASE64="^($TYPES)[[:space:]]+([A-Za-z0-9+/]+={0,3})"
+
+# decoupe <ligne> : pose OPTS (vide pour une clé nue) et ID (le type et la partie
+# base64, ce qui désigne la clé). Rend 1 pour une ligne qui ne se lit pas comme une clé.
+decoupe() {
+  local reste="$1"
+  OPTS=""
+  if ! [[ "$reste" =~ $CLE_NUE ]]; then
+    [[ "$reste" =~ $OPTIONS_PUIS_RESTE ]] || return 1
+    OPTS="${BASH_REMATCH[1]}"; reste="${BASH_REMATCH[3]}"
+    [[ "$reste" =~ $CLE_NUE ]] || return 1
+  fi
+  [[ "$reste" =~ $TYPE_ET_BASE64 ]] || return 1
+  ID="${BASH_REMATCH[1]} ${BASH_REMATCH[2]}"
+}
+a_commande() { [[ ",$OPTS" == *,command=* ]]; }
+# Une espace devant une clé nue, une virgule devant des options déjà présentes.
+borne_ligne() {  # borne_ligne <ligne> <options>
+  local ligne="$1" options="$2"
+  if [[ "$ligne" =~ $CLE_NUE ]]; then
+    printf '%s %s\n' "$options" "$ligne"
+  else
+    printf '%s,%s\n' "$options" "$ligne"
+  fi
+}
 
 borner() {
   local fichier="$1" options="$2" ligne
@@ -47,16 +83,48 @@ borner() {
   while IFS= read -r ligne || [ -n "$ligne" ]; do
     if [[ "$ligne" =~ $VIDE_OU_COMMENTAIRE ]]; then
       printf '%s\n' "$ligne"
-    elif [[ "$ligne" =~ $CLE_NUE ]]; then
-      printf '%s %s\n' "$options" "$ligne"
     else
-      printf '%s,%s\n' "$options" "$ligne"
+      borne_ligne "$ligne" "$options"
     fi
   done < "$fichier"
 }
 
+fusionner() {
+  local en_place="$1" a_poser="$2" options="${3:-}" ligne n=0 vues="|" ajoutees=0 bornees=0 cles=0
+  [ -r "$a_poser" ] || refus "illisible : $a_poser"
+  # Les clés à poser sont lues avant que rien ne s'écrive : un refus à mi-chemin
+  # laisserait une sortie tronquée.
+  while IFS= read -r ligne || [ -n "$ligne" ]; do
+    n=$((n + 1))
+    [[ "$ligne" =~ $VIDE_OU_COMMENTAIRE ]] && continue
+    decoupe "$ligne" || refus "ligne $n de $a_poser illisible : aucune clé n'y est désignée."
+    cles=$((cles + 1))
+  done < "$a_poser"
+  [ "$cles" -gt 0 ] || refus "aucune clé dans $a_poser : rien à poser."
+  if [ -e "$en_place" ]; then
+    [ -r "$en_place" ] || refus "illisible : $en_place"
+    while IFS= read -r ligne || [ -n "$ligne" ]; do
+      if decoupe "$ligne"; then
+        vues="$vues$ID|"
+        if [ -n "$options" ] && ! a_commande; then
+          ligne="$(borne_ligne "$ligne" "$options")"; bornees=$((bornees + 1))
+        fi
+      fi
+      printf '%s\n' "$ligne"
+    done < "$en_place"
+  fi
+  while IFS= read -r ligne || [ -n "$ligne" ]; do
+    decoupe "$ligne" || continue
+    case "$vues" in *"|$ID|"*) continue ;; esac
+    vues="$vues$ID|"
+    if [ -n "$options" ] && ! a_commande; then ligne="$(borne_ligne "$ligne" "$options")"; fi
+    printf '%s\n' "$ligne"; ajoutees=$((ajoutees + 1))
+  done < "$a_poser"
+  printf '%d clé(s) ajoutée(s), %d bornée(s)\n' "$ajoutees" "$bornees" >&2
+}
+
 verifier() {
-  local fichier="$1" ligne n=0 cles=0 fautives="" keygen="" essai
+  local fichier="$1" bornees="${2:-}" ligne n=0 cles=0 fautives="" nues="" keygen="" essai
   [ -r "$fichier" ] || refus "illisible : $fichier"
   command -v ssh-keygen >/dev/null 2>&1 && keygen=oui
   essai="$(mktemp)" || refus "mktemp a échoué."
@@ -68,6 +136,7 @@ verifier() {
       fautives="$fautives $n"
       continue
     fi
+    if [ -n "$bornees" ] && { ! decoupe "$ligne" || ! a_commande; }; then nues="$nues $n"; fi
     if [ -n "$keygen" ]; then
       printf '%s\n' "$ligne" > "$essai"
       ssh-keygen -l -f "$essai" >/dev/null 2>&1 || fautives="$fautives $n"
@@ -76,6 +145,7 @@ verifier() {
   rm -f "$essai"
   [ "$cles" -gt 0 ] || refus "aucune clé dans $fichier : personne n'entrerait au démarrage."
   [ -z "$fautives" ] || refus "ligne(s)$fautives illisible(s) dans $fichier : la clé n'ouvrirait pas, et la machine serait injoignable au démarrage."
+  [ -z "$nues" ] || refus "ligne(s)$nues sans command= dans $fichier : la clé rendrait un shell au démarrage."
   if [ -n "$keygen" ]; then
     printf '✓ %d clé(s) lisible(s) dans %s (forme, et lecture par ssh-keygen)\n' "$cles" "$fichier"
   else
@@ -86,7 +156,13 @@ verifier() {
 VERBE="${1:-}"
 [ $# -ge 1 ] && shift
 case "$VERBE" in
-  borner)   [ $# -eq 2 ] || usage; borner "$1" "$2" ;;
-  verifier) [ $# -eq 1 ] || usage; verifier "$1" ;;
+  borner)    [ $# -eq 2 ] || usage; borner "$1" "$2" ;;
+  fusionner) [ $# -eq 2 ] || [ $# -eq 3 ] || usage; fusionner "$@" ;;
+  verifier)
+    case "$#:${2:-}" in
+      1:) verifier "$1" ;;
+      2:--toutes-bornees) verifier "$1" oui ;;
+      *) usage ;;
+    esac ;;
   *) usage ;;
 esac

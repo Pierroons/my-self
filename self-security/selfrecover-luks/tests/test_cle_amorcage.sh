@@ -9,8 +9,9 @@
 # au démarrage — ce qui ne se voit qu'au redémarrage. Le contre-témoin d'`install.sh`
 # comptait des motifs et la laissait passer ; aucun banc ne lisait la ligne produite.
 #
-# Ce banc éprouve `cle-amorcage.sh` (qui assemble et relit la ligne), sa forme seule
-# quand `ssh-keygen` manque, et le câblage d'`install.sh` et d'`INSTALL.md` sur lui.
+# Ce banc éprouve `cle-amorcage.sh` (qui assemble la ligne, la fusionne au fichier en
+# place et la relit), sa forme seule quand `ssh-keygen` manque, et le câblage
+# d'`install.sh` et d'`INSTALL.md` sur lui.
 # Aucun privilège : les clés sont jetables, tirées dans un répertoire temporaire.
 #
 # Usage  : bash tests/test_cle_amorcage.sh
@@ -87,13 +88,42 @@ printf '# rien\n\n' > "$T/sans-cle"
 verifier "fichier sans aucune clé : refusé" 1 "$(rc bash "$CLE" verifier "$T/sans-cle")"
 verifier "mal appelé : code 2" 2 "$(rc bash "$CLE" borner "$T/nue")"
 
+echo "▸ fusionner — la clé ajoutée si elle manque, les autres lignes gardées"
+printf '# réglage local\n%s\n' "$B" > "$T/en-place"
+bash "$CLE" fusionner "$T/en-place" "$T/nue" "$O" > "$T/fusion" 2> "$T/fusion.bilan"
+verifier "le commentaire local reste à sa place" "# réglage local" "$(sed -n 1p "$T/fusion")"
+verifier "⭐ shell fermé : la clé déjà là, sans command=, est bornée" "$O $B" "$(sed -n 2p "$T/fusion")"
+verifier "la clé à poser s'ajoute en fin, bornée" "$O $A" "$(sed -n 3p "$T/fusion")"
+verifier "le bilan compte les deux gestes" "1 clé(s) ajoutée(s), 1 bornée(s)" "$(cat "$T/fusion.bilan")"
+verifier "le résultat passe verifier --toutes-bornees" 0 "$(rc bash "$CLE" verifier "$T/fusion" --toutes-bornees)"
+bash "$CLE" fusionner "$T/fusion" "$T/nue" "$O" > "$T/fusion2" 2>/dev/null
+verifier "⭐ refusionné : rien ne change" identique "$(cmp -s "$T/fusion" "$T/fusion2" && echo identique || echo différent)"
+printf 'command="/bin/autre" %s\n' "$A" > "$T/autre-commande"
+bash "$CLE" fusionner "$T/autre-commande" "$T/nue" "$O" > "$T/f3" 2>/dev/null
+verifier "la clé déjà bornée sur une autre commande : gardée telle quelle" "command=\"/bin/autre\" $A" "$(cat "$T/f3")"
+printf '%s autre-commentaire\n' "${A% *}" > "$T/autre-com"
+bash "$CLE" fusionner "$T/autre-com" "$T/nue" > "$T/f4" 2>/dev/null
+verifier "même clé sous un autre commentaire : reconnue, pas doublée" 1 "$(grep -c . "$T/f4")"
+bash "$CLE" fusionner "$T/absent" "$T/nue" > "$T/f5" 2>/dev/null
+verifier "fichier en place absent, shell ouvert : la clé seule, telle quelle" "$A" "$(cat "$T/f5")"
+bash "$CLE" fusionner "$T/nue" "$T/nue" "$O" > "$T/f6" 2>/dev/null
+verifier "source et destination confondues : la clé une fois, bornée" "$O $A" "$(cat "$T/f6")"
+printf 'pas une clé\n' > "$T/illisible"
+verifier "une clé à poser illisible : refus, code 1" 1 "$(rc bash "$CLE" fusionner "$T/en-place" "$T/illisible" "$O")"
+verifier "… sans rien écrire sur la sortie" 0 "$(bash "$CLE" fusionner "$T/en-place" "$T/illisible" "$O" 2>/dev/null | wc -c)"
+verifier "verifier --toutes-bornees refuse une clé sans command=" 1 "$(rc bash "$CLE" verifier "$T/en-place" --toutes-bornees)"
+printf 'from="10.0.0.0/8" %s\n' "$B" > "$T/from"
+verifier "… même munie d'une autre option" 1 "$(rc bash "$CLE" verifier "$T/from" --toutes-bornees)"
+
 echo "▸ le câblage — install.sh et INSTALL.md passent par cle-amorcage.sh"
 verifier "install.sh exige cle-amorcage.sh parmi ses fichiers" oui \
   "$(grep -qE 'format-slot\.sh cle-amorcage\.sh; do' "$INSTALLSH" && echo oui || echo non)"
-verifier "install.sh borne par cle-amorcage.sh" oui \
-  "$(grep -qF 'cle-amorcage.sh" borner "$SSH_PUBKEY" "$SR_OPTS"' "$INSTALLSH" && echo oui || echo non)"
+verifier "install.sh fusionne par cle-amorcage.sh" oui \
+  "$(grep -qF 'cle-amorcage.sh" fusionner "$AK" "$SSH_PUBKEY"' "$INSTALLSH" && echo oui || echo non)"
 verifier "install.sh relit la ligne avant de remplacer le fichier" oui \
   "$(grep -qF 'cle-amorcage.sh" verifier "$TMP/ak.voulu"' "$INSTALLSH" && echo oui || echo non)"
+verifier "shell fermé : install.sh exige chaque clé bornée à la relecture" oui \
+  "$(grep -qF 'bornees=(--toutes-bornees)' "$INSTALLSH" && echo oui || echo non)"
 verifier "install.sh n'assemble plus la ligne lui-même" 0 "$(grep -cF 'print o ","' "$INSTALLSH")"
 verifier "la vérification finale exige le script de secours" oui \
   "$(grep -qF 'sbin/dropbear selfkeyguard/selfrecover-secours' "$INSTALLSH" && echo oui || echo non)"
