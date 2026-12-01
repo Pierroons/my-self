@@ -562,8 +562,8 @@ jobs:
           sortie=$(php demo/bi-self-duo/tests/sanity_etat.php 2>&1) && rc=0 || rc=$?
           echo "$sortie"
           [ "$rc" = 0 ] || { echo "::error::le banc de l'état de bi-self-duo a échoué"; exit 1; }
-          echo "$sortie" | grep -qE '^OK — 27/27 ' \
-            || { echo "::error::le banc de l'état de bi-self-duo n'a pas joué ses 27 cas"; exit 1; }
+          echo "$sortie" | grep -qE '^OK — 29/29 ' \
+            || { echo "::error::le banc de l'état de bi-self-duo n'a pas joué ses 29 cas"; exit 1; }
 
       # Le canari de la purge n'ôte pas sa garde (un « / » accepté effacerait hors du
       # banc) : il accepte un chemin relatif, absent du runner, et la purge sort en 0.

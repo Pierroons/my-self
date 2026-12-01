@@ -141,6 +141,11 @@ try {
         verifier("la purge refuse {$cas}, en 2", $rc === 2, "code {$rc}");
     }
     verifier('rien n\'est effacé dans le dossier refusé', is_dir($racine . '/autre/sans-meta'));
+    // Bien nommé, mais absent : la variable vise ailleurs que la démo. Ce n'est pas un succès.
+    $sortie = [];
+    exec($env . 'SELFRECOVER_SESSIONS_DIR=' . escapeshellarg($racine . '/ailleurs/demo-sessions') . ' bash ' . escapeshellarg($purge) . ' 2>&1', $sortie, $rc);
+    verifier('un dossier bien nommé mais absent : code 3, pas 0', $rc === 3, "code {$rc}");
+    verifier('… et le journal de la purge le dit', str_contains((string) @file_get_contents($purgeLog), 'dossier absent'));
 
     echo "▸ une seule source du chemin\n";
     preg_match('/^BASE="\$\{SELFRECOVER_SESSIONS_DIR:-([^}]+)\}"/m', (string) file_get_contents($purge), $m);
