@@ -30,8 +30,14 @@ case "$BASE" in
         ;;
 esac
 
+# Le garde ci-dessus juge la forme du chemin, pas son existence. Le dossier est créé
+# à la pose (README §4.2), et par la démo à sa première session : absent, c'est que
+# la variable vise ailleurs que la démo. Sortir en 0 laisserait les sessions
+# s'accumuler là où la démo écrit, sans un mot.
 if [ ! -d "$BASE" ]; then
-    exit 0
+    echo "$(date -Iseconds) dossier absent : $BASE — rien n'est purgé" >> "$LOG"
+    echo "cleanup_demo_sessions : dossier absent « $BASE » — la variable vise-t-elle le dossier de la démo ?" >&2
+    exit 3
 fi
 
 # Itère sur les UUID (dossiers au format xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx)
