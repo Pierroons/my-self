@@ -2326,13 +2326,15 @@ jobs:
   # la conv Code : le socle 1 358 s, le vote croisé 1 193 s, la part des comptes
   # récents 578 s, le quorum au moins 1 119 s — environ 75 minutes à eux quatre.
   #
-  # Le plafond applique la règle de `transverse` — 2,4 fois le pire relevé — aux
-  # 46 minutes que le job a prises à son premier passage complet, le 01/12/2026
-  # (`46584662372`) : l'estimation de 75 minutes tirée des étapes était
-  # pessimiste.
+  # 🔑 **Chaque job d'un run a sa propre machine, et elles varient d'un facteur
+  # 2,6.** Le 01/12/2026, dans la seule exécution `46584662372`, ces quatre
+  # étapes ont pris 2 797 s (46 min) pendant que `lab-4`, à côté, dépassait ses
+  # 90 minutes. Un plafond se calcule donc sur les étapes mesurées au plus lent,
+  # jamais sur la durée qu'un job a prise une fois : 2,4 fois les 75 minutes
+  # lentes, soit 180.
   lab-5:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
 
