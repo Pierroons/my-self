@@ -22,9 +22,12 @@
  * attendrait un verrou que le moteur tient ; une implémentation lente retarde
  * d'autant les écritures concurrentes. Et le journal ne se défait pas avec la
  * base : aucun geste d'arbitre ne se fait donc dans la transaction d'un hôte,
- * et un vote n'y arme pas le ban automatique. Une clôture de peine ou une levée
- * pour meute faites là, puis défaites avec elle, se refont au passage suivant,
- * et s'inscrivent alors deux fois.
+ * et un vote n'y arme ni le ban ni le retrait du vote automatiques. Une clôture
+ * de peine faite là, puis défaite avec elle, se refait au passage suivant, et
+ * s'inscrit alors deux fois.
+ *
+ * Le retour du vote que la machine a retiré, en démonstration, ne s'inscrit
+ * pas : il revient avec la remontée, que rien ne date au journal.
  */
 
 declare(strict_types=1);
@@ -37,12 +40,19 @@ interface Journal
      * Inscrit un acte. Le moteur passe un tableau dont les clés sont stables :
      *
      *   acte       `ban_debut` | `ban_fin` | `ban_leve` | `ban_prolonge` | `ban_maintenu` | `grace` |
-     *              `revue_classee`
+     *              `revue_classee` | `vote_retire` | `vote_rendu`
      *   compte     identifiant numérique du membre visé
-     *   origine    `auto` (réputation à zéro) | `admin` (arbitre) ; null pour un ban
-     *              posé avant que l'origine ne soit enregistrée
-     *   arbitre    nom de l'admin, ou null quand c'est la machine
-     *   motif      `reputation_zero` ou `meute_detectee` pour la machine, texte validé
+     *   origine    `auto` (la machine, en démonstration) | `admin` (arbitre) ; null pour
+     *              un ban posé avant que l'origine ne soit enregistrée. Absente de
+     *              `grace` et de `revue_classee`, toujours d'un arbitre
+     *   arbitre    nom du compte de l'arbitre au moment du geste, ou null quand
+     *              c'est la machine
+     *   arbitre_id identifiant de ce compte (`accounts.id`), celui que l'hôte a
+     *              passé au geste ; null quand c'est la machine. Le nom peut
+     *              changer, l'identifiant reste
+     *   motif      `reputation_zero` pour un ban de la machine, `perte_droit_de_vote`
+     *              pour son retrait du vote (`meute_detectee` dans les actes
+     *              d'avant la 0.9.0), texte validé
      *              par `validateReason()` pour un arbitre ; le même au début et à la
      *              fin d'un ban
      *   episode    numéro d'épisode (1 = premier)              ban_debut, ban_fin
@@ -51,20 +61,25 @@ interface Journal
      *              Compté depuis la 0.7.0 : une base migrée part de zéro
      *   duree      durée de la peine en secondes ; null pour   ban_debut
      *              un ban sans fin
-     *   debut      horodatage du début de la peine             ban_debut, ban_fin
+     *   debut      horodatage du début de la peine, ou du      ban_debut, ban_fin, vote_retire,
+     *              geste                                       vote_rendu
      *   jusqu_a    horodatage de fin prévue ; `Moderate::SANS_FIN`  ban_debut, ban_fin, ban_maintenu,
-     *              pour un ban sans fin                        ban_prolonge
+     *              pour un ban sans fin ; null pour un vote    ban_prolonge, vote_retire,
+     *              que la machine retire jusqu'à la remontée ;  vote_rendu
+     *              l'échéance qu'un `vote_rendu` devance
      *   sans_fin   le ban n'a pas d'échéance                   ban_debut, ban_leve, ban_prolonge
      *   de         l'échéance que la prolongation repousse     ban_prolonge
      *   observe_a  instant où la fin s'est inscrite : la       ban_fin
      *              première écriture qui a touché le compte, ou le balayage
-     *   cause      `grace` | `levee` | `meute_detectee`        ban_leve ; `levee` arrête la peine sans
-     *              effacer la récidive, `grace` remet tout au départ
+     *   cause      `grace` | `levee`                         ban_leve ; `levee` arrête la peine sans
+     *              effacer la récidive, `grace` remet tout au départ ;
+     *              `meute_detectee` dans les actes d'avant la 0.9.0
      *   anticipee  levée avant le plancher de la peine         ban_leve
      *   reste      secondes de peine qui restaient ; null      ban_leve
      *              pour un ban sans fin
      *   plancher   horodatage du plancher, ou null             ban_leve
-     *   reputation réputation avant la grâce                   grace
+     *   reputation réputation avant la grâce, ou au retrait    grace, vote_retire
+     *              du vote
      *   rang_efface       rang de meute effacé, 0 s'il n'y en avait pas    ban_leve (grâce), grace
      *   suspension_levee  une suspension de vote courait encore           ban_leve (grâce), grace
      *   raison     cause du signal fermé ; pour un ban         revue_classee, ban_maintenu,
@@ -72,8 +87,8 @@ interface Journal
      *              unique aurait portée, ou null
      *   ouverts    les causes ouvertes sur le compte quand     tous
      *              l'acte se décide, sous le verrou
-     *   ferme      les signaux que l'acte ferme, ou retire de  tous ; `[]` pour un ban
-     *              la file sans les fermer (un état vu reste   d'arbitre
+     *   ferme      les signaux que l'acte ferme, ou retire de  tous ; un ban d'arbitre
+     *              la file sans les fermer (un état vu reste   ferme les sanctions dues
      *              en base jusqu'à ce qu'il cesse), chacun
      *              `{signal, cause, ouvert_le, occurrences, detections}`
      *
@@ -93,13 +108,14 @@ interface Journal
      * un premier refus, et le fait remonter en fin de passe ; le début d'un ban
      * d'arbitre le fait remonter aussitôt. Au début d'un ban automatique, le
      * refus ne défait pas le vote qui l'a causé : la chute est signalée avec le
-     * ban dû (`ban_en_attente`), et le vote négatif suivant le retente. Et quand
-     * le balayage du site, celui d'un vote ou du planificateur, lève pour meute
-     * le ban d'un compte autre que la cible du vote, le refus ne défait pas le
-     * vote : la levée attend le balayage suivant, le compte est signalé
-     * (`levee_en_attente`), et `detectPackVoting()` le nomme. Un refus se lève par
-     * n'importe quelle exception ; sur le chemin du balayage, une `\Error` est un
-     * défaut, et remonte.
+     * ban dû (`ban_en_attente`), et le vote négatif suivant le retente. Un refus
+     * se lève par n'importe quelle exception, une `\Error` comprise : là où le
+     * refus est contenu — une fin de peine, le début d'un ban automatique, le
+     * retrait du vote, le balayage —, elle se consigne et se signale comme lui ;
+     * d'un geste d'arbitre, elle remonte. Un début de ban inscrit ici, puis défait
+     * avec la base, reste sans effet : le suivant porte ses propres dates, et le
+     * dernier inscrit est celui de la peine — le dernier dans l'ordre du journal,
+     * pas le plus tardif par sa date, qu'une horloge qui recule peut inverser.
      *
      * Une implémentation ne rappelle pas le moteur : elle est appelée au milieu
      * d'une de ses écritures, où la lecture d'un compte par le moteur

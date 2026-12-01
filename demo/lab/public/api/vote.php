@@ -19,8 +19,9 @@ $reason     = isset($body['reason']) ? (string) $body['reason'] : null;
 $reasonCode = isset($body['reason_code']) ? (string) $body['reason_code'] : null;
 
 $result = Moderate::applyVote($pdo, (int) $acc['id'], $targetType, $targetId, $value, $reason, $reasonCode);
-if ($result['ok']) {
-    // Renvoie le score à jour pour rafraîchir l'UI sans recharger
-    $result['score'] = Moderate::score($pdo, $targetType, $targetId);
-}
-json_out($result, $result['ok'] ? 200 : 400);
+// La réponse est la même pour tout vote qui passe : `ok` et le message. `blocked`,
+// sa raison ou le score à jour diraient au votant ce qu'en a fait le moteur — et,
+// pour un vote croisé, que sa cible venait de voter contre lui. Seuls les plafonds
+// du votant ont leur message : ils portent sur sa propre conduite. Le score se lit
+// au rechargement.
+json_out(['ok' => (bool) $result['ok'], 'message' => (string) $result['message']], $result['ok'] ? 200 : 400);

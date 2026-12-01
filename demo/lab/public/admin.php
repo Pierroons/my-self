@@ -24,7 +24,6 @@ if (!$account || empty($account['is_admin'])) {
     render_footer();
     exit;
 }
-
 $stats   = Admin::stats($pdo);
 $comptes = Admin::accounts($pdo);
 $fails   = Admin::failedLogins($pdo);
@@ -45,7 +44,11 @@ try {
 // Une reprise oubliée (`RepriseManquante`) se dit ici, au niveau du site, plutôt
 // que de se lire « rien à revoir ».
 $repriseManquante = null;
+$gestesSuspendus = false;
 try {
+    // Banni par un autre arbitre, un administrateur ne signe aucun geste de modération (le
+    // moteur les refuse) ; la console reste ouverte, et le lui dit.
+    $gestesSuspendus = moderation_suspendue($pdo, $account);
     $bans     = Moderate::bansEnCours($pdo);
     // Une page par cause, la plus ancienne en tête : un flot de salves remplit la sienne
     // sans pousser les autres hors de la vue. Le ban automatique se lit avec les bans.
@@ -66,19 +69,45 @@ try {
 }
 $causes = [
     'reputation_zero' => 'réputation à zéro',
-    'salve_rapide'    => 'salve de votes sans lien',
-    'meute_recidive'  => 'récidive de meute (deuxième épisode ou plus)',
-    'votants_tronques' => 'trop de votants pour la détection de meute',
+    'salve_rapide'    => 'salve de votes rapprochés',
+    'meute_recidive'  => 'récidive de meute (deuxième épisode ou plus), signalée avant la 0.9.0',
+    'votants_tronques' => 'trop de votants pour la détection de meute, signalé avant la 0.9.0',
+    'chute_sans_quorum' => 'chute sous un seuil sans assez de votants sans lien entre eux : la sanction qu\'ils ne portent pas attend un arbitre',
+    'quorum_tenu'     => 'critiques sans lien au quorum du ban, score tenu par des soutiens : rien n\'est sanctionné, un arbitre lit les deux camps',
     'votant_etendu'   => 'votant qui vise trop de membres différents',
+    'comptes_recents' => 'comptes récents qui ont voulu peser plus qu\'un membre établi sur ce compte',
     'bans_arbitre'    => 'bans d\'arbitre répétés sur ce compte',
     'journal_en_panne' => 'fin de peine non inscrite : le journal refuse d\'écrire',
-    'levee_en_attente' => 'meute reconnue, levée du ban non inscrite : le journal l\'a refusée — la grâce rend les strikes, et remet tout le compte au départ',
+    'levee_en_attente' => 'meute reconnue avant la 0.9.0, levée du ban non inscrite : le journal l\'a refusée — la grâce rend les strikes, et remet tout le compte au départ',
     'ban_en_attente'  => 'réputation à zéro, ban automatique non inscrit : le journal l\'a refusé — le vote négatif suivant le retente',
     'droit_de_vote_perdu' => 'droit de vote perdu : réputation sous le seuil du vote',
+    'perte_du_vote_due' => 'droit de vote dû au retrait, que la machine n\'a pas fait : un arbitre décide — suspendre le vote, bannir, ou laisser la remontée le rendre',
     'ban_sans_fin'    => 'ban d\'arbitre sans fin en cours',
     'ban_auto'        => 'ban automatique en cours',
     'signal_anterieur' => 'signalement repris d\'une version antérieure, sans cause',
 ];
+// Ce que le quorum a lu d'une chute (`compositionChute()`) : l'arbitre décide sur ces faits.
+$quorumEnClair = static fn (array $ch): string => sprintf('%d voix sans lien sur %d votant(s)', $ch['voix_sans_lien'], $ch['votants'])
+    . match (true) {
+        $ch['liens'] === 'non_lus' => ' · liens non lus sur cet hôte : chaque votant fait sa voix',
+        $ch['liens'] === 'muets'   => ' · aucun message privé en base : chaque votant fait sa voix',
+        $ch['paires_liees'] === null => ' · liens trop nombreux pour être tous lus : seuls les votants liés à personne comptent',
+        default => sprintf(' · %d paire(s) liée(s)', $ch['paires_liees']),
+    }
+    . ($ch['recents'] > 0 ? sprintf(' · %d compte(s) récent(s), une voix à eux tous', $ch['recents']) : '')
+    . match (true) {
+        ($ch['illisibles'] ?? 0) > 0 => sprintf(' · %d sens de messages privés à la date illisible : recherche indécise, rien n\'est sanctionné', $ch['illisibles']),
+        $ch['indecis']               => ' · recherche indécise : seules les voix trouvées comptent',
+        default                      => '',
+    };
+// Le camp qui tient le score devant le quorum des critiques (`compositionSoutiens()`).
+$soutiensEnClair = static fn (array $so): string => sprintf('soutiens : %d voix sans lien sur %d votant(s), %d point(s) rendu(s)', $so['voix_sans_lien'], $so['votants'], $so['rendu'])
+    . ($so['recents'] > 0 ? sprintf(' · %d compte(s) récent(s), une voix à eux tous', $so['recents']) : '')
+    . match (true) {
+        ($so['illisibles'] ?? 0) > 0 => sprintf(' · %d sens de messages privés à la date illisible : recherche indécise', $so['illisibles']),
+        $so['indecis']               => ' · recherche indécise : seules les voix trouvées comptent',
+        default                      => '',
+    };
 // Les deux suspensions ne sont plus posées ; une base peut encore en porter.
 $suites = [
     'avertissement'  => 'avertissement',
@@ -141,7 +170,7 @@ table.adm tr:last-child td{border-bottom:none}
     </table><?php endif; ?>
   </div>
   <div class="card">
-    <h2>⚖️ Votes neutralisés <span class="muted" style="font-size:12px">(Sybil / pack)</span></h2>
+    <h2>⚖️ Votes neutralisés <span class="muted" style="font-size:12px">(plafonds, comptes récents, croisements)</span></h2>
     <?php if (!$blocked): ?><p class="muted">Aucun vote bloqué.</p><?php else: ?>
     <table class="adm"><tr><th>Votant</th><th>Cible</th><th>Raison</th><th>Quand</th></tr>
       <?php foreach ($blocked as $b): ?>
@@ -154,7 +183,7 @@ table.adm tr:last-child td{border-bottom:none}
 
 <!-- Épisodes de meute -->
 <div class="card">
-  <h2>🐺 Épisodes de meute <span class="muted" style="font-size:12px">(rang par votant, pas par cible)</span></h2>
+  <h2>🐺 Épisodes de meute <span class="muted" style="font-size:12px">(historique d'avant la 0.9.0 : plus aucun ne s'inscrit)</span></h2>
   <?php if (!$episodes): ?><p class="muted">Aucun épisode enregistré.</p><?php else: ?>
   <table class="adm"><tr><th>Votant</th><th>Cible</th><th>Rang</th><th>Suite donnée</th><th>Quand</th></tr>
     <?php foreach ($episodes as $e): ?>
@@ -170,12 +199,24 @@ table.adm tr:last-child td{border-bottom:none}
 <div class="card">
   <h2>⛔ Bans en cours <span class="muted" style="font-size:12px">(vote et publication bloqués ; messages privés ouverts)</span></h2>
   <p class="muted" style="margin-top:0;font-size:12.5px">
+    <?php if ($gestesSuspendus): ?>
+      <span style="color:var(--danger)">⚠ Tes gestes de modération sont suspendus tant que dure ton ban d'arbitre.</span><br>
+    <?php endif; ?>
     <?php if ($repriseManquante !== null): ?>
       <span style="color:var(--danger)">⚠ Les bans et les signalements ne peuvent pas s'afficher : <?= h($repriseManquante) ?></span><br>
     <?php endif; ?>
     <?php if ($finsEnPanne !== null): ?>
       <span style="color:var(--danger)">⚠ Des peines échues attendent leur clôture : le balayage a échoué (<?= h($finsEnPanne) ?>).</span><br>
     <?php endif; ?>
+    <?php foreach (Moderate::etatDuSite($pdo) as $etatSite): ?>
+      <?php if ($etatSite['cause'] === 'liens_muets'): ?>
+        <span style="color:var(--warn)">⚠ Aucun message privé en base depuis le <?= h(date('d/m/Y', $etatSite['depuis'])) ?> : le quorum ne lit aucun lien, chaque votant fait sa voix.</span><br>
+      <?php elseif ($etatSite['cause'] === 'horloge_en_retard'): ?>
+        <span style="color:var(--danger)">⚠ L'horloge du serveur est en retard de <?= h(Moderate::dureeEnClair((int) $etatSite['ecart'])) ?> sur le dernier instant que le moteur a inscrit (<?= h(date('d/m/Y H:i', $etatSite['depuis'])) ?>) : elle a reculé, ou une démonstration a laissé cet instant en avance. Le moteur suit l'horloge : ce qui courait dure cet écart en plus, tant qu'elle ne l'a pas rattrapé.</span><br>
+      <?php elseif ($etatSite['cause'] === 'dates_aberrantes'): ?>
+        <span style="color:var(--warn)">⚠ <?= (int) $etatSite['comptes'] ?> compte(s) à la date de création illisible (nulle, négative, à venir, en millisecondes, en clair ou flottante) : ils ne votent pas tant que l'hôte ne la corrige pas.</span><br>
+      <?php endif; ?>
+    <?php endforeach; ?>
     <?php if ($erreurJournal !== null): ?>
       <span style="color:var(--danger)">⚠ Journal de modération illisible : <?= h($erreurJournal) ?></span>
     <?php elseif ($etatJournal === null): ?>
@@ -191,15 +232,16 @@ table.adm tr:last-child td{border-bottom:none}
   <table class="adm"><tr><th>Compte</th><th>Origine</th><th>Motif</th><th>Chute</th><th>Fin</th><th>Reste</th><th>Plancher</th><th></th></tr>
     <?php foreach ($bans as $b): ?>
       <tr><td>@<?= h($b['username']) ?><?php if ($b['a_revoir']): ?> <span class="tag-sm" style="color:var(--warn);border-color:var(--warn)">à revoir</span><?php endif; ?></td>
-          <td><?= $b['origine'] === 'auto' ? 'automatique' : ($b['origine'] === 'admin' ? 'arbitre' : '—') ?> · épisode <?= (int) $b['episode'] ?></td>
+          <td><?= $b['origine'] === 'auto' ? 'automatique' : ($b['origine'] === 'admin' ? 'arbitre' : '—') ?><?= $b['arbitre'] !== null ? ' @' . h($b['arbitre']['nom']) : '' ?> · épisode <?= (int) $b['episode'] ?></td>
           <td><?= h($b['origine'] === 'auto' ? 'réputation à zéro' : (string) $b['motif']) ?></td>
           <td><?php if ($b['chute'] === null): ?>—<?php else: $ch = $b['chute']; ?>
             <?= (int) $ch['votants'] ?> votant(s) · comptes de <?= h(implode(', ', array_slice($ch['ages_jours'], 0, 8)) . (count($ch['ages_jours']) > 8 ? '…' : '')) ?> j
             · en <?= h(Moderate::dureeEnClair($ch['etalement'])) ?>
+            <br><span class="muted"><?= h($quorumEnClair($ch)) ?></span>
           <?php endif; ?></td>
           <td><?= $dt($b['jusqu_a']) ?></td>
           <td><?= h(Moderate::dureeEnClair($b['reste'])) ?></td>
-          <td><?= $b['plancher'] === null ? '—' : ($b['plancher'] <= time() ? 'passé' : $dt($b['plancher'])) ?></td>
+          <td><?= $b['plancher'] === null ? '—' : ($b['plancher'] <= Moderate::maintenant() ? 'passé' : $dt($b['plancher'])) ?></td>
           <td style="white-space:nowrap">
             <button class="btn mini js-modaction" data-id="<?= $b['account_id'] ?>" data-op="lever">⏹ lever</button>
             <?php if ($b['origine'] === 'admin'): ?><button class="btn btn-ghost mini js-modaction" data-id="<?= $b['account_id'] ?>" data-op="prolonger">⏩ rallonger</button><?php endif; ?>
@@ -217,12 +259,18 @@ table.adm tr:last-child td{border-bottom:none}
       <tr><th colspan="5" style="text-align:left"><?= h($causes[$f['cause']] ?? $f['cause']) ?>
         <span class="muted">— <?= $affiches ?> <?= $affiches > 1 ? 'signaux' : 'signal' ?><?= $f['total_cause'] > $affiches ? ' affichés sur ' . (int) $f['total_cause'] . ', les plus anciens d\'abord' : '' ?></span></th></tr>
       <?php endif; ?>
-      <tr><td>@<?= h($f['username']) ?></td>
+      <tr><td>@<?= h($f['username']) ?><?php if (in_array($f['cause'], ['chute_sans_quorum', 'reputation_zero', 'perte_du_vote_due'], true)): ?>
+            <br><span class="muted"><?= h($quorumEnClair(Moderate::compositionChute($pdo, (int) $f['account_id'], Moderate::maintenant()))) ?></span><?php endif; ?>
+          <?php if ($f['cause'] === 'quorum_tenu'): ?>
+            <br><span class="muted">critiques : <?= h($quorumEnClair(Moderate::compositionChute($pdo, (int) $f['account_id'], Moderate::maintenant()))) ?></span>
+            <br><span class="muted"><?= h($soutiensEnClair(Moderate::compositionSoutiens($pdo, (int) $f['account_id'], Moderate::maintenant()))) ?></span><?php endif; ?></td>
           <td><?= (int) $f['occurrences'] ?><?php if ($f['detections'] > $f['occurrences']): ?> <span class="muted">· <?= (int) $f['detections'] ?> détections</span><?php endif; ?></td>
           <td><?= h(date('d/m/Y H:i', $f['ouvert_le'])) ?></td>
           <td>★ <?= (int) $f['reputation'] ?></td>
           <td style="white-space:nowrap">
-            <?php if ($f['cause'] !== 'journal_en_panne'): ?><button class="btn btn-ghost mini js-modaction" data-id="<?= $f['account_id'] ?>" data-op="classer" data-signal="<?= $f['signal'] ?>" data-det="<?= $f['detections'] ?>">📁 classer</button><?php endif; ?>
+            <?php // Ce que le moteur refuse de classer : la console ne l'offre pas.
+            if (!in_array($f['cause'], ['journal_en_panne', 'ban_en_attente'], true) && !($f['cause'] === 'perte_du_vote_due' && Moderate::config()->usage === \Pierroons\SelfModerate\Usage::DEMONSTRATION)): ?><button class="btn btn-ghost mini js-modaction" data-id="<?= $f['account_id'] ?>" data-op="classer" data-signal="<?= $f['signal'] ?>" data-det="<?= $f['detections'] ?>">📁 classer</button><?php endif; ?>
+            <?php if ($f['cause'] === 'perte_du_vote_due'): ?><button class="btn btn-ghost mini js-modaction" data-id="<?= $f['account_id'] ?>" data-op="suspendre">🔇 suspendre le vote</button><?php endif; ?>
             <button class="btn btn-ghost mini js-modaction" data-id="<?= $f['account_id'] ?>" data-op="ban">🔨 bannir</button>
             <button class="btn mini js-modaction" data-id="<?= $f['account_id'] ?>" data-op="pardon">✅ gracier</button>
           </td></tr>
@@ -233,19 +281,20 @@ table.adm tr:last-child td{border-bottom:none}
 <!-- Comptes -->
 <div class="card">
   <h2>👥 Comptes</h2>
-  <?php $enDemo = Moderate::regles(); $enService = \Pierroons\SelfModerate\Config::prod(); ?>
-  <p class="adm-warn" style="margin-top:0">⏱️ <strong>Durées de démonstration</strong> (volontaire, pour tester vite) : anti-Sybil <strong><?= h($enDemo['sybil']) ?></strong>, bans <strong><?= h($enDemo['paliers']) ?></strong>, dernier palier reconduit. En service (<code>Config::prod()</code>) : anti-Sybil <?= h(Moderate::dureeEnClair($enService->ageMinPourVoterSecondes)) ?>, bans <?= h(implode(' → ', array_map([Moderate::class, 'dureeEnClair'], $enService->dureesBan))) ?>. Jamais de ban définitif prononcé par la machine.</p>
+  <?php $enDemo = Moderate::regles(); $enService = \Pierroons\SelfModerate\Config::prod(\Pierroons\SelfModerate\Messagerie::DM); ?>
+  <p class="adm-warn" style="margin-top:0">⏱️ <strong>Durées de démonstration</strong> (volontaire, pour tester vite) : anti-Sybil <strong><?= h($enDemo['sybil']) ?></strong>, bans <strong><?= h($enDemo['paliers']) ?></strong>, dernier palier reconduit. En service (<code>Config::prod()</code>), la machine ne bannit ni ne retire le vote : elle signale, un arbitre décide ; anti-Sybil <?= h(Moderate::dureeEnClair($enService->ageMinPourVoterSecondes)) ?>. Jamais de ban définitif prononcé par la machine.</p>
   <table class="adm"><tr><th>ID</th><th>Identifiant</th><th>Réputation</th><th>Créé</th><th>Profil déchiffré</th><th>Modération</th></tr>
     <?php foreach ($comptes as $c): ?>
       <tr>
         <td><?= (int) $c['id'] ?></td>
         <td>@<?= h($c['username']) ?> <?php if ($c['is_admin']): ?><span class="tag-sm" style="color:var(--acc);border-color:var(--acc)">admin</span><?php endif; ?></td>
-        <td>★ <?= (int) ($c['reputation'] ?? Moderate::config()->reputationInitiale) ?><?php if ((int) $c['banned_until'] > time()): ?> <span class="tag-sm" style="color:var(--danger);border-color:var(--danger)">banni</span><?php endif; ?></td>
+        <td>★ <?= (int) ($c['reputation'] ?? Moderate::config()->reputationInitiale) ?><?php if ((int) $c['banned_until'] > Moderate::maintenant()): ?> <span class="tag-sm" style="color:var(--danger);border-color:var(--danger)">banni</span><?php endif; ?><?php if ((int) $c['vote_muted_until'] > Moderate::maintenant()): ?> <span class="tag-sm" title="jusqu'au <?= h(date('d/m/Y H:i', (int) $c['vote_muted_until'])) ?>">vote suspendu</span><?php endif; ?></td>
         <td><?= $dt((int) $c['created_at']) ?></td>
         <td><button class="btn btn-ghost mini js-voirprofil" data-id="<?= (int) $c['id'] ?>">👁 voir (mémo)</button>
             <div id="prof-<?= (int) $c['id'] ?>"></div></td>
         <td style="white-space:nowrap">
           <button class="btn btn-ghost mini js-modaction" data-id="<?= (int) $c['id'] ?>" data-op="ban">🔨 bannir</button>
+          <?php if ((int) $c['vote_muted_until'] > Moderate::maintenant()): ?><button class="btn btn-ghost mini js-modaction" data-id="<?= (int) $c['id'] ?>" data-op="rendre">🔊 rendre le vote</button><?php else: ?><button class="btn btn-ghost mini js-modaction" data-id="<?= (int) $c['id'] ?>" data-op="suspendre">🔇 suspendre le vote</button><?php endif; ?>
           <button class="btn mini js-modaction" data-id="<?= (int) $c['id'] ?>" data-op="pardon">✅ gracier</button>
         </td>
       </tr>
@@ -448,12 +497,20 @@ function modAction(id,op,vu){
     pardon:'Motif de la grâce — exigé avant le plancher de la peine, facultatif ensuite. La grâce remet le compte au départ, récidive comprise :',
     prolonger:'Motif du rallongement — pourquoi la peine s\'allonge :',
     maintenir:'Motif du maintien — pourquoi la peine continue :',
-    classer:'Motif du classement — pourquoi ce signalement n\'appelle aucun geste :'
+    classer:'Motif du classement — pourquoi ce signalement n\'appelle aucun geste :',
+    suspendre:'Motif de la suspension du vote — une phrase de 40 caractères au moins, inscrite au journal :',
+    rendre:'Motif du retour du vote — facultatif :'
   };
   // Le moteur juge la durée : une saisie illisible part à 0, et il la refuse.
   let secondes=0;
   if(op==='prolonger'){
     const minutes=prompt('Durée à ajouter à la peine, en minutes :','10');
+    if(minutes===null) return;
+    secondes=Math.round(parseFloat(minutes)*60)||0;
+  }
+  if(op==='suspendre'){
+    // Vide : la durée d'un ban d'arbitre.
+    const minutes=prompt('Durée de la suspension, en minutes (vide : celle d\'un ban d\'arbitre) :','');
     if(minutes===null) return;
     secondes=Math.round(parseFloat(minutes)*60)||0;
   }

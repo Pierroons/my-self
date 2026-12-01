@@ -511,6 +511,9 @@ verifier('un motif automatique hors de la liste fermée ne sort pas : l\'origine
 // consultation de l'arbitre modifierait l'état qu'elle consulte. Ailleurs, la
 // mesure serait verte pour rien — rien n'y serait à écrire.
 $pdoP->prepare('UPDATE member_moderation SET banned_until = ? WHERE account_id = 1')->execute([time() - 60]);
+// La peine ouverte que le moteur tient pour chaque ban depuis la 0.7.0 : sans elle, il
+// prend ce compte pour une reprise oubliée, et un balayage lève au lieu d'écrire.
+\Pierroons\SelfModerate\Moderate::migrerBans($pdoP);
 $ecrituresAvant = (int) $pdoP->query('SELECT total_changes()')->fetchColumn();
 $purgee = $sanctionLue();
 $ecrituresApres = (int) $pdoP->query('SELECT total_changes()')->fetchColumn();
@@ -518,8 +521,8 @@ verifier('⭐ une peine purgée ne se lit plus — en cours seulement', $purgee 
 verifier('lire les faits n\'écrit rien en base, même sur une peine échue que le moteur constaterait',
     $ecrituresApres === $ecrituresAvant, ($ecrituresApres - $ecrituresAvant) . ' écriture(s)');
 $pdoP->prepare('UPDATE member_moderation SET vote_muted_until = ? WHERE account_id = 1')->execute([$jusqua]);
-verifier('une suspension de vote encore en base se lit, avec la seule origine qui en ait posé',
-    $sanctionLue() === ['sanction' => 'vote_suspendu', 'sanction_jusqu_au' => gmdate('Y-m-d', $jusqua), 'sanction_origine' => 'meute_detectee'],
+verifier('une suspension de vote se lit, avec son origine : un arbitre',
+    $sanctionLue() === ['sanction' => 'vote_suspendu', 'sanction_jusqu_au' => gmdate('Y-m-d', $jusqua), 'sanction_origine' => 'arbitre'],
     json_encode($sanctionLue()));
 
 echo "\n→ ⭐ Le dégel est atteignable, et il rend la porte\n";

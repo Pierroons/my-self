@@ -10,6 +10,7 @@ namespace Pierroons\MySelfLab;
 use PDO;
 
 require_once __DIR__ . '/secret_instance.php';
+require_once __DIR__ . '/moderation_config.php';
 
 final class Db
 {
@@ -611,50 +612,101 @@ final class Db
             ');
         }
 
-        // SelfModerate — cause du signalement, convalescence (remontée passive), et
-        // début, origine et motif d'un ban.
-        $cols = self::$pdo->query('PRAGMA table_info(member_moderation)')->fetchAll(PDO::FETCH_COLUMN, 1);
+        // SelfModerate — les colonnes que le lab portait déjà à la 0.6 du module, qui ne
+        // relève pas une base plus ancienne. Un vote d'avant `effet` la garde à NULL : le
+        // moteur le lit sans effet connu.
         foreach ([
-            'review_reason'    => 'TEXT',
-            'convalescent'     => 'INTEGER NOT NULL DEFAULT 0',
-            'last_regen_at'    => 'INTEGER NOT NULL DEFAULT 0',
-            'vote_muted_until' => 'INTEGER NOT NULL DEFAULT 0',
-            'ban_debut'        => 'INTEGER NOT NULL DEFAULT 0',
-            'ban_origine'      => 'TEXT',
-            'ban_motif'        => 'TEXT',
-            'strikes_admin'    => 'INTEGER NOT NULL DEFAULT 0',
-        ] as $col => $type) {
-            if (!in_array($col, $cols, true)) {
-                self::$pdo->exec("ALTER TABLE member_moderation ADD COLUMN $col $type");
-            }
-        }
-
-        // SelfModerate — les signaux passent de la case à `mod_signaux`, UNE fois, par le module
-        // (`migrerSignaux()`, qui dit ce qu'il reprend). La marque est au lab : rejouée à chaque
-        // ouverture, la copie relirait le résumé que le moteur tient dans la case, et un écrivain
-        // resté à l'ancienne forme y deviendrait un signal, sans un mot.
-        if (self::$pdo->query("SELECT 1 FROM lab_migrations WHERE nom = 'signaux-en-table'")->fetchColumn() === false) {
-            require_once __DIR__ . '/../vendor/autoload.php';
-            self::$pdo->exec('BEGIN IMMEDIATE');
-            try {
-                if (self::$pdo->query("SELECT 1 FROM lab_migrations WHERE nom = 'signaux-en-table'")->fetchColumn() === false) {
-                    \Pierroons\SelfModerate\Moderate::migrerSignaux(self::$pdo);
-                    self::$pdo->prepare("INSERT INTO lab_migrations (nom, faite_le) VALUES ('signaux-en-table', ?)")
-                        ->execute([time()]);
+            'member_moderation' => [
+                'review_reason'    => 'TEXT',
+                'convalescent'     => 'INTEGER NOT NULL DEFAULT 0',
+                'last_regen_at'    => 'INTEGER NOT NULL DEFAULT 0',
+                'vote_muted_until' => 'INTEGER NOT NULL DEFAULT 0',
+                'ban_debut'        => 'INTEGER NOT NULL DEFAULT 0',
+                'ban_origine'      => 'TEXT',
+                'ban_motif'        => 'TEXT',
+            ],
+            'mod_votes' => ['reason' => 'TEXT', 'reason_code' => 'TEXT', 'effet' => 'INTEGER'],
+        ] as $table => $ajouts) {
+            $cols = self::$pdo->query("PRAGMA table_info($table)")->fetchAll(PDO::FETCH_COLUMN, 1);
+            foreach ($ajouts as $col => $type) {
+                if (!in_array($col, $cols, true)) {
+                    self::$pdo->exec("ALTER TABLE $table ADD COLUMN $col $type");
                 }
-                self::$pdo->exec('COMMIT');
-            } catch (\Throwable $e) {
-                self::$pdo->exec('ROLLBACK');
-                throw $e;
             }
         }
 
-        // SelfModerate — motif de vote, et ce que le vote a changé à la réputation.
-        // Un vote d'avant cette colonne la garde à NULL : le moteur le lit sans effet connu.
-        $cols = self::$pdo->query('PRAGMA table_info(mod_votes)')->fetchAll(PDO::FETCH_COLUMN, 1);
-        foreach (['reason' => 'TEXT', 'reason_code' => 'TEXT', 'effet' => 'INTEGER'] as $col => $type) {
-            if (!in_array($col, $cols, true)) {
-                self::$pdo->exec("ALTER TABLE mod_votes ADD COLUMN $col $type");
+        // SelfModerate — les colonnes ajoutées après la 0.6, leurs valeurs et les index
+        // sont au module (`monter()`, qui ne lit que le schéma quand rien ne manque). Les
+        // tables, elles, naissent de `schema.sql`, avec les clés du lab : les deux
+        // reprises qui suivent lui restent donc. Une passe qui a écrit rend ce qu'elle
+        // a fait : le lab le range à son journal d'erreurs.
+        require_once __DIR__ . '/../vendor/autoload.php';
+        $montee = \Pierroons\SelfModerate\Moderate::monter(self::$pdo);
+
+        try {
+            // SelfModerate — les signaux passent de la case à `mod_signaux`, UNE fois, par le module
+            // (`migrerSignaux()`, qui dit ce qu'il reprend). La marque est au lab : rejouée à chaque
+            // ouverture, la copie relirait le résumé que le moteur tient dans la case, et un écrivain
+            // resté à l'ancienne forme y deviendrait un signal, sans un mot.
+            //
+            // Les deux reprises s'ouvrent par `beginTransaction()` : avant PHP 8.4, PDO ne voit
+            // pas une transaction ouverte en SQL, et le moteur la refuserait. Celle de PDO est
+            // différée : l'écriture qui ne touche rien prend le verrou avant la lecture de la
+            // marque, comme `BEGIN IMMEDIATE` — une transaction qui a lu ne peut plus l'attendre.
+            if (self::$pdo->query("SELECT 1 FROM lab_migrations WHERE nom = 'signaux-en-table'")->fetchColumn() === false) {
+                require_once __DIR__ . '/../vendor/autoload.php';
+                self::$pdo->beginTransaction();
+                try {
+                    self::$pdo->exec('UPDATE lab_migrations SET nom = nom WHERE 0');
+                    if (self::$pdo->query("SELECT 1 FROM lab_migrations WHERE nom = 'signaux-en-table'")->fetchColumn() === false) {
+                        \Pierroons\SelfModerate\Moderate::migrerSignaux(self::$pdo);
+                        self::$pdo->prepare("INSERT INTO lab_migrations (nom, faite_le) VALUES ('signaux-en-table', ?)")
+                            ->execute([time()]);
+                    }
+                    self::$pdo->commit();
+                } catch (\Throwable $e) {
+                    self::$pdo->rollBack();
+                    throw $e;
+                }
+            }
+
+            // SelfModerate — les bans en cours reçoivent leur ligne dans `mod_peines`, que
+            // `schema.sql` vient de créer (`migrerBans()`, rejouable sans effet). Après la
+            // colonne `mod_votes.effet`, que la reprise lit pour figer les causes. La marque
+            // évite de relire `member_moderation` à chaque ouverture.
+            if (self::$pdo->query("SELECT 1 FROM lab_migrations WHERE nom = 'peines-en-table'")->fetchColumn() === false) {
+                require_once __DIR__ . '/../vendor/autoload.php';
+                self::$pdo->beginTransaction();
+                try {
+                    self::$pdo->exec('UPDATE lab_migrations SET nom = nom WHERE 0');
+                    if (self::$pdo->query("SELECT 1 FROM lab_migrations WHERE nom = 'peines-en-table'")->fetchColumn() === false) {
+                        \Pierroons\SelfModerate\Moderate::migrerBans(self::$pdo);
+                        self::$pdo->prepare("INSERT INTO lab_migrations (nom, faite_le) VALUES ('peines-en-table', ?)")
+                            ->execute([time()]);
+                    }
+                    self::$pdo->commit();
+                } catch (\Throwable $e) {
+                    self::$pdo->rollBack();
+                    throw $e;
+                }
+            }
+        } finally {
+            // Ce que la passe a fait se dit même si une reprise échoue : validé, il ne se
+            // redirait jamais, monter() n'ayant plus rien à faire à l'ouverture suivante.
+            if ($montee !== []) {
+                error_log('SelfModerate, monter() : ' . json_encode(
+                    array_values(array_filter($montee, static fn (array $e): bool => $e['etape'] !== 'constat')),
+                    JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES
+                ));
+            }
+        }
+
+        // Ce qu'elle ne répare pas se relit après les reprises, qui en ferment : lu avant,
+        // chaque montée d'une ancienne base dirait une reprise qui manque.
+        if ($montee !== []) {
+            $reste = \Pierroons\SelfModerate\Moderate::monter(self::$pdo, true);
+            if ($reste !== []) {
+                error_log('SelfModerate, monter(), ce qui reste : ' . json_encode($reste, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
             }
         }
 

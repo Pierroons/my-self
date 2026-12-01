@@ -114,6 +114,21 @@ CREATE TABLE IF NOT EXISTS dm (
     FOREIGN KEY (recipient_id) REFERENCES accounts(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_dm_recipient ON dm(recipient_id, created_at);
+-- La lecture des liens du quorum de SelfModerate : une recherche par sens, quel que soit le volume des messages.
+CREATE INDEX IF NOT EXISTS idx_dm_paire ON dm(recipient_id, sender_id, created_at);
+
+-- Blocage des messages privés : entre deux membres dont l'un a bloqué l'autre, l'envoi
+-- est refusé, dans les deux sens, et rien n'entre dans `dm` — SelfModerate y lit les
+-- liens entre votants, et un message sous blocage en fabriquerait un entre un
+-- harceleur et sa victime. Le blocage ne touche jamais l'historique de `dm`.
+CREATE TABLE IF NOT EXISTS dm_blocages (
+    bloqueur_id INTEGER NOT NULL,
+    bloque_id   INTEGER NOT NULL,
+    created_at  INTEGER NOT NULL,
+    PRIMARY KEY (bloqueur_id, bloque_id),
+    FOREIGN KEY (bloqueur_id) REFERENCES accounts(id) ON DELETE CASCADE,
+    FOREIGN KEY (bloque_id) REFERENCES accounts(id) ON DELETE CASCADE
+);
 
 -- Profil membre — champs perso CHIFFRÉS at-rest (XChaCha20-Poly1305 via SelfDataGuard).
 -- Un dump SQL ne révèle que des blobs : aucune donnée personnelle en clair.
@@ -124,7 +139,13 @@ CREATE TABLE IF NOT EXISTS profiles (
     FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE
 );
 
--- SelfModerate — réputation + sanctions par membre
+-- SelfModerate — les tables du moteur, jusqu'aux index partiels de `member_moderation`.
+-- Leur schéma est celui du module (`bi-self/selfmoderate/src/Schema.php`), que
+-- `Moderate::monter()` complète sur une base ancienne. Le lab les crée ici pour
+-- leurs clés vers `accounts`, que le module ne pose pas ; `sanity_moderate.php`
+-- tient les deux d'accord, clés comprises.
+
+-- Réputation + sanctions par membre
 CREATE TABLE IF NOT EXISTS member_moderation (
     account_id     INTEGER PRIMARY KEY,
     reputation     INTEGER NOT NULL DEFAULT 20,
@@ -133,7 +154,7 @@ CREATE TABLE IF NOT EXISTS member_moderation (
     voting_rights  INTEGER NOT NULL DEFAULT 1,
     banned_until   INTEGER NOT NULL DEFAULT 0,
     ban_debut      INTEGER NOT NULL DEFAULT 0,  -- début de la peine en cours : le plancher en dépend
-    ban_origine    TEXT,                        -- 'auto' | 'admin' — seul un ban 'auto' se lève sur meute détectée
+    ban_origine    TEXT,                        -- 'auto' | 'admin'
     ban_motif      TEXT,                        -- le même au journal, au début et à la fin
     needs_review   INTEGER NOT NULL DEFAULT 0,  -- résumé de mod_signaux, tenu par le moteur pour qui lit la base :
     review_reason  TEXT,                        -- un signal à voir existe ; le premier comportement, sinon le dernier état
@@ -141,6 +162,11 @@ CREATE TABLE IF NOT EXISTS member_moderation (
     last_regen_at  INTEGER NOT NULL DEFAULT 0,
     vote_muted_until INTEGER NOT NULL DEFAULT 0, -- suspension du droit de vote, à échéance : séparée de
                                                  -- voting_rights, que la convalescence rendrait dès 5 points
+    chute_soldee_le INTEGER NOT NULL DEFAULT 0, -- instant de la dernière chute soldée (fin de ban, grâce, levée)
+    chute_soldee_vote INTEGER NOT NULL DEFAULT 0, -- identifiant du dernier vote inscrit à ce solde : le quorum ne
+                                                  -- lit que les votes d'après, quelle que soit leur date
+    soutien_lu_le  INTEGER NOT NULL DEFAULT 0,  -- dernière recherche du quorum tenu par des soutiens :
+                                                 -- une par tranche de balayage, que le balayage refait
     updated_at     INTEGER NOT NULL,
     FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE
 );
@@ -159,6 +185,8 @@ CREATE TABLE IF NOT EXISTS mod_votes (
     blocked_reason TEXT,
     effet          INTEGER,                  -- ce que le vote a changé à la réputation : 0 s'il a buté sur une
                                              -- borne, remis à 0 quand la réputation revient au départ
+    voter_created_at INTEGER,                -- la date de création du votant, gardée au vote : sa classe,
+                                             -- récent ou établi, ne dépend plus de son compte
     created_at     INTEGER NOT NULL,
     FOREIGN KEY (voter_id) REFERENCES accounts(id) ON DELETE CASCADE
 );
@@ -166,11 +194,9 @@ CREATE INDEX IF NOT EXISTS idx_modvotes_target ON mod_votes(target_type, target_
 CREATE INDEX IF NOT EXISTS idx_modvotes_author ON mod_votes(target_author, created_at);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_modvotes_unique ON mod_votes(voter_id, target_type, target_id);
 
--- SelfModerate — épisodes de meute, un enregistrement par votant et par cible.
--- Le rang compte les récidives, qui partent en revue humaine : il appartient au
--- VOTANT, pas à la cible. Compté sur la cible, un groupe changeant de proie
--- resterait éternellement au rang 1, et une victime visée par plusieurs groupes
--- ferait signaler des primo-délinquants.
+-- SelfModerate — épisodes de meute consignés avant la 0.9.0, une ligne par votant
+-- et par cible ; le rang appartient au VOTANT. Seule la grâce y écrit encore : sa
+-- ligne efface le rang qui la précède.
 CREATE TABLE IF NOT EXISTS mod_pack_flags (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     voter_id      INTEGER NOT NULL,
@@ -192,6 +218,14 @@ CREATE TABLE IF NOT EXISTS mod_sweeps (
     slot INTEGER PRIMARY KEY   -- intdiv(heure du vote, balayagePeriodeSecondes)
 );
 
+-- SelfModerate — l'instant le plus avancé que les écritures du moteur ont inscrit :
+-- l'état du site dit quand l'horloge est en deçà (`horloge_en_retard`). Une ligne,
+-- celle du site.
+CREATE TABLE IF NOT EXISTS mod_horloge (
+    id      INTEGER PRIMARY KEY CHECK (id = 1),
+    instant INTEGER NOT NULL
+);
+
 -- SelfModerate — les signaux OUVERTS à l'arbitre, une ligne par compte et par cause.
 -- Un signal clos n'y est plus : un comportement, l'acte qui l'a classé le nomme au
 -- journal ; un état tombe avec son état. Un tiers qui recommence sans fin fait monter
@@ -200,10 +234,11 @@ CREATE TABLE IF NOT EXISTS mod_signaux (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,  -- jamais réutilisé : un geste nomme l'instance qu'il a vue
     account_id  INTEGER NOT NULL,
     cause       TEXT NOT NULL,     -- état : 'reputation_zero' | 'ban_auto' | 'journal_en_panne' |
-                                   -- 'levee_en_attente' | 'ban_en_attente' | 'droit_de_vote_perdu' |
-                                   -- 'ban_sans_fin' ; comportement :
-                                   -- 'salve_rapide' | 'meute_recidive' | 'votants_tronques' | 'votant_etendu' |
-                                   -- 'bans_arbitre' ;
+                                   -- 'ban_en_attente' | 'droit_de_vote_perdu' | 'perte_du_vote_due' |
+                                   -- 'ban_sans_fin' | 'chute_sans_quorum' | 'quorum_tenu' ; comportement :
+                                   -- 'salve_rapide' | 'votant_etendu' | 'comptes_recents' | 'bans_arbitre' ;
+                                   -- avant la 0.9.0 : 'levee_en_attente' (état), 'meute_recidive' et
+                                   -- 'votants_tronques' (comportements) ;
                                    -- 'signal_anterieur' : une case ouverte sans cause, reprise à la migration
     ouvert_le   INTEGER NOT NULL,
     derniere_le INTEGER NOT NULL,  -- dernière occurrence comptée ; pour `journal_en_panne`, le dernier refus
@@ -216,6 +251,56 @@ CREATE TABLE IF NOT EXISTS mod_signaux (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_signaux_compte ON mod_signaux(account_id, cause);
 CREATE INDEX IF NOT EXISTS idx_signaux_file ON mod_signaux(cause, ouvert_le);
+
+-- SelfModerate — l'historique des peines, une ligne écrite au début de chacune.
+-- `member_moderation` porte l'état du moment et l'efface à la fin ; ici, la peine
+-- reste, avec qui l'a prononcée et comment elle a fini. L'arbitre est copié
+-- (identifiant et nom) sans clé étrangère : la trace survit à son compte. Le
+-- compte puni, lui, l'emporte : sa suppression efface son historique, et le
+-- journal reste la trace.
+CREATE TABLE IF NOT EXISTS mod_peines (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id        INTEGER NOT NULL,
+    origine           TEXT,              -- 'auto' | 'admin' ; NULL : ban d'origine inconnue, repris
+    episode           INTEGER NOT NULL,  -- le numéro d'épisode (`strikes`) que la peine a pris
+    motif             TEXT,
+    arbitre_id        INTEGER,           -- NULL : la machine, ou une reprise
+    arbitre_nom       TEXT,
+    debut             INTEGER NOT NULL,  -- 0 : début inconnu d'une peine reprise
+    echeance_initiale INTEGER NOT NULL,
+    echeance          INTEGER NOT NULL,  -- prolongations comprises ; Moderate::SANS_FIN pour un ban sans fin
+    decide_le         INTEGER NOT NULL,  -- la dernière décision : le début, ou la dernière prolongation
+    decide_par_id     INTEGER,           -- l'arbitre de cette décision ; NULL : la machine, ou une reprise
+    decide_par_nom    TEXT,
+    prolongations     INTEGER NOT NULL DEFAULT 0,
+    fin               INTEGER,           -- NULL tant qu'elle court ; l'échéance quand le temps l'a close
+    fin_cause         TEXT,              -- 'echeance' | 'levee' | 'grace' | 'meute_detectee' (avant la 0.9.0) |
+                                         -- 'hors_moteur' : fermée par migrerBans(), sa fin réelle inconnue
+    fin_arbitre_id    INTEGER,
+    fin_arbitre_nom   TEXT,
+    reprise           INTEGER NOT NULL DEFAULT 0,  -- 1 : ouverte par migrerBans(), ce que la base ignorait reste inconnu
+    FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_peines_ouverte ON mod_peines(account_id) WHERE fin IS NULL;
+CREATE INDEX IF NOT EXISTS idx_peines_compte ON mod_peines(account_id, id);
+
+-- Les causes d'une peine, figées à son début : les votes reçus dont l'effet était
+-- négatif. Une copie, sans clé vers `mod_votes` : la remise au départ met l'effet
+-- à zéro, un compte supprimé emporte ses votes, la cause reste.
+CREATE TABLE IF NOT EXISTS mod_peine_causes (
+    peine_id  INTEGER NOT NULL,
+    vote_id   INTEGER NOT NULL,
+    voter_id  INTEGER NOT NULL,
+    effet     INTEGER NOT NULL,
+    vote_le   INTEGER NOT NULL,
+    PRIMARY KEY (peine_id, vote_id),
+    FOREIGN KEY (peine_id) REFERENCES mod_peines(id) ON DELETE CASCADE
+);
+
+-- Les listes de l'arbitre et `bansEnCours()` filtrent sur ces colonnes ; le
+-- balayage, qui lit aussi la convalescence, parcourt la table.
+CREATE INDEX IF NOT EXISTS idx_modmod_revue ON member_moderation(account_id) WHERE needs_review = 1;
+CREATE INDEX IF NOT EXISTS idx_modmod_ban ON member_moderation(banned_until) WHERE banned_until > 0;
 
 -- Rapports red team — soumis via formulaire public. Le corps du rapport
 -- (titre, description, repro, contact) est chiffré en PGP dans le navigateur :
