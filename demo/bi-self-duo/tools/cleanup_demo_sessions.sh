@@ -6,9 +6,11 @@
 # SELFRECOVER_SESSIONS_DIR, sinon le défaut de DemoSession::BASE_DIR_DEFAUT
 # (lib/session_manager.php), recopié ici et comparé par tests/sanity_etat.php.
 #
-# À exécuter via cron toutes les 5 minutes, avec la même variable que le groupe
-# d'ouvriers PHP de la démo :
-#   */5 * * * * SELFRECOVER_SESSIONS_DIR=… /opt/selfrecover-demo/cleanup_demo_sessions.sh
+# À exécuter toutes les 5 minutes, en root, avec la même variable que le groupe
+# d'ouvriers PHP de la démo — une ligne de /etc/cron.d/ :
+#   */5 * * * * root SELFRECOVER_SESSIONS_DIR=… /opt/selfjustice/bin/cleanup_demo_sessions.sh
+# Posée d'un seul côté, la variable sépare les deux dossiers : la démo écrit dans
+# l'un, la purge vide l'autre, et aucun des deux ne le signale.
 
 set -u
 
