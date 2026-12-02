@@ -68,11 +68,15 @@ uuid_de() {
   printf '%s' "$u"
 }
 
-# Le dernier `--format` du fichier est celui de la ligne exécutée : les
-# commentaires le citent avant elle.
+# Le format que produit un keyscript : ses --format hors commentaires. Deux formats
+# différents rendent « ambigu » : jugé sur le dernier, un keyscript dont une ligne
+# exécutée produit raw et une autre hex passait en silence.
 format_de() {
-  grep -oE -- '--format[= ](hex|raw)' "$1" | tail -n1 | sed -E 's/^--format[= ]//'
+  local f
+  f="$(grep -v '^[[:space:]]*#' "$1" | grep -oE -- '--format[= ](hex|raw)' | sed -E 's/^--format[= ]//' | sort -u)"
+  if [ "$(printf '%s\n' "$f" | grep -c .)" -gt 1 ]; then printf 'ambigu'; else printf '%s' "$f"; fi
 }
+AMBIGU="porte deux formats (hex et raw) hors commentaires : impossible de dire lequel il produit."
 
 # 32 octets : la longueur par défaut de selfrecover_derive.c, que le keyscript ne
 # change pas ; l'hexadécimal en écrit deux caractères par octet.
@@ -134,6 +138,7 @@ case "$VERBE" in
     VOLUME="$1"; KEYSCRIPT="$2"; SKG="${3:-/etc/selfkeyguard}"; CRYPTTAB="${4:-/etc/crypttab}"
     [ -r "$KEYSCRIPT" ] || refus "keyscript à poser introuvable : $KEYSCRIPT"
     LIVRE="$(format_de "$KEYSCRIPT")"
+    [ "$LIVRE" != ambigu ] || refus "le keyscript $KEYSCRIPT $AMBIGU"
     [ -n "$LIVRE" ] || refus "le keyscript $KEYSCRIPT ne dit pas quel format il produit (aucun --format hex|raw)."
     UUID="$(uuid_de "$VOLUME")" || exit 1
     MARQUEUR="$SKG/format-slot"
@@ -173,6 +178,7 @@ case "$VERBE" in
     [ $# -ge 1 ] || usage
     [ -r "$1" ] || refus "keyscript introuvable : $1"
     FORMAT="$(format_de "$1")"
+    [ "$FORMAT" != ambigu ] || refus "le keyscript $1 $AMBIGU"
     taille_de "$FORMAT" || refus "le keyscript $1 ne dit pas quel format il produit (aucun --format hex|raw)."
     ;;
 
@@ -186,6 +192,7 @@ case "$VERBE" in
     [ -r "$CRYPTTAB" ] || injugeable "crypttab illisible : $CRYPTTAB"
     [ -r "$KEYSCRIPT" ] || injugeable "keyscript introuvable : $KEYSCRIPT"
     FORMAT="$(format_de "$KEYSCRIPT")"
+    [ "$FORMAT" != ambigu ] || injugeable "le keyscript $KEYSCRIPT $AMBIGU"
     TAILLE="$(taille_de "$FORMAT")" \
       || injugeable "le keyscript $KEYSCRIPT ne dit pas quel format il produit (aucun --format hex|raw)."
     ACTUELLE="$(lire_borne "$NOM" "$CRYPTTAB")"

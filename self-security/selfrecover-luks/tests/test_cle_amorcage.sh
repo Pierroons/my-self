@@ -138,6 +138,9 @@ bash "$CLE" fusionner "$T/virgule-062" "$T/nue" "$O" > "$T/f10" 2> "$T/f10.bilan
 verifier "⭐ la ligne à virgule de la 0.6.2 est remplacée par la clé bien formée" "# local|$O $A" \
   "$(sed -n 1p "$T/f10")|$(sed -n 2p "$T/f10")"
 verifier "… le résultat passe la relecture" 0 "$(rc bash "$CLE" verifier "$T/f10" --toutes-bornees)"
+printf 'command="cryptroot-unlock" %s\n' "$B" > "$T/deja-bornee"
+bash "$CLE" borner "$T/deja-bornee" "$O" > "$T/b2" 2>/dev/null
+verifier "⭐ borner : une clé qui porte déjà command= passe telle quelle" "command=\"cryptroot-unlock\" $B" "$(cat "$T/b2")"
 printf 'restrict %s\n' "$B" > "$T/restrict"
 bash "$CLE" fusionner "$T/restrict" "$T/nue" "$O" > "$T/f12" 2>/dev/null
 verifier "⭐ restrict (qui coupe le PTY comme no-pty) ôté de la clé qu'on borne" "$O $B" "$(sed -n 1p "$T/f12")"

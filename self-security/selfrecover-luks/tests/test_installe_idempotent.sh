@@ -15,7 +15,7 @@
 # de setup-add-selfrecover-slot.sh.
 #
 # Usage  : bash tests/test_installe_idempotent.sh
-#          INSTALL=, FMT=, SETUP=, CLE=<copie plantée> bash tests/test_installe_idempotent.sh  (canari)
+#          INSTALL=, FMT=, SETUP=, CLE=, GARDE_FOU=<copie plantée> bash tests/test_installe_idempotent.sh  (canari)
 # Sortie : 0 si chaque cas rend le verdict attendu, 1 sinon.
 set -uo pipefail
 
@@ -25,6 +25,7 @@ INSTALL="${INSTALL:-$MODULE/install.sh}"
 FMT="${FMT:-$MODULE/format-slot.sh}"
 SETUP="${SETUP:-$MODULE/setup-add-selfrecover-slot.sh}"
 CLE="${CLE:-$MODULE/cle-amorcage.sh}"
+GARDE_FOU="${GARDE_FOU:-$MODULE/initramfs-post-update-verifie-selfrecover}"
 sans_home() { printf '%s' "${1//$HOME/\~}"; }
 
 [ "$(id -u)" != 0 ] || { echo "❌ ce banc ne se lance pas en root : une racine factice ratée écrirait dans /etc"; exit 1; }
@@ -45,6 +46,7 @@ cp "$INSTALL" "$ATELIER/install.sh" || { echo "❌ copie de install.sh"; exit 1;
 cp "$FMT" "$ATELIER/format-slot.sh" || { echo "❌ copie de format-slot.sh"; exit 1; }
 cp "$SETUP" "$ATELIER/setup-add-selfrecover-slot.sh" || { echo "❌ copie de setup-add-selfrecover-slot.sh"; exit 1; }
 cp "$CLE" "$ATELIER/cle-amorcage.sh" || { echo "❌ copie de cle-amorcage.sh"; exit 1; }
+cp "$GARDE_FOU" "$ATELIER/initramfs-post-update-verifie-selfrecover" || { echo "❌ copie du garde-fou"; exit 1; }
 
 KR="$(uname -r)"
 JOURNAL="$BANC/journal"; : > "$JOURNAL"
@@ -110,37 +112,68 @@ case "$cmd" in
   *) echo "faux cryptsetup : « $cmd » non simulé" >&2; exit 1 ;;
 esac
 EOF
-# L'image ne liste que ce que le hook et la crypttab de la racine factice y mettraient.
-# FAUX_INITRD_SANS retire une pièce : le cas d'une image incomplète.
+# Une image est une archive tar : ce que le hook du module, cryptsetup-initramfs et
+# dropbear-initramfs y mettraient, au contenu réel. La régénération lance ensuite,
+# comme update-initramfs, chaque script de post-update.d — donc le VRAI garde-fou posé
+# par install.sh — et échoue si l'un d'eux échoue. FAUX_INITRD_SANS ôte une pièce,
+# FAUX_CONCURRENT ajoute un crochet de déverrouillage étranger, FAUX_RASPI joue
+# raspi-firmware (l'image la plus récente par version part sur la partition d'amorçage).
 cat > "$BANC/bin/update-initramfs" <<'EOF'
 #!/usr/bin/env bash
 set -u
 v="$FAUX_NOYAU"
 while [ $# -gt 0 ]; do case "$1" in -k) v="$2"; shift ;; esac; shift; done
-R="$SELFRECOVER_RACINE"; img="$R/boot/initrd.img-$v"
-{
-  echo "usr/bin/busybox"
-  if [ -f "$R/etc/initramfs-tools/hooks/selfrecover" ]; then
-    echo "etc/selfkeyguard/selfrecover_derive_c"
-    echo "usr/lib/x86_64-linux-gnu/libargon2.so.1"
-    echo "usr/lib/x86_64-linux-gnu/libgcc_s.so.1"
-    if [ -f "$R/etc/selfkeyguard/selfrecover-secours.sh" ]; then echo "etc/selfkeyguard/selfrecover-secours.sh"; fi
+R="$SELFRECOVER_RACINE"; img="$R/boot/initrd.img-$v"; S="$R/etc/selfkeyguard"
+D="$(mktemp -d)"
+mkdir -p "$D/usr/bin" "$D/usr/sbin" "$D/cryptroot"
+: > "$D/usr/bin/busybox"
+if [ -f "$R/etc/initramfs-tools/hooks/selfrecover" ]; then
+  mkdir -p "$D/etc/selfkeyguard" "$D/usr/lib/x86_64-linux-gnu"
+  for p in selfrecover_derive_c selfrecover-keyscript.sh selfrecover_salt; do
+    if [ -f "$S/$p" ]; then cp -p "$S/$p" "$D/etc/selfkeyguard/$p"; fi
+  done
+  if [ -x "$S/selfrecover-secours.sh" ]; then cp -p "$S/selfrecover-secours.sh" "$D/etc/selfkeyguard/"; fi
+  : > "$D/usr/lib/x86_64-linux-gnu/libargon2.so.1"; : > "$D/usr/lib/x86_64-linux-gnu/libgcc_s.so.1"
+fi
+: > "$D/usr/sbin/cryptsetup"
+grep -E '^[[:space:]]*[^#[:space:]].*keyscript=' "$R/etc/crypttab" > "$D/cryptroot/crypttab" 2>/dev/null || true
+if [ -f "$R/etc/dropbear/initramfs/dropbear.conf" ]; then
+  : > "$D/usr/sbin/dropbear"
+  if [ -f "$R/etc/dropbear/initramfs/authorized_keys" ]; then
+    mkdir -p "$D/root-banc/.ssh"; cp "$R/etc/dropbear/initramfs/authorized_keys" "$D/root-banc/.ssh/"
   fi
-  if grep -q '^[^#]*keyscript=[^,]*selfrecover-keyscript' "$R/etc/crypttab" 2>/dev/null; then
-    echo "usr/lib/cryptsetup/scripts/selfrecover-keyscript.sh"
-  fi
-  if [ -f "$R/etc/dropbear/initramfs/dropbear.conf" ]; then echo "usr/sbin/dropbear"; fi
-  # La taille d'une vraie liste (plus de 64 Kio, ce que tient un tube) : un `grep -q`
-  # en bout de tube y sort au premier motif, et sous pipefail l'écrivain échoue.
-  seq 1 6000 | sed 's|^|usr/lib/modules/banc/kernel/drivers/module-|; s|$|.ko|'
-} | grep -v -- "${FAUX_INITRD_SANS:-^\$}" > "$img.nouveau"
-mv "$img.nouveau" "$img"
+fi
+if [ -n "${FAUX_CONCURRENT:-}" ]; then mkdir -p "$D/scripts/local-top"; : > "$D/scripts/local-top/$FAUX_CONCURRENT"; fi
+if [ -n "${FAUX_INITRD_SANS:-}" ]; then find "$D" -path "*${FAUX_INITRD_SANS}*" -delete; fi
+tar -C "$D" -cf "$img.nouveau" . && mv "$img.nouveau" "$img"
+find "$D" -mindepth 1 -delete; rmdir "$D"
 printf 'update-initramfs %s\n' "$v" >> "$FAUX_JOURNAL"
+if [ -n "${FAUX_RASPI:-}" ]; then
+  fw="$R/boot/firmware"; mkdir -p "$fw"
+  cp -p "$(printf '%s\n' "$R"/boot/initrd.img-* | sort -V | tail -1)" "$fw/initramfs8"
+  printf 'initramfs initramfs8 followkernel\n' > "$fw/config.txt"
+  printf 'console=serial0,115200 root=/dev/mapper/racine_crypt %s\n' "$(cat "$R/etc/default/raspi-extra-cmdline" 2>/dev/null)" > "$fw/cmdline.txt"
+fi
+for h in "$R"/etc/initramfs/post-update.d/*; do
+  [ -x "$h" ] || continue
+  case "${h##*/}" in *[!A-Za-z0-9_-]*) continue ;; esac
+  SKG="$S" CRYPTTAB="$R/etc/crypttab" FW="$R/boot/firmware" AK="$R/etc/dropbear/initramfs/authorized_keys" \
+    "$h" "$v" "$img" || exit 1
+done
 EOF
+# La taille d'une vraie liste (plus de 64 Kio, ce que tient un tube) : un `grep -q` en
+# bout de tube y sort au premier motif, et sous pipefail l'écrivain échoue.
 cat > "$BANC/bin/lsinitramfs" <<'EOF'
 #!/bin/sh
+[ -z "${FAUX_LSINITRAMFS_ECHEC:-}" ] || exit 1
 [ -f "$1" ] || exit 1
-cat "$1"
+l="$(tar -tf "$1" 2>/dev/null)" || exit 1
+printf '%s\n' "$l" | sed 's|^\./||'
+seq 1 6000 | sed 's|^|usr/lib/modules/banc/kernel/drivers/module-|; s|$|.ko|'
+EOF
+cat > "$BANC/bin/unmkinitramfs" <<'EOF'
+#!/bin/sh
+mkdir -p "$2" && tar -xf "$1" -C "$2"
 EOF
 # Comme grub-mkconfig : /etc/default/grub, puis chaque grub.d/*.cfg, sourcés ; la ligne
 # du noyau de la première entrée porte ce qu'ils laissent.
@@ -193,7 +226,9 @@ nouvelle_racine() {  # nouvelle_racine <répertoire> <uuid racine>
   printf 'GRUB_DEFAULT=0\nGRUB_CMDLINE_LINUX_DEFAULT="quiet"\n' > "$r/etc/default/grub"
   printf '# <target> <source> <key> <options>\nracine_crypt UUID=%s none luks,discard\n' "$2" > "$r/etc/crypttab"
   printf 'UUID=0000-banc / ext4 errors=remount-ro 0 1\n' > "$r/etc/fstab"
-  printf 'usr/bin/busybox\n' > "$r/boot/initrd.img-$KR"
+  mkdir -p "$r/lib/modules/$KR" "$BANC/image-nue/usr/bin"
+  : > "$BANC/image-nue/usr/bin/busybox"
+  tar -C "$BANC/image-nue" -cf "$r/boot/initrd.img-$KR" .
   touch -d '2026-01-01 00:00' "$r/boot/initrd.img-$KR"
 }
 
@@ -277,8 +312,9 @@ cas "… dropbear.conf garde sa ligne locale, et sa ligne d'options est la nôtr
   test "$(grep -c 'réglage local' "$R/etc/dropbear/initramfs/dropbear.conf"):$(grep -c '^DROPBEAR_OPTIONS="-p 2222' "$R/etc/dropbear/initramfs/dropbear.conf")" = "1:1"
 cas "… la clé d'amorçage est bornée sur le script de secours" \
   grep -q '^command="/etc/selfkeyguard/selfrecover-secours.sh"' "$R/etc/dropbear/initramfs/authorized_keys"
-cas "… le manifeste porte la version et les six pièces" \
-  test "$(grep -c '^0\.7\.0	' "$R/etc/selfkeyguard/installe.sha256")" = 6
+cas "… le manifeste porte la version et les sept pièces" \
+  test "$(grep -c '^0\.7\.0	' "$R/etc/selfkeyguard/installe.sha256")" = 7
+cas "… le vrai garde-fou a tourné à la régénération, et dit l'image complète" dit "initramfs $KR complet"
 
 cp "$BANC/racine.img" "$BANC/entete.img"
 APRES="$(photo "$R")"; : > "$JOURNAL"
@@ -898,6 +934,100 @@ cat "$BANC/cle-nue.pub" >> "$AKS"
 lancer "$R" J_ACCEPTE_SANS_SAUVEGARDE=oui
 cas "⭐ journal « ouvert » seul et clés bornées : la question se repose, la clé nue est bornée" \
   test "$CODE:$(grep -c "^ssh-ed25519 $(base64_de "$BANC/cle-nue.pub")" "$AKS")" = "0:0"
+
+# ======================================================================
+# Chaque cas ⭐ de cette section rougit sur l'install.sh du lot 3c : l'image y était
+# jugée sur des dates et une liste, jamais par le garde-fou.
+echo
+echo "▸ L'image d'amorçage, jugée comme le garde-fou la juge"
+cas "⭐ une copie d'image dans les filets porte la seconde et le processus (pas d'écrasement)" \
+  test "$(find "$BANC/l3c-shell/root/selfrecover-filets" -name 'initrd.img-*.avant-0.7.0.*.*' 2>/dev/null | wc -l)" -ge 1
+
+# Le 13/09 rejoué : un Raspberry Pi, une sauvegarde .bak de l'image laissée dans /boot,
+# que raspi-firmware promeut en image d'amorçage.
+racine_l3c l4-rpi 33333333-banc-0000-0000-000000000033
+rm "$R/etc/default/grub"
+mkdir -p "$R/boot/firmware"; printf 'console=serial0,115200\n' > "$R/boot/firmware/cmdline.txt"
+cp -p "$R/boot/initrd.img-$KR" "$R/boot/initrd.img-$KR.bak.1757700000"
+RPI=(ROOT_DEV="$BANC/l4-rpi.img" DROPBEAR=oui SSH_PUBKEY="$BANC/cle.pub" SHELL_AMORCAGE=ferme
+     J_ACCEPTE_SANS_SAUVEGARDE=oui FAUX_RASPI=1)
+lancer "$R" "${RPI[@]}"
+cas "⭐ Raspberry Pi, une sauvegarde .bak promue en image d'amorçage : INCOMPLET, code 3" code_est 3
+cas "… le verdict dit ce que le garde-fou a vu dans l'image chargée" dit "IMAGE D AMORCAGE"
+lancer "$R" "${RPI[@]}"
+cas "⭐ relancé, la sauvegarde toujours là : toujours pas TERMINÉ (code 3)" code_est 3
+rm "$R/boot/initrd.img-$KR.bak.1757700000"
+lancer "$R" "${RPI[@]}"
+cas "la sauvegarde ôtée de /boot : TERMINÉ" code_est 0
+
+# L'horloge en avance : l'image paraît plus récente que la clé qu'on vient de poser.
+racine_l3c l4-horloge 34343434-banc-0000-0000-000000000034
+HOR=(ROOT_DEV="$BANC/l4-horloge.img" DROPBEAR=oui SHELL_AMORCAGE=ferme J_ACCEPTE_SANS_SAUVEGARDE=oui)
+lancer "$R" "${HOR[@]}" SSH_PUBKEY="$BANC/cle.pub"
+cas "pose : TERMINÉ" code_est 0
+touch -d '+2 hours' "$R/boot/initrd.img-$KR"
+cat "$BANC/cle.pub" "$BANC/autre.pub" > "$BANC/deux-cles.pub"
+chmod 0644 "$BANC/deux-cles.pub"   # sous un umask 002, cat la laisserait écrivable par le groupe
+: > "$JOURNAL"
+lancer "$R" "${HOR[@]}" SSH_PUBKEY="$BANC/deux-cles.pub"
+cas "⭐ image datée dans le futur, clé ajoutée : régénérée quand même (le contenu, pas la date)" \
+  test "$CODE:$(journal_n "update-initramfs $KR")" = "0:1"
+
+# Deux noyaux installés : chaque image se juge et se régénère.
+racine_l3c l4-noyaux 35353535-banc-0000-0000-000000000035
+mkdir -p "$R/lib/modules/6.1.0-ancien"
+cp -p "$R/boot/initrd.img-$KR" "$R/boot/initrd.img-6.1.0-ancien"
+: > "$JOURNAL"
+lancer "$R" ROOT_DEV="$BANC/l4-noyaux.img" DROPBEAR=non J_ACCEPTE_SANS_SAUVEGARDE=oui
+cas "⭐ deux noyaux installés : les deux images régénérées, TERMINÉ" \
+  test "$CODE:$(journal_n "update-initramfs $KR"):$(journal_n 'update-initramfs 6.1.0-ancien')" = "0:1:1"
+# --verifier consulte le garde-fou sur chaque image : il ne lui laisse rien écrire.
+EMP="$R/etc/selfkeyguard/initramfs.sha256"
+cas "la régénération a consigné l'empreinte des images" test -s "$EMP"
+mv "$EMP" "$BANC/l4-empreinte"
+lancer "$R" ROOT_DEV="$BANC/l4-noyaux.img" DROPBEAR=non J_ACCEPTE_SANS_SAUVEGARDE=oui -- --verifier
+cas "--verifier, garde-fou consulté en juge : rien à faire, et l'empreinte n'est pas réécrite" \
+  test "$CODE" = 0 -a ! -e "$EMP"
+mv "$BANC/l4-empreinte" "$EMP"
+lancer "$R" ROOT_DEV="$BANC/l4-noyaux.img" DROPBEAR=non J_ACCEPTE_SANS_SAUVEGARDE=oui FAUX_LSINITRAMFS_ECHEC=1 -- --verifier
+cas "lsinitramfs en échec : l'image n'est pas dite à jour (code 3)" code_est 3
+cas "… et le verdict dit que lsinitramfs ne la lit pas" dit "lsinitramfs ne la lit pas"
+
+# Une pièce du disque que l'image ne porte pas : la date de l'image ne le dit pas,
+# son contenu si.
+GF="$R/etc/initramfs/post-update.d/zz-verifie-selfrecover"
+printf '# retouche après la génération\n' >> "$R/etc/selfkeyguard/selfrecover-keyscript.sh"
+touch -d '+2 hours' "$R/boot/initrd.img-$KR"
+SORTIE="$(env PATH="$BANC/bin:$PATH" SKG="$R/etc/selfkeyguard" CRYPTTAB="$R/etc/crypttab" FW="$R/boot/firmware" \
+  AK="$R/etc/dropbear/initramfs/authorized_keys" SELFRECOVER_GARDE_JUGE=oui \
+  timeout 60 sh "$GF" "$KR" "$R/boot/initrd.img-$KR" 2>&1)"; CODE=$?
+cas "⭐ une pièce du disque différente de celle de l'image (datée dans le futur) : le garde-fou refuse" \
+  test "$CODE" = 1
+cas "… et nomme la pièce" dit "DIFFERENTES de celles du disque : selfrecover-keyscript.sh"
+
+# Un crochet de déverrouillage étranger dans l'image, et une clé embarquée illisible.
+racine_l3c l4-crochet 36363636-banc-0000-0000-000000000036
+lancer "$R" ROOT_DEV="$BANC/l4-crochet.img" DROPBEAR=oui SSH_PUBKEY="$BANC/cle.pub" SHELL_AMORCAGE=ferme \
+  J_ACCEPTE_SANS_SAUVEGARDE=oui FAUX_CONCURRENT=clevis
+cas "⭐ un crochet clevis dans l'image : le garde-fou le signale" dit "un autre crochet de deverrouillage"
+printf 'command="/bin/sh",ssh-ed25519 AAAA-illisible\n' >> "$R/etc/dropbear/initramfs/authorized_keys"
+SORTIE="$(env PATH="$BANC/bin:$PATH" SELFRECOVER_RACINE="$R" FAUX_JOURNAL="$JOURNAL" FAUX_NOYAU="$KR" \
+  timeout 60 "$BANC/bin/update-initramfs" -u -k "$KR" 2>&1)"; CODE=$?
+cas "⭐ une régénération hors d'install.sh avec une clé embarquée illisible : le garde-fou refuse" \
+  test "$CODE" = 1
+cas "… et dit pourquoi" dit "ILLISIBLE"
+
+# Un keyscript retouché hors d'install.sh, qui porte deux formats : la clé présentée
+# au démarrage est indéterminée.
+racine_l3c l4-format 37373737-banc-0000-0000-000000000037
+lancer "$R" ROOT_DEV="$BANC/l4-format.img" DROPBEAR=non J_ACCEPTE_SANS_SAUVEGARDE=oui
+cas "pose : TERMINÉ" code_est 0
+# La ligne raw AVANT la ligne hex du dépôt : lu sur le dernier --format, il passait.
+sed -i '1a printf x | "$BIN" --format raw' "$R/etc/selfkeyguard/selfrecover-keyscript.sh"
+SORTIE="$(env PATH="$BANC/bin:$PATH" SELFRECOVER_RACINE="$R" FAUX_JOURNAL="$JOURNAL" FAUX_NOYAU="$KR" \
+  timeout 60 "$BANC/bin/update-initramfs" -u -k "$KR" 2>&1)"; CODE=$?
+cas "⭐ un keyscript embarqué à deux formats : le garde-fou refuse la régénération" test "$CODE" = 1
+cas "… et dit pourquoi" dit "deux formats"
 
 echo
 if [ "$echec" -eq 0 ]; then

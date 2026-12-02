@@ -621,6 +621,7 @@ PIECES=(
   "$HERE/initramfs-post-update-verifie-selfrecover|$GARDE|/etc/initramfs/post-update.d/zz-verifie-selfrecover"
   "$HERE/selfrecover-secours.sh|$S/selfrecover-secours.sh|$SKG/selfrecover-secours.sh"
   "$HERE/initramfs-hook-selfrecover|$HOOK|/etc/initramfs-tools/hooks/selfrecover"
+  "$HERE/cle-amorcage.sh|$S/cle-amorcage.sh|$SKG/cle-amorcage.sh"
 )
 etat_pieces() {
   local p src dst inscrit r
@@ -1216,26 +1217,44 @@ faire_fstab_donnees() {
   warn "fstab : ext4 supposé pour /dev/mapper/$DATA_NAME — corrige le type s'il diffère (nofail : pas bloquant)."
 }
 
-# ---------- 8. Image d'amorçage ----------
+# ---------- 8. Images d'amorçage ----------
+# L'amorceur peut démarrer sur chaque noyau installé, pas seulement sur celui qui
+# tourne : une image d'un noyau installé sans le hook n'aurait aucune pièce. Sont
+# jugées l'image du noyau en marche et chaque image de /boot dont le noyau a ses
+# modules ; une sauvegarde (.bak, .dpkg-*) n'est jamais une cible.
 KR="$(uname -r)"
-IMG="$RACINE/boot/initrd.img-$KR"
-MOTIFS="selfrecover-keyscript selfrecover_derive_c libargon2 libgcc"
+VERSIONS="$KR"
+for _i in "$RACINE"/boot/initrd.img-*; do
+  [ -f "$_i" ] || continue
+  _v="${_i##*/initrd.img-}"
+  case "$_v" in *.bak*|*.dpkg-*|*.old|*~) continue ;; esac
+  [ -d "$RACINE/lib/modules/$_v" ] || continue
+  case " $VERSIONS " in *" $_v "*) ;; *) VERSIONS="$VERSIONS $_v" ;; esac
+done
+MOTIFS="selfrecover-keyscript selfrecover_derive_c selfrecover_salt libargon2 libgcc usr/sbin/cryptsetup"
 # Le script de secours n'a de sens que comme command= de la clé dropbear : sans lui
 # dans une image qui embarque dropbear, cette clé ne rendrait plus rien et la machine
 # serait injoignable au démarrage. Le hook post-update l'exige de la même façon.
 [ "$DROPBEAR" = oui ] && MOTIFS="$MOTIFS sbin/dropbear selfkeyguard/selfrecover-secours"
 # Ce que l'image embarque : un seul de ces fichiers plus récent qu'elle, et elle est
-# à régénérer.
+# à régénérer. Les dates ne suffisent pas (horloge reculée, chmod seul) : le
+# garde-fou compare aussi le contenu.
 ENTREES_IMAGE=("$CT" "$S/selfrecover-keyscript.sh" "$S/selfrecover_derive_c" "$S/selfrecover_salt"
   "$S/selfrecover-secours.sh" "$HOOK" "$AK" "$DBI/dropbear.conf" "$ITC/initramfs.conf"
   "$ITC/modules" "$ITC/etc/motd" "$RACINE/etc/default/raspi-extra-cmdline")
-etat_image() {
-  local f contenu m manquent=""
-  [ -f "$IMG" ] || { RAISON="/boot/initrd.img-$KR absente"; return 1; }
+# juge_image <version> : pose RAISON ; 0 si l'image est à jour et que le garde-fou
+# l'accepte. Le garde-fou est consulté comme juge (il n'écrit rien) : c'est lui qui
+# voit ce que la liste des pièces ne dit pas — le contenu de chaque pièce contre le
+# disque, le sel, la borne, la clé d'amorçage embarquée, et l'image que l'amorceur
+# charge vraiment (Raspberry Pi). Sans lui, une relance disait TERMINÉ sur l'image
+# qu'il venait de refuser.
+juge_image() {
+  local v="$1" img="$RACINE/boot/initrd.img-$1" f contenu m manquent="" g
+  [ -f "$img" ] || { RAISON="initrd.img-$v absente"; return 1; }
   for f in "${ENTREES_IMAGE[@]}"; do
-    if [ -e "$f" ] && [ "$f" -nt "$IMG" ]; then RAISON="plus ancienne que ${f#"$RACINE"} : à régénérer"; return 1; fi
+    if [ -e "$f" ] && [ "$f" -nt "$img" ]; then RAISON="plus ancienne que ${f#"$RACINE"} : à régénérer"; return 1; fi
   done
-  contenu="$(lsinitramfs "$IMG" 2>/dev/null)" || { RAISON="lsinitramfs ne lit pas /boot/initrd.img-$KR"; return 1; }
+  contenu="$(lsinitramfs "$img" 2>/dev/null)" || { RAISON="lsinitramfs ne la lit pas"; return 1; }
   # Chaque pièce se juge seule : une seule présente ne dit rien des autres. Un
   # here-string et non un tube : sous pipefail, `grep -q` qui sort au premier motif
   # fait échouer l'écrivain, et la pièce présente se lisait absente.
@@ -1243,29 +1262,56 @@ etat_image() {
     grep -q -- "$m" <<<"$contenu" || manquent="$manquent $m"
   done
   [ -z "$manquent" ] || { RAISON="pièces absentes de l'image :$manquent — NE PAS redémarrer avant de comprendre"; return 1; }
+  g="$GARDE"; [ -f "$g" ] || g="$HERE/initramfs-post-update-verifie-selfrecover"
+  if ! SKG="$S" CRYPTTAB="$CT" FW="$RACINE/boot/firmware" AK="$AK" SELFRECOVER_GARDE_JUGE=oui \
+       sh "$g" "$v" "$img" > "$TMP/garde.txt" 2>&1; then
+    RAISON="le garde-fou la refuse — $(awk '/Image concernee/ { f = 1; next } /Le keyscript est actif/ { f = 0 } f && NF' "$TMP/garde.txt" \
+      | sed 's/^ *//' | paste -sd' ' | cut -c1-500)"
+    return 1
+  fi
+  return 0
+}
+etat_image() {
+  local v reste=""
+  for v in $VERSIONS; do
+    RAISON=""
+    juge_image "$v" || reste="$reste ; $v : $RAISON"
+  done
   # Parcours RPi : le rootdelay se mesure À L'ARRIVÉE, dans le fichier que
   # l'amorceur lit réellement — pas dans celui qu'on a écrit.
   porteur_rootdelay
   if [ "$DROPBEAR" = oui ] && [ "$PORTEUR" = rpi ] \
      && ! grep -qw "rootdelay=$ROOTDELAY" "$RACINE/boot/firmware/cmdline.txt"; then
-    RAISON="rootdelay=$ROOTDELAY absent de /boot/firmware/cmdline.txt après régénération. NE REDÉMARRE PAS :
+    reste="$reste ; rootdelay=$ROOTDELAY absent de /boot/firmware/cmdline.txt après régénération. NE REDÉMARRE PAS :
      dropbear peut démarrer avant que le réseau soit levé, seule voie d'entrée sans écran."
-    return 1
   fi
-  RAISON="à jour, pièces présentes ($KR)"; return 0
+  if [ -z "$reste" ]; then RAISON="à jour, garde-fou d'accord ($VERSIONS)"; return 0; fi
+  RAISON="${reste# ; }"; return 1
 }
 faire_image() {
+  local v img aregen="" n
+  for v in $VERSIONS; do RAISON=""; juge_image "$v" || aregen="$aregen $v"; done
+  [ -n "$aregen" ] || aregen=" $KR"
   # ⚠️ Le filet ne reste PAS dans /boot. Sur un Raspberry Pi, raspi-firmware balaie
   # /boot et copie les images vers la partition d'amorçage : le 13/09 il a promu une
   # de ces sauvegardes .bak.* en IMAGE D'AMORÇAGE, et la machine a démarré sur un
   # initrd sans aucune pièce SelfRecover. Le filet était devenu la cible.
-  install -d -m 0700 "$FILETS"
-  if [ -f "$IMG" ]; then
-    cp -a "$IMG" "$FILETS/initrd.img-$KR.bak.$(date +%s)"
-    ok "FILET : initrd sauvegardé dans ${FILETS#"$RACINE"}/ (hors du chemin de l'amorceur)"
-  fi
-  confirm "Lancer update-initramfs pour le noyau $KR maintenant ?"
-  update-initramfs -u -k "$KR"
+  for v in $aregen; do
+    img="$RACINE/boot/initrd.img-$v"
+    [ -f "$img" ] || continue
+    copie_filet "$img"
+    n="$(find "$FILETS" -maxdepth 1 -name "initrd.img-$v.*" | wc -l)"
+    [ "$n" -le 5 ] || warn "$n copies de l'image $v dans /root/selfrecover-filets/ : supprime les plus anciennes, une fois le démarrage éprouvé."
+  done
+  ok "FILET : image(s) sauvegardée(s) dans ${FILETS#"$RACINE"}/ (hors du chemin de l'amorceur)"
+  confirm "Lancer update-initramfs pour le(s) noyau(x)$aregen maintenant ?"
+  for v in $aregen; do
+    # Un refus du garde-fou fait échouer update-initramfs, l'image déjà en place :
+    # le verdict le dira (INCOMPLET), avec ce que le garde-fou a vu.
+    if ! update-initramfs -u -k "$v"; then
+      warn "update-initramfs -k $v a échoué — le garde-fou l'a peut-être refusée : voir ci-dessus."
+    fi
+  done
 }
 
 # ---------- 9. Manifeste des pièces installées ----------
@@ -1330,7 +1376,7 @@ ETAPES=(
   "parametres|0 bis. Paramètres de la pose ($SKG/installe.conf)"
   "binaire|1. Dérivateur de l'amorçage ($SKG/selfrecover_derive_c)"
   "sel|2. Sel de déploiement"
-  "pieces|3. Pièces livrées : garde-fou, format-slot, secours, hook initramfs"
+  "pieces|3. Pièces livrées : garde-fou, format-slot, secours, hook initramfs, cle-amorcage"
   "sauvegardes|3 bis. Sauvegardes des secrets irréversibles"
   "slot_racine|4. Slot recover sur la racine $ROOT_DEV"
 )
@@ -1359,7 +1405,7 @@ if [ -n "$DATA_DEV" ]; then
   )
 fi
 ETAPES+=(
-  "image|8. Image d'amorçage du noyau $KR"
+  "image|8. Images d'amorçage ($VERSIONS)"
   "manifeste|9. Manifeste des pièces ($SKG/installe.sha256)"
 )
 

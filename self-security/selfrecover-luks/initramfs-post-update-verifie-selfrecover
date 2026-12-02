@@ -25,6 +25,11 @@ INITRD="${2:-/boot/initrd.img-$VER}"
 SKG="${SKG:-/etc/selfkeyguard}"
 CRYPTTAB="${CRYPTTAB:-/etc/crypttab}"
 FW="${FW:-/boot/firmware}"
+AK="${AK:-/etc/dropbear/initramfs/authorized_keys}"
+# SELFRECOVER_GARDE_JUGE=oui : install.sh le consulte pour juger une image deja
+# produite. Le verdict est le meme ; seule l'empreinte n'est pas consignee, car un
+# juge n'ecrit rien.
+JUGE="${SELFRECOVER_GARDE_JUGE:-non}"
 
 [ -f "$INITRD" ] || exit 0
 # Une ligne active, pas un commentaire : le controle de la crypttab embarquee
@@ -162,6 +167,13 @@ BORNE_ECART=""
 BORNE_SAUTE=""
 NOMS_ECART=""
 CT_ECART=""
+PERIMEES=""
+AK_ECART=""
+KS_AMBIGU=""
+# Un crochet de deverrouillage qui n'est pas celui du module (clevis, yubikey, mandos,
+# tpm2) repond a la meme invite : il coute des essais avant que la phrase Recover ne
+# soit demandee. Signale, sans bloquer : c'est un choix possible de l'operateur.
+CONCURRENT=$(lsinitramfs "$INITRD" 2>/dev/null | grep -E '(^|/)(clevis|ykluks|mandos)([-./]|$)|tpm2-initramfs' | head -n 3 || true)
 if ! command -v unmkinitramfs >/dev/null 2>&1; then
   SEL_SAUTE="unmkinitramfs absent (paquet initramfs-tools-bin)"
   BORNE_SAUTE="$SEL_SAUTE"
@@ -201,6 +213,27 @@ else
         [ "$A" = "$B" ] || SEL_ECART="oui"
       fi
 
+      # Chaque piece embarquee doit etre CELLE DU DISQUE. Les dates ne le disent pas
+      # (une horloge reculee, un chmod seul) : le contenu, si. Juste apres une
+      # generation, un ecart trahit le hook ; a la relance d'install.sh, il dit une
+      # image a regenerer.
+      for _p in selfrecover_derive_c selfrecover-keyscript.sh selfrecover-secours.sh; do
+        _img=$(find "$TMP" -path "*/etc/selfkeyguard/$_p" -type f 2>/dev/null | head -1)
+        [ -n "$_img" ] && [ -r "$SKG/$_p" ] || continue
+        cmp -s "$_img" "$SKG/$_p" || PERIMEES="$PERIMEES $_p"
+      done
+      # La cle d'amorcage embarquee : dropbear-initramfs la copie sous un nom de
+      # dossier tire au hasard, elle se trouve donc par son nom. Elle doit etre celle
+      # du disque, et lisible comme le serveur SSH la lira : illisible, la machine
+      # serait injoignable au demarrage.
+      AK_IMAGE=$(find "$TMP" -name authorized_keys -type f 2>/dev/null | head -1)
+      if [ -n "$AK_IMAGE" ]; then
+        if [ -r "$AK" ] && ! cmp -s "$AK_IMAGE" "$AK"; then PERIMEES="$PERIMEES authorized_keys"; fi
+        if [ -r "$SKG/cle-amorcage.sh" ] && ! bash "$SKG/cle-amorcage.sh" verifier "$AK_IMAGE" >/dev/null 2>&1; then
+          AK_ECART="oui"
+        fi
+      fi
+
       # Chaque ligne a keyscript SelfRecover de l'image, jugee avec le keyscript
       # qu'elle designe : c'est lui qui tournera. format-slot.sh tient la longueur
       # de cle de chaque format.
@@ -237,7 +270,13 @@ else
             1) BORNE_ECART="$BORNE_ECART
   $(printf '%s\n' "$BORNE_DIT" | head -n 1)"
                NOMS_ECART="$NOMS_ECART $_nom" ;;
-            *) BORNE_SAUTE="$_nom : format-slot.sh a rendu $_RC" ;;
+            *) case "$BORNE_DIT" in
+                 # Deux --format hors commentaires : la cle presentee au demarrage
+                 # est indeterminee. C'est un defaut du keyscript, pas une capacite
+                 # manquante du controle.
+                 *"deux formats"*) KS_AMBIGU="$KS_AMBIGU $_nom" ;;
+                 *) BORNE_SAUTE="$_nom : format-slot.sh a rendu $_RC" ;;
+               esac ;;
           esac
         done
         IFS=$_IFS
@@ -247,8 +286,13 @@ else
   fi
 fi
 
+if [ -n "$CONCURRENT" ]; then
+  printf '\n  ATTENTION SelfRecover-LUKS : un autre crochet de deverrouillage est dans l image\n  (%s).\n  Il repond a la meme invite : chaque essai qu il consomme passe avant la phrase Recover.\n' \
+    "$(printf '%s' "$CONCURRENT" | tr '\n' ' ')" >&2
+fi
+
 if [ -n "$MANQUE" ] || [ -n "$SEL_ECART" ] || [ -n "$ALERTE_CHARGEE" ] || [ -n "$BORNE_ECART" ] \
-   || [ -n "$CT_ECART" ]; then
+   || [ -n "$CT_ECART" ] || [ -n "$PERIMEES" ] || [ -n "$AK_ECART" ] || [ -n "$KS_AMBIGU" ]; then
   cat >&2 <<MSG
 
   ############################################################
@@ -263,6 +307,9 @@ MSG
   [ -n "$SEL_ECART" ] && printf '\n  Le sel embarque DIFFERE de %s/selfrecover_salt.\n  La derivation ne reproduira pas la cle du slot.\n' "$SKG" >&2
   [ -n "$CT_ECART" ] && printf '\n  La crypttab embarquee ne porte AUCUNE ligne a keyscript SelfRecover, alors que\n  %s en porte une. cryptsetup-initramfs ecarte une entree a option invalide :\n  relire cette ligne (keyfile-size, keyscript executable). Le module ne prend en\n  charge le keyscript que sur la racine.\n' "$CRYPTTAB" >&2
   [ -n "$BORNE_ECART" ] && printf '\n  BORNE keyfile-size de la crypttab embarquee :%s\n' "$BORNE_ECART" >&2
+  [ -n "$PERIMEES" ] && printf '\n  Pieces embarquees DIFFERENTES de celles du disque :%s\n  L image ne porte pas ce que le disque porte : elle est a regenerer.\n' "$PERIMEES" >&2
+  [ -n "$KS_AMBIGU" ] && printf '\n  Le keyscript embarque pour%s porte deux formats (hex et raw) hors commentaires :\n  la cle qu il presente au demarrage est indeterminee. Reposer celui du depot (install.sh).\n' "$KS_AMBIGU" >&2
+  [ -n "$AK_ECART" ] && printf '\n  La cle d amorcage embarquee (authorized_keys) est ILLISIBLE pour le serveur SSH :\n  la machine serait injoignable au demarrage. Verifier : bash %s/cle-amorcage.sh verifier %s\n' "$SKG" "$AK" >&2
   for _nom in $NOMS_ECART; do
     printf "  Corriger : bash '%s/format-slot.sh' borne '%s' '%s/selfrecover-keyscript.sh' '%s' --ecrire\n" \
       "$SKG" "$_nom" "$SKG" "$CRYPTTAB" >&2
@@ -338,7 +385,9 @@ fi
 # L'ecriture est la derniere chose que fait ce script : consigner une empreinte
 # avant d'avoir verifie les pieces reviendrait a certifier une image cassee.
 EMPREINTES="${SKG}/initramfs.sha256"
-if [ -d "$SKG" ] && [ -r "$INITRD" ]; then
+if [ "$JUGE" = oui ]; then
+  :   # consulte comme juge : rien ne s'ecrit
+elif [ -d "$SKG" ] && [ -r "$INITRD" ]; then
   SOMME=$(sha256sum < "$INITRD" | cut -d' ' -f1)
   TMP="${EMPREINTES}.nouveau"
   # Les autres versions de noyau sont conservees : une machine porte souvent

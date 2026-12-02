@@ -238,6 +238,12 @@ KS_EGAL="$BANC/keyscript-egal.sh"
 sed '$ s/--format hex/--format=raw/' "$KS_DEPOT" > "$KS_EGAL"
 code_rendu "ligne exécutée en --format=raw : taille $T_RAW" 0 "^$T_RAW\$" -- taille "$KS_EGAL"
 
+# Deux formats sur des lignes exécutées : jugé sur le dernier, il passait en silence.
+KS_DEUX="$BANC/keyscript-deux.sh"
+{ cat "$KS_DEPOT"; printf 'printf x | "$BIN" --format raw\n'; } > "$KS_DEUX"
+code_rendu "⭐ keyscript à deux formats exécutés : taille refusée" 1 "deux formats" -- taille "$KS_DEUX"
+code_rendu "⭐ … et la borne non jugeable" 4 "deux formats" -- borne racine_crypt "$KS_DEUX" "$CT"
+
 # Deux bornes sur la ligne : cryptsetup lit la dernière, --ecrire les corrige toutes.
 sed -i "s|^racine_crypt .*|racine_crypt UUID=00000000-0000-0000-0000-000000000001 none luks,keyfile-size=$T_HEX,keyscript=/etc/selfkeyguard/selfrecover-keyscript.sh,keyfile-size=$T_RAW|" "$CT"
 code_rendu "deux bornes, la dernière raw : refus" 1 "tronquée" -- borne racine_crypt "$KS_DEPOT" "$CT"

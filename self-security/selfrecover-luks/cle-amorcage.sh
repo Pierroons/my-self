@@ -15,8 +15,10 @@
 #
 #   borner <authorized_keys> <options>
 #       écrit sur la sortie le fichier avec <options> devant chaque clé : une espace
-#       devant une clé nue, une virgule devant des options déjà présentes. Les
-#       commentaires et les lignes vides passent tels quels.
+#       devant une clé nue, une virgule devant des options déjà présentes. Une clé qui
+#       porte déjà un `command=` passe telle quelle : lui en ajouter un second ferait
+#       rejeter la ligne par le serveur. Les commentaires et les lignes vides passent
+#       tels quels.
 #
 #   fusionner <authorized_keys en place> <clés à poser> [<options>]
 #       écrit sur la sortie le fichier en place, chaque ligne gardée, puis chaque clé à
@@ -134,7 +136,7 @@ borner() {
   [ -r "$fichier" ] || refus "illisible : $fichier"
   [ -n "$options" ] || refus "options vides : rien à poser."
   while IFS= read -r ligne || [ -n "$ligne" ]; do
-    if [[ "$ligne" =~ $VIDE_OU_COMMENTAIRE ]]; then
+    if [[ "$ligne" =~ $VIDE_OU_COMMENTAIRE ]] || { decoupe "$ligne" && a_commande; }; then
       printf '%s\n' "$ligne"
     else
       borne_ligne "$ligne" "$options"
