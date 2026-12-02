@@ -10590,6 +10590,22 @@ is_array($etat296) && array_intersect($etat296, ['recours_en_souffrance', 'arbit
     ? ok('⭐ l\'état du site répond sur une base qui n\'a pas encore monté le recours, sans rien en dire')
     : nok('⭐ l\'état du site lève sur une base pas encore montée : ' . json_encode($etat296, JSON_UNESCAPED_UNICODE));
 
+// ── 297. ⭐ Un strike déjà à zéro ne se rend pas, et le recours le dit ─────────
+// La remise à zéro des strikes (à venir) peut précéder une issue 2 sur une peine encore
+// contestable : posée ici à la main, comme elle le fera.
+$c297 = membre($pdo, 'cible-297');
+Moderate::adminBan($pdo, $c297, idDe($pdo, 'arbitre-un'), motif(), 3600);
+$pdo->prepare('UPDATE member_moderation SET strikes = 0, strikes_admin = 0 WHERE account_id = ?')->execute([$c297]);
+$d297 = Moderate::deposerRecours($pdo, $c297, motif());
+Moderate::repondreRecours($pdo, (int) ($d297['recours'] ?? 0), idDe($pdo, 'arbitre-deux'), Moderate::ISSUE_STRIKE_RENDU, motif());
+$applique297 = Moderate::recoursDe($pdo, $c297)[0]['applique'] ?? null;
+$acte297 = $journal->de($c297, 'recours_repondu')[0] ?? [];
+$apres297 = Moderate::getReputation($pdo, $c297);
+($applique297['strike_rendu'] ?? null) === false && ($acte297['strike_rendu'] ?? null) === false
+    && $apres297['strikes'] === 0 && $apres297['strikes_admin'] === 0
+    ? ok('⭐ un strike déjà à zéro ne se rend pas : le recours et l\'acte disent qu\'il n\'a pas été rendu')
+    : nok('⭐ un recours dit rendu un strike qui était déjà à zéro : ' . json_encode([$applique297, $acte297, $apres297['strikes'] ?? null], JSON_UNESCAPED_UNICODE));
+
 horlogeRendue($pdo);
 
 // ── 282. ⭐ Par HTTP : le membre dépose, la console montre la file, l'arbitre répond ─

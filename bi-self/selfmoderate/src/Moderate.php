@@ -4055,7 +4055,7 @@ class Moderate
                 'arbitre' => null,
                 'arbitre_id' => null,
                 'ouverts' => self::causesEnTexte($signaux),
-                'ferme'   => self::fermesEnTexte(self::deCause($signaux, 'reputation_zero', 'ban_en_attente', 'droit_de_vote_perdu', 'perte_du_vote_due', 'chute_sans_quorum')),
+                'ferme'   => self::fermesEnTexte(self::deCause($signaux, ...self::ETATS_DE_REPUTATION)),
             ]);
         } catch (\Throwable $e) {
             if ($e instanceof LectureDansUneEcriture) {
@@ -5812,7 +5812,10 @@ class Moderate
         });
     }
 
-    /** Les états que la réputation remontée au départ fait cesser, et que la grâce comme l'issue 3 lèvent. */
+    /**
+     * Les états d'une réputation tombée : le ban automatique les ferme à son début, l'issue 3
+     * d'un recours les lève comme la grâce. Une seule liste pour les deux.
+     */
     private const ETATS_DE_REPUTATION = ['reputation_zero', 'ban_en_attente', 'droit_de_vote_perdu', 'perte_du_vote_due', 'chute_sans_quorum'];
 
     /** La plus haute issue que des réponses ont déjà accordée sur cette peine, toutes périodes confondues. */
