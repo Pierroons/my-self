@@ -1,0 +1,25 @@
+# Motifs de l'audit OPSEC écartés pour CE dépôt — un par ligne, avec sa raison.
+#
+# Format :   <motif>  <TAB>  <dépôt>  <TAB>  <raison>
+#
+# Le motif s'écrit exactement comme dans le fichier de motifs, sinon il n'est pas
+# reconnu et rien ne le dit. Le dépôt s'écrit `propriétaire/nom`, tel que l'audit
+# le dérive du remote `origin`.
+#
+# Pourquoi le DÉPÔT est obligatoire : un motif peut être le nom public du dépôt
+# où l'on publie, et n'avoir rien à faire ailleurs. L'écarter partout ne
+# protégerait plus rien. Une ligne sans dépôt, ou sans raison, est refusée — pas
+# ignorée.
+#
+# Pourquoi la RAISON n'est pas décorative : une exception est un trou ouvert
+# exprès. Sans sa raison écrite, personne ne saura dans six mois s'il doit
+# rester ouvert, et l'audit annonce cette raison à l'écran avant son premier
+# étage, pour que le lecteur du vert sache ce qu'il ne couvre pas.
+#
+# Ce fichier vit dans le dépôt AUDITÉ, comme `opsec-allowlist.txt` : recopié
+# ailleurs, il n'ouvre rien, puisque son dépôt ne correspondra plus.
+#
+# Exemple, à ne pas décommenter ici — il appartient au dépôt de la page :
+#   \bEXEMPLE\b	proprietaire/depot	nom public du projet, sujet de la page
+#
+# Aucune exclusion active pour ce dépôt : tous les motifs s'y appliquent.

@@ -428,6 +428,99 @@ g checkout HEAD -- scripts/opsec-allowlist.txt
 g commit -q --no-edit -m "R : fusion qui garde l'ancienne liste"
 plage "origin/dev..HEAD"; cas "vers dev, fusion qui garde une liste aux chiffres nettoyés" "$RC" 1
 
+# ════════════════════════════════════════════════════════════════════════════
+# H. Un motif écarté pour UN dépôt, et pour une raison écrite
+# ════════════════════════════════════════════════════════════════════════════
+# Pourquoi ce mécanisme existe : un motif peut être le NOM PUBLIC du dépôt où
+# l'on publie, et le sujet même de la page qu'on y pose. L'étage 7 refusait alors
+# tout envoi, parce que ce nom figure dans la description du dépôt, et une
+# conversation est restée bloquée sans contourner (02/12/2026). Le projet n'est
+# pas nommé ici : son nom est l'un des motifs que l'audit protège dans ce dépôt.
+# Ce qu'il ne doit PAS devenir : un trou qui s'étend. Les six cas ci-dessous
+# bornent l'exception — son dépôt, son seul motif, son annonce, et les deux
+# refus qui valent mieux qu'un audit qui ne mesure rien.
+echo "▸ un motif écarté ne l'est que pour son dépôt, et il se dit"
+
+AUTRE_MOTIF='motif-banc-plugh'
+printf '%s\n%s\n' "$MOTIF_BANC" "$AUTRE_MOTIF" > "$BAC/pat-deux.txt"
+EXCLUS="scripts/opsec-motifs-exclus.txt"
+
+monte_depot
+# L'audit ne dérive un dépôt que d'une URL github.com : le distant local du banc
+# n'en est pas un, et c'est justement l'avant-dernier cas de cette série.
+g remote set-url origin git@github.com:banc/depot-jetable.git
+# Un motif par fichier : l'étage 2 s'arrête au premier trouvé dans un fichier
+# donné, donc deux motifs dans le même fichier ne feraient qu'une seule ligne et
+# les deux assertions ne seraient plus indépendantes.
+printf 'une ligne avec %s dedans\n' "$MOTIF_BANC"  > "$W/fuite.txt"
+printf 'une ligne avec %s dedans\n' "$AUTRE_MOTIF" > "$W/autre.txt"
+g add -A
+
+audit "$BAC/pat-deux.txt" --staged
+if contient "fuite.txt — contient « $MOTIF_BANC »"; then
+  ok "témoin : sans exclusion, le motif est trouvé"
+else
+  nok "témoin : le motif devrait être trouvé sans exclusion (code $RC)"
+fi
+
+printf '%s\tbanc/depot-jetable\tnom public du projet\n' "$MOTIF_BANC" > "$W/$EXCLUS"
+g add -A
+audit "$BAC/pat-deux.txt" --staged
+if contient "motif écarté pour banc/depot-jetable" && contient "nom public du projet"; then
+  ok "l'exception est annoncée avant les étages, avec sa raison"
+else
+  nok "l'exception n'est pas annoncée, ou sans sa raison"
+fi
+if ! contient "fuite.txt — contient « $MOTIF_BANC »"; then
+  ok "le motif écarté ne rougit plus dans ce dépôt"
+else
+  nok "le motif écarté rougit encore"
+fi
+if contient "autre.txt — contient « $AUTRE_MOTIF »"; then
+  ok "l'autre motif rougit toujours — l'exception n'écarte que le sien"
+else
+  nok "l'exception a écarté un motif qu'elle ne nomme pas"
+fi
+
+printf '%s\tautre/depot\tnom public du projet\n' "$MOTIF_BANC" > "$W/$EXCLUS"
+g add -A
+audit "$BAC/pat-deux.txt" --staged
+if contient "fuite.txt — contient « $MOTIF_BANC »"; then
+  ok "une exclusion qui nomme un autre dépôt ne s'applique pas ici"
+else
+  nok "une exclusion a fui d'un dépôt à l'autre"
+fi
+
+g remote set-url origin "$BAC/distant.git"
+printf '%s\tbanc/depot-jetable\tnom public du projet\n' "$MOTIF_BANC" > "$W/$EXCLUS"
+g add -A
+audit "$BAC/pat-deux.txt" --staged
+if contient "fuite.txt — contient « $MOTIF_BANC »"; then
+  ok "sans dépôt GitHub dérivable, aucune exclusion ne s'applique"
+else
+  nok "une exclusion s'est appliquée alors qu'aucun dépôt n'est dérivé"
+fi
+g remote set-url origin git@github.com:banc/depot-jetable.git
+
+printf '%s\tsans-raison\n' "$MOTIF_BANC" > "$W/$EXCLUS"
+g add -A
+audit "$BAC/pat-deux.txt" --staged
+if [ "$RC" = 2 ] && contient "Format attendu"; then
+  ok "une exclusion sans raison arrête l'audit en 2, et le format est nommé"
+else
+  nok "une exclusion sans raison devrait arrêter l'audit en 2 (code $RC)"
+fi
+
+printf '%s\tbanc/depot-jetable\traison a\n%s\tbanc/depot-jetable\traison b\n' \
+  "$MOTIF_BANC" "$AUTRE_MOTIF" > "$W/$EXCLUS"
+g add -A
+audit "$BAC/pat-deux.txt" --staged
+if [ "$RC" = 2 ] && contient "ne laissent aucun motif"; then
+  ok "des exclusions qui ne laissent aucun motif arrêtent l'audit en 2"
+else
+  nok "un audit sans motif devrait refuser de conclure (code $RC)"
+fi
+
 # ── Verdict ─────────────────────────────────────────────────────────────────
 echo
 echo "$reussites propriété(s) tiennent, $echecs en échec."
