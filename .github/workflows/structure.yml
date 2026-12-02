@@ -1177,8 +1177,8 @@ jobs:
         run: |
           sortie=$(php bi-self/selfmoderate/tests/sanity_promesses.php 2>&1) || { echo "$sortie"; exit 1; }
           echo "$sortie"
-          echo "$sortie" | grep -qx '✅ 87/87 contrôles passés' \
-            || { echo "::error::le banc des promesses n'a pas joué ses 87 contrôles"; exit 1; }
+          echo "$sortie" | grep -qx '✅ 103/103 contrôles passés' \
+            || { echo "::error::le banc des promesses n'a pas joué ses 103 contrôles"; exit 1; }
 
       - name: Canari — SelfModerate change un seuil que le README promet
         run: |

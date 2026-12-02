@@ -10283,6 +10283,44 @@ count($vue281) === 1 && ($vue281[0]['par']['nom'] ?? null) === 'arbitre-un' && $
 
 horlogeRendue($pdo);
 
+// ── 282. ⭐ Par HTTP : le membre dépose, la console montre la file, l'arbitre répond ─
+// Les pages et les routes du lab, comme un visiteur les sert : le formulaire du profil,
+// la route du dépôt, la file de la console avec le jeton, la route de la réponse, et la
+// réponse lue sur le profil. Le lab tourne à l'heure réelle.
+$sessionMembre282 = sessionMembre($pdo, 'membre-282');
+$membre282 = idDe($pdo, 'membre-282');
+$sessionArbitre282 = sessionArbitre($pdo, 'arbitre-282');
+Moderate::adminBan($pdo, $membre282, idDe($pdo, 'arbitre-un'), motif(), 3600);
+$serveur282 = serveurLab();
+$profil282 = requeteLab($serveur282, '/profile.php', $sessionMembre282);
+$csrfM282 = csrfDeLaPage($profil282['corps']);
+$depot282 = $csrfM282 !== null
+    ? requeteLab($serveur282, '/api/recours.php', $sessionMembre282, $csrfM282, ['texte' => motif()])
+    : ['code' => 0, 'corps' => ''];
+$recours282 = (int) $pdo->query("SELECT id FROM mod_recours WHERE account_id = $membre282")->fetchColumn();
+$console282 = requeteLab($serveur282, '/admin.php', $sessionArbitre282);
+$csrfA282 = csrfDeLaPage($console282['corps']);
+$reponse282 = $csrfA282 !== null
+    ? requeteLab($serveur282, '/api/admin.php', $sessionArbitre282, $csrfA282,
+        ['action' => 'recours', 'recours' => $recours282, 'issue' => 1, 'motif' => motif(), 'jeton' => Moderate::jeton($pdo, $membre282)])
+    : ['code' => 0, 'corps' => ''];
+$apres282 = requeteLab($serveur282, '/profile.php', $sessionMembre282);
+arreterLab($serveur282);
+$profil282['code'] === 200 && str_contains($profil282['corps'], 'id="recours-deposer"')
+    && $depot282['code'] === 200 && str_contains($depot282['corps'], '"ok":true') && $recours282 > 0
+    && $console282['code'] === 200 && str_contains($console282['corps'], 'data-recours="' . $recours282 . '"')
+    && str_contains($console282['corps'], 'data-jeton=')
+    && $reponse282['code'] === 200 && str_contains($reponse282['corps'], '"ok":true') && !Moderate::estBanni($pdo, $membre282)
+    && $apres282['code'] === 200 && str_contains($apres282['corps'], '@arbitre-282')
+    ? ok('⭐ par HTTP, le membre dépose son recours depuis son profil, la console le montre avec le jeton du compte, l\'arbitre y répond par sa route, et le profil dit la réponse')
+    : nok('⭐ le recours ne passe pas par les pages et les routes du lab : ' . json_encode([
+        'profil' => [$profil282['code'], str_contains($profil282['corps'], 'id="recours-deposer"')],
+        'depot' => [$depot282['code'], substr($depot282['corps'], 0, 200)], 'recours' => $recours282,
+        'console' => [$console282['code'], str_contains($console282['corps'], 'data-recours="' . $recours282 . '"')],
+        'reponse' => [$reponse282['code'], substr($reponse282['corps'], 0, 200)],
+        'apres' => [$apres282['code'], str_contains($apres282['corps'], '@arbitre-282')],
+    ], JSON_UNESCAPED_UNICODE));
+
 // ── Fin 1. ⭐ En fin de banc : un état et son signal vont ensemble, la case dit la table ─
 // Une transition qui oublierait de lever son signal le laisserait orphelin ; un
 // ban automatique en cours sans son signal échapperait à l'arbitre, comme une

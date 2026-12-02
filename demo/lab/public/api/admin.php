@@ -16,6 +16,23 @@ $moi = require_admin($pdo);
 $body = json_in();
 $action = (string) ($body['action'] ?? '');
 
+/**
+ * Le jeton que la console a rendu (`Moderate::jeton()`), ou null sans jeton. Un jeton
+ * incomplet se refuse ici, en 400 : le moteur le lèverait.
+ */
+function jeton_lu(array $body): ?array
+{
+    if (!isset($body['jeton'])) {
+        return null;
+    }
+    $cles = ['banned_until', 'strikes', 'vote_muted_until'];
+    if (!is_array($body['jeton']) || array_diff($cles, array_keys($body['jeton'])) !== []) {
+        json_out(['ok' => false, 'message' => 'Jeton incomplet : recharge la page avant d\'agir.'], 400);
+    }
+
+    return array_combine($cles, array_map(static fn (string $c): int => (int) $body['jeton'][$c], $cles));
+}
+
 switch ($action) {
     case 'profile':
         $p = Admin::profile($pdo, (int) ($body['account_id'] ?? 0));
@@ -38,11 +55,12 @@ switch ($action) {
         $vu = is_array($body['vu'] ?? null)
             ? ['signal' => (int) ($body['vu']['signal'] ?? 0), 'detections' => (int) ($body['vu']['detections'] ?? 0)]
             : null;
+        $jeton = jeton_lu($body);
         $r = match ($op) {
             'ban'       => Moderate::adminBan($pdo, $id, (int) $moi['id'], $motif),
-            'lever'     => Moderate::adminLever($pdo, $id, (int) $moi['id'], $motif),
-            'pardon'    => Moderate::adminPardon($pdo, $id, (int) $moi['id'], $motif),
-            'prolonger' => Moderate::adminProlonger($pdo, $id, (int) $moi['id'], $motif, (int) ($body['secondes'] ?? 0)),
+            'lever'     => Moderate::adminLever($pdo, $id, (int) $moi['id'], $motif, $jeton),
+            'pardon'    => Moderate::adminPardon($pdo, $id, (int) $moi['id'], $motif, $jeton),
+            'prolonger' => Moderate::adminProlonger($pdo, $id, (int) $moi['id'], $motif, (int) ($body['secondes'] ?? 0), false, $jeton),
             'maintenir' => Moderate::adminMaintenir($pdo, $id, (int) $moi['id'], $motif, $vu),
             'classer'   => Moderate::adminClasser($pdo, $id, (int) $moi['id'], $motif, $vu),
             // Sans durée, celle d'un ban d'arbitre.
@@ -50,6 +68,17 @@ switch ($action) {
             'rendre'    => Moderate::adminRendreVote($pdo, $id, (int) $moi['id'], $motif),
             default     => ['ok' => false, 'message' => 'Opération inconnue.'],
         };
+        json_out($r, $r['ok'] ? 200 : 400);
+
+    case 'recours': // réponse à un recours, signée du compte de la session
+        $r = Moderate::repondreRecours(
+            $pdo,
+            (int) ($body['recours'] ?? 0),
+            (int) $moi['id'],
+            (int) ($body['issue'] ?? -1),
+            (string) ($body['motif'] ?? ''),
+            jeton_lu($body)
+        );
         json_out($r, $r['ok'] ? 200 : 400);
 
     // Les litiges passent par leurs points d'entrée dédiés

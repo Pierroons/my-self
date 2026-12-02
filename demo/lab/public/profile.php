@@ -222,6 +222,41 @@ render_header(t('prf.title'), $account);
       )) ?></p>
     </div>
   <?php endif; ?>
+  <?php
+    // Le recours : la peine la plus récente que le membre peut contester, et ce qu'il a
+    // déjà déposé, avec la réponse. Une reprise oubliée sur le site les rend illisibles :
+    // le bloc se tait, la page reste.
+    try {
+        $aContester = array_values(array_filter(Moderate::recoursPossibles($pdo, $myId), static fn (array $p): bool => $p['rang'] !== null))[0] ?? null;
+        $mesRecours = Moderate::recoursDe($pdo, $myId, 5);
+    } catch (\Pierroons\SelfModerate\RepriseManquante) {
+        $aContester = null;
+        $mesRecours = [];
+    }
+  ?>
+  <?php if ($aContester !== null || $mesRecours): ?>
+    <div style="margin:14px 0 0;padding:10px 12px;border-left:3px solid var(--acc);background:var(--elev);border-radius:0 6px 6px 0">
+      <strong><?= h(t('prf.mod.rec.h')) ?></strong>
+      <?php foreach ($mesRecours as $mr): ?>
+        <p class="muted" style="margin:6px 0 0;font-size:13px"><?php if ($mr['clos_cause'] === null): ?>
+          <?= h(sprintf(t('prf.mod.rec.attente'), date('d/m/Y H:i', $mr['depose_le']), date('d/m/Y H:i', $mr['attendu_le']))) ?>
+        <?php elseif ($mr['clos_cause'] === 'sans_objet'): ?>
+          <?= h(sprintf(t('prf.mod.rec.sansobjet'), date('d/m/Y H:i', $mr['depose_le']))) ?>
+        <?php else: ?>
+          <?= h(sprintf(t('prf.mod.rec.repondu'), date('d/m/Y H:i', $mr['depose_le']), date('d/m/Y H:i', (int) $mr['repondu_le']), (string) $mr['arbitre'], t('prf.mod.rec.issue' . (int) $mr['issue']), (string) $mr['reponse'])) ?>
+        <?php endif; ?></p>
+      <?php endforeach; ?>
+      <?php if ($aContester !== null): ?>
+        <p class="muted" style="margin:8px 0 6px;font-size:13px"><?= h(sprintf(
+            t('prf.mod.rec.form'),
+            t($aContester['rang'] === 2 ? 'prf.mod.rec.rang2' : 'prf.mod.rec.rang1'),
+            date('d/m/Y H:i', (int) $aContester['fenetre_fin'])
+        )) ?></p>
+        <textarea id="recours-texte" rows="3" style="width:100%" maxlength="1000"></textarea>
+        <button class="btn mini" id="recours-deposer" data-peine="<?= (int) $aContester['peine'] ?>"><?= h(t('prf.mod.rec.btn')) ?></button>
+      <?php endif; ?>
+    </div>
+  <?php endif; ?>
   <?php if (!$canVote && $whyNot): ?>
     <p class="muted" style="margin:12px 0 0">⚠ <?= h($whyNot) ?></p>
   <?php endif; ?>
@@ -340,6 +375,15 @@ render_header(t('prf.title'), $account);
 // pas : toutes les fonctions du mémo référençaient donc un objet inexistant, et
 // la première à en avoir besoin échouait sur « PRF is not defined ».
 const PRF = <?= $prfJs ?>;
+// Le dépôt d'un recours : le texte part tel quel, le moteur le contrôle comme un motif.
+const boutonRecours = document.getElementById('recours-deposer');
+if (boutonRecours) {
+  boutonRecours.addEventListener('click', () => {
+    labPost('/api/recours.php', {peine: +boutonRecours.dataset.peine, texte: document.getElementById('recours-texte').value}).then(d => {
+      if (d.ok) { location.reload(); } else { alert(d.message || PRF.err); }
+    });
+  });
+}
 function enregistrer(){
   const casseIllisible = document.getElementById('remplacer-illisible');
   labPost('/api/profile_save.php',{

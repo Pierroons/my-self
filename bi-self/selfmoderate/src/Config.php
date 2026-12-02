@@ -46,7 +46,8 @@ final class Config
     /** En service, ces réglages ne descendent pas sous `prod()`. */
     private const PLANCHERS_SERVICE = [
         'ageMinPourVoterSecondes', 'ageEtabliSecondes', 'fenetreSalveSecondes', 'arrondiFinBanSecondes', 'fenetreFarmingJours',
-        'fenetreMeuteJours', 'fenetreRecoursSecondes', 'chainePeinesSecondes',
+        'fenetreMeuteJours',
+        'fenetreRecoursSecondes', 'chainePeinesSecondes',
     ];
 
     /** En service, ces réglages ne montent pas au-dessus de `prod()`. */
