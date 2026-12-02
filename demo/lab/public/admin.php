@@ -241,7 +241,7 @@ table.adm tr:last-child td{border-bottom:none}
       <?php elseif ($etatSite['cause'] === 'recours_en_souffrance'): ?>
         <span style="color:var(--warn)">⚠ <?= (int) $etatSite['recours'] ?> recours attend(ent) une réponse au-delà du délai annoncé, le plus ancien depuis le <?= h(date('d/m/Y H:i', $etatSite['depuis'])) ?>.</span><br>
       <?php elseif ($etatSite['cause'] === 'arbitres_insuffisants'): ?>
-        <span style="color:var(--danger)">⚠ <?= (int) $etatSite['recours'] ?> recours qu'aucun arbitre déclaré ne peut prendre : au second recours, ni l'auteur de la peine ni celui qui a répondu au premier ne répondent.</span><br>
+        <span style="color:var(--danger)">⚠ <?= (int) $etatSite['recours'] ?> recours qu'aucun arbitre déclaré ne peut prendre : au second recours, ni ceux qui ont prononcé ou prolongé la peine, ni celui qui a répondu au premier de la même période ne répondent, et un arbitre banni par un pair ne compte pas.</span><br>
       <?php elseif ($etatSite['cause'] === 'arbitres_non_declares'): ?>
         <span style="color:var(--danger)">⚠ La vue « arbitres » manque ou ne se lit pas<?= isset($etatSite['detail']) ? ' (' . h($etatSite['detail']) . ')' : '' ?> : aucun geste d'arbitre ne se signe.</span><br>
       <?php elseif ($etatSite['cause'] === 'illisible'): ?>

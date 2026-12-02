@@ -234,27 +234,40 @@ render_header(t('prf.title'), $account);
         $mesRecours = [];
     }
   ?>
+  <?php
+    // Une peine se nomme par son heure de début ; une peine automatique, ramenée au jour,
+    // par son jour et sa fin affichée : deux peines du même jour restent distinctes.
+    $nomDePeine = static fn (?string $origine, int $debut, int $jusqua): string => $origine === 'auto'
+        ? sprintf(t('prf.mod.rec.peine_auto'), date('d/m/Y', $debut), date('d/m/Y H:i', $jusqua))
+        : date('d/m/Y H:i', $debut);
+  ?>
   <?php if ($aContester !== null || $mesRecours): ?>
     <div style="margin:14px 0 0;padding:10px 12px;border-left:3px solid var(--acc);background:var(--elev);border-radius:0 6px 6px 0">
       <strong><?= h(t('prf.mod.rec.h')) ?></strong>
       <?php foreach ($mesRecours as $mr): ?>
         <p class="muted" style="margin:6px 0 0;font-size:13px"><?php if ($mr['clos_cause'] === null): ?>
-          <?= h(sprintf(t('prf.mod.rec.attente'), date('d/m/Y H:i', $mr['depose_le']), date('d/m/Y H:i', $mr['attendu_le']))) ?>
+          <?= h(sprintf(t('prf.mod.rec.attente'), date('d/m/Y H:i', $mr['depose_le']), $nomDePeine($mr['peine_origine'], $mr['peine_le'], $mr['peine_jusqu_a']), date('d/m/Y H:i', $mr['attendu_le']))) ?>
         <?php elseif ($mr['clos_cause'] === 'sans_objet'): ?>
           <?= h(sprintf(t('prf.mod.rec.sansobjet'), date('d/m/Y H:i', $mr['depose_le']))) ?>
         <?php else:
-          // Ce que la réponse a réellement fait, pas le libellé de l'issue choisie.
+          // Ce que la réponse a réellement fait, pas le libellé de l'issue choisie ; une
+          // réponse qui n'a rien fait a été devancée par un recours précédent, ou n'avait
+          // rien à rendre.
           $fait = array_keys(array_filter($mr['applique'] ?? []));
-          $effet = (int) $mr['issue'] === 0 ? t('prf.mod.rec.maintenue')
-              : ($fait === [] ? t('prf.mod.rec.dejaaccorde') : implode(', ', array_map(static fn (string $f): string => t('prf.mod.rec.fait.' . $f), $fait)));
+          $effet = match (true) {
+              (int) $mr['issue'] === 0 => t('prf.mod.rec.maintenue'),
+              $fait !== [] => implode(', ', array_map(static fn (string $f): string => t('prf.mod.rec.fait.' . $f), $fait)),
+              (int) $mr['issue'] <= $mr['deja'] => t('prf.mod.rec.dejaaccorde'),
+              default => t('prf.mod.rec.rienarendre'),
+          };
         ?>
-          <?= h(sprintf(t('prf.mod.rec.repondu'), date('d/m/Y H:i', $mr['depose_le']), date('d/m/Y', $mr['peine_le']), date('d/m/Y H:i', (int) $mr['repondu_le']), (string) $mr['arbitre'], $effet, (string) $mr['reponse'])) ?>
+          <?= h(sprintf(t('prf.mod.rec.repondu'), date('d/m/Y H:i', $mr['depose_le']), $nomDePeine($mr['peine_origine'], $mr['peine_le'], $mr['peine_jusqu_a']), date('d/m/Y H:i', (int) $mr['repondu_le']), (string) $mr['arbitre'], $effet, (string) $mr['reponse'])) ?>
         <?php endif; ?></p>
       <?php endforeach; ?>
       <?php if ($aContester !== null): ?>
         <p class="muted" style="margin:8px 0 6px;font-size:13px"><?= h(sprintf(
             t('prf.mod.rec.form'),
-            date('d/m/Y', (int) $aContester['debut']),
+            $nomDePeine($aContester['origine'], (int) $aContester['debut'], Moderate::finAffichee((int) $aContester['echeance'], $aContester['origine'])),
             t($aContester['rang'] === 2 ? 'prf.mod.rec.rang2' : 'prf.mod.rec.rang1'),
             date('d/m/Y H:i', (int) $aContester['fenetre_fin'])
         )) ?></p>

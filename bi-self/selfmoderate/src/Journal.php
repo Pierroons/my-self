@@ -95,7 +95,9 @@ interface Journal
      *   leve, strike_rendu, reputation_rendue  ce que la      recours_repondu
      *              réponse a réellement appliqué : rien de ce qui était déjà
      *              accordé ne se donne deux fois, un strike déjà à zéro ne se rend
-     *              pas ; `ferme` y liste les états de réputation que l'issue 3 lève.
+     *              pas, et `reputation_rendue` est faux quand l'issue 3 n'a rien
+     *              changé ; `ferme` y liste les états de réputation que l'issue 3
+     *              lève, et `bans_arbitre` quand le strike rendu passe sous son seuil.
      *              Une levée par recours porte, comme une levée d'arbitre, son
      *              plancher et `anticipee`
      *              Un dépôt porte `arbitre` et `arbitre_id` à null : c'est le membre

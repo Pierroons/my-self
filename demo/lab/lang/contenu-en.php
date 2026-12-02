@@ -349,6 +349,7 @@ return [
         => 'This penalty is over: nothing is left to lift. The strike is given back by outcome 2.',
     'Réponse inscrite : la peine est maintenue.' => 'Answer recorded: the penalty is upheld.',
     'Réponse inscrite : un recours précédent avait déjà accordé cela.' => 'Answer recorded: an earlier appeal had already granted that.',
+    'Réponse inscrite : il n\'y avait rien à rendre.' => 'Answer recorded: there was nothing to give back.',
     'Réponse inscrite, et son issue appliquée.' => 'Answer recorded, and its outcome applied.',
     'Un recours contre cette peine attend sa réponse : réponds-y (l\'issue 1 lève le reste) plutôt que de changer la peine par un autre geste.'
         => 'An appeal against this penalty is waiting for its answer: answer it (outcome 1 lifts the rest) rather than changing the penalty through another action.',
