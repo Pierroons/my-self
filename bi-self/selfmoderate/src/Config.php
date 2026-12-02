@@ -37,17 +37,22 @@ final class Config
         'fenetreCroiseeSecondes'          => 259200,
         'arrondiFinBanSecondes'           => 3600,
         'ageEtabliSecondes'               => 2592000,
+        'fenetreRecoursSecondes'          => 15724800,
+        'delaiReponseRecoursSecondes'     => 172800,
+        'seuilSecondRecoursSecondes'      => 2592000,
+        'chainePeinesSecondes'            => 604800,
     ];
 
     /** En service, ces réglages ne descendent pas sous `prod()`. */
     private const PLANCHERS_SERVICE = [
         'ageMinPourVoterSecondes', 'ageEtabliSecondes', 'fenetreSalveSecondes', 'arrondiFinBanSecondes', 'fenetreFarmingJours',
-        'fenetreMeuteJours',
+        'fenetreMeuteJours', 'fenetreRecoursSecondes', 'chainePeinesSecondes',
     ];
 
     /** En service, ces réglages ne montent pas au-dessus de `prod()`. */
     private const PLAFONDS_SERVICE = [
         'ciblesParVotantMax', 'farmingDownvotesMax', 'farmingUpvotesMax', 'salveVotantsMin', 'messagesPourVoterAvantAge',
+        'delaiReponseRecoursSecondes', 'seuilSecondRecoursSecondes',
     ];
 
     /**
@@ -140,6 +145,20 @@ final class Config
      *                                        n'atteignent pas le quorum, la chute se dit indécise.
      *                                        Le coût suit les votants et leurs expéditeurs
      *                                        distincts, jamais le volume des messages.
+     * @param int      $fenetreRecoursSecondes Le recours contre une peine s'ouvre à la dernière
+     *                                        décision qui la porte (le ban, sa prolongation) et dure
+     *                                        ce temps ; tant que la peine court, une nouvelle
+     *                                        fenêtre s'ouvre quand la précédente s'achève. Un
+     *                                        parcours par fenêtre. En service, six mois au moins.
+     * @param int      $delaiReponseRecoursSecondes Le délai de réponse affiché au membre ; passé, le
+     *                                        recours se signale (`etatDuSite()`), rien ne se
+     *                                        décide à la place de l'arbitre. En service, 48 h au plus.
+     * @param int      $seuilSecondRecoursSecondes À partir de cette durée de peine, lue sur
+     *                                        l'échéance courante et sur la chaîne de peines, un
+     *                                        second arbitre peut être saisi. En service, 30 jours au plus.
+     * @param int      $chainePeinesSecondes  Deux peines séparées de moins que ce temps forment une
+     *                                        chaîne, dont la durée compte pour le second recours.
+     *                                        En service, 7 jours au moins.
      */
     public function __construct(
         public readonly Messagerie $messagerie,
@@ -171,7 +190,19 @@ final class Config
         public readonly bool $quorumAuxSeuils = true,
         public readonly int $quorumTravailMax = 200000,
         public readonly int $quorumRecherchesMax = 200000,
+        public readonly int $fenetreRecoursSecondes = 86400,
+        public readonly int $delaiReponseRecoursSecondes = 600,
+        public readonly int $seuilSecondRecoursSecondes = 1800,
+        public readonly int $chainePeinesSecondes = 600,
     ) {
+        foreach (['fenetreRecoursSecondes', 'delaiReponseRecoursSecondes', 'seuilSecondRecoursSecondes', 'chainePeinesSecondes'] as $duree) {
+            if ($this->$duree < 1 || $this->$duree > Moderate::DUREE_MAX) {
+                throw new InvalidArgumentException(sprintf(
+                    '%s est une durée : strictement positive, et d\'au plus un siècle (Moderate::DUREE_MAX).',
+                    $duree
+                ));
+            }
+        }
         if ($this->dureesBan === []) {
             throw new InvalidArgumentException('dureesBan ne peut pas être vide : sans palier, aucune peine n\'a de fin.');
         }

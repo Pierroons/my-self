@@ -56,6 +56,8 @@ function hote(string $chemin = ':memory:', string $classe = PDO::class): PDO
     $p->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
     $p->exec('CREATE TABLE IF NOT EXISTS accounts (id INTEGER PRIMARY KEY, username TEXT NOT NULL, created_at)');
     $p->exec('CREATE TABLE IF NOT EXISTS posts (id INTEGER PRIMARY KEY, account_id INTEGER NOT NULL)');
+    // Ici, tout compte arbitre : le banc éprouve la montée, pas le choix des arbitres.
+    $p->exec('CREATE VIEW IF NOT EXISTS arbitres AS SELECT id AS account_id FROM accounts');
 
     return $p;
 }
@@ -199,6 +201,9 @@ function sansFait(array $rapport): array
 
 const SERVICE_HORS_MOTEUR = Messagerie::HORS_MOTEUR;
 
+/** Les colonnes de la suspension visible, que la 0.9.0 ajoute à `member_moderation`. */
+const VOTE_RETIRE = ['vote_retire_par_id', 'vote_retire_par_nom', 'vote_retire_motif', 'vote_retire_le'];
+
 /** Une connexion qui répond comme PDO avant PHP 8.4 : elle ne voit que les transactions ouvertes par `beginTransaction()`. */
 final class PdoDAvant extends PDO
 {
@@ -260,9 +265,9 @@ $montee1 = empreinte($nue);
 $relance1 = Moderate::monter($nue);
 $tables1 = count(etapes($fait1, 'table'));
 $index1  = count(etapes($fait1, 'index'));
-$tables1 === 8 && $index1 === 10 && etapes($fait1, 'colonne', 'reprise', 'constat', 'refus', 'prealable') === []
+$tables1 === 9 && $index1 === 14 && etapes($fait1, 'colonne', 'reprise', 'constat', 'refus', 'prealable') === []
     && !in_array(false, array_column($fait1, 'fait'), true) && $relance1 === [] && empreinte($nue) === $montee1
-    ? ok('⭐ une base nue reçoit les huit tables et les dix index du moteur, sans configuration ni reprise ; relancée, monter() ne dit rien et n\'écrit rien')
+    ? ok('⭐ une base nue reçoit les neuf tables et les quatorze index du moteur, sans configuration ni reprise ; relancée, monter() ne dit rien et n\'écrit rien')
     : nok('⭐ une base nue n\'est pas montée d\'un coup, ou la relance écrit encore : ' . dit(['tables' => $tables1, 'index' => $index1, 'relance' => $relance1, 'intacte' => empreinte($nue) === $montee1]));
 
 // ── 2. À blanc, elle dit ce qu'elle fera et n'écrit rien ──────────────────────
@@ -298,12 +303,13 @@ in_array('prealable:config', etapes($aBlanc3), true) && str_contains((string) $r
 etapes($aBlanc3, 'reprise') === ['reprise:signaux', 'reprise:bans'] && etapes($aBlanc3, 'reprise') === etapes($fait3, 'reprise')
     ? ok('à blanc, une base de la 0.6 s\'entend annoncer les deux reprises que la passe joue ensuite')
     : nok('l\'à-blanc tait une reprise que la passe joue : ' . dit(['a_blanc' => etapes($aBlanc3, 'reprise'), 'passe' => etapes($fait3, 'reprise')]));
-etapes($fait3, 'colonne') === ['colonne:member_moderation.strikes_admin', 'colonne:member_moderation.chute_soldee_le',
-                                'colonne:member_moderation.chute_soldee_vote', 'colonne:member_moderation.soutien_lu_le', 'colonne:mod_votes.voter_created_at']
-    && etapes($fait3, 'table') === ['table:mod_horloge', 'table:mod_signaux', 'table:mod_peines', 'table:mod_peine_causes']
+etapes($fait3, 'colonne') === ['colonne:member_moderation.strikes_admin', ...array_map(static fn (string $c): string => "colonne:member_moderation.$c", VOTE_RETIRE),
+                                'colonne:member_moderation.chute_soldee_le', 'colonne:member_moderation.chute_soldee_vote',
+                                'colonne:member_moderation.soutien_lu_le', 'colonne:mod_votes.voter_created_at']
+    && etapes($fait3, 'table') === ['table:mod_horloge', 'table:mod_signaux', 'table:mod_peines', 'table:mod_peine_causes', 'table:mod_recours']
     && $reprises3 === ['signaux' => 2, 'bans' => 1] && etapes($fait3, 'constat') === []
     && $relance3 === [] && empreinte($v06) === $montee3 && $bans3 === null && count($lus3 ?? []) === 1
-    ? ok('⭐ une base de la 0.6 reçoit ses cinq colonnes et ses quatre tables, les signaux et les bans sont repris dans la même passe, l\'arbitre lit le ban ; relancée, rien')
+    ? ok('⭐ une base de la 0.6 reçoit ses neuf colonnes et ses cinq tables, les signaux et les bans sont repris dans la même passe, l\'arbitre lit le ban ; relancée, rien')
     : nok('⭐ une base de la 0.6 n\'est pas montée en une passe : ' . dit(['faites' => etapes($fait3), 'reprises' => $reprises3, 'relance' => $relance3, 'bans' => $bans3]));
 $remplies3 = array_column(array_filter($fait3, static fn (array $e): bool => $e['etape'] === 'colonne' && isset($e['comptes'])), 'comptes', 'objet');
 is_int($dates3[1] ?? null) && is_int($dates3[2] ?? null) && $dates3[1] > 0 && $dates3[2] > 0 && array_key_exists(3, $dates3) && $dates3[3] === null
@@ -321,7 +327,7 @@ $signaux4 = (int) $v08->query('SELECT COUNT(*) FROM mod_signaux')->fetchColumn()
 $fait4 = Moderate::monter($v08);
 $reprises4 = array_column(array_filter($fait4, static fn (array $e): bool => $e['etape'] === 'reprise'), 'comptes', 'objet');
 $reprises4 === ['bans' => 1] && (int) $v08->query('SELECT COUNT(*) FROM mod_signaux')->fetchColumn() === $signaux4
-    && etapes($fait4, 'table') === ['table:mod_horloge', 'table:mod_peines', 'table:mod_peine_causes'] && Moderate::monter($v08) === []
+    && etapes($fait4, 'table') === ['table:mod_horloge', 'table:mod_peines', 'table:mod_peine_causes', 'table:mod_recours'] && Moderate::monter($v08) === []
     ? ok('une base de la 0.8.0, qui porte déjà ses signaux, ne les reprend pas : seuls les bans le sont, avec la table que monter() crée')
     : nok('la reprise des signaux est rejouée sur une base qui les porte, ou celle des bans manque : ' . dit(['reprises' => $reprises4, 'faites' => etapes($fait4)]));
 } catch (Throwable $t) {
@@ -353,7 +359,7 @@ foreach (['0.6.0' => $v06, '0.8.0' => $v08] as $version => $base) {
         $ecarts5[] = $version;
     }
 }
-$ecarts5 === [] && count($neuve5) === 8
+$ecarts5 === [] && count($neuve5) === 9
     ? ok('⭐ montées, les bases de la 0.6 et de la 0.8.0 ont les colonnes et les index d\'une base neuve, comparés par nom')
     : nok('⭐ une base montée n\'a pas la forme d\'une base neuve : ' . dit($ecarts5));
 } catch (Throwable $t) {
@@ -549,9 +555,9 @@ $autre9 = Moderate::monter($ouvrir9(true));
 $retirees9 === 4 && str_contains($refus9, '« accounts » ne se lit pas') && $intacte9
     ? ok('avant que l\'hôte ait exposé ses comptes, la passe qui doit reprendre la date des votants est refusée, base intacte')
     : nok('monter() ajoute la colonne des dates sans pouvoir lire les comptes : ' . dit(['clés retirées' => $retirees9, 'refus' => $refus9, 'intacte' => $intacte9]));
-$dansMain9 === 8 && $aLHote9 === ['accounts créée' => 0, 'index sur dm' => 0, 'marque de l\'hôte' => 1, 'clés du moteur' => 0]
+$dansMain9 === 9 && $aLHote9 === ['accounts créée' => 0, 'index sur dm' => 0, 'marque de l\'hôte' => 1, 'clés du moteur' => 0]
     && is_int($date9) && etapes($fait9, 'reprise') === ['reprise:bans'] && $autre9 === []
-    ? ok('⭐ chez un hôte sans clé, aux comptes en vue temporaire d\'une base attachée, monter() pose ses huit tables dans la base principale, lit les comptes par la vue, et ne crée ni table de comptes, ni index sur dm, ni clé ; une autre connexion n\'a plus rien à faire')
+    ? ok('⭐ chez un hôte sans clé, aux comptes en vue temporaire d\'une base attachée, monter() pose ses neuf tables dans la base principale, lit les comptes par la vue, et ne crée ni table de comptes, ni index sur dm, ni clé ; une autre connexion n\'a plus rien à faire')
     : nok('⭐ monter() touche à ce qui est à l\'hôte, ou ne monte pas sa base : ' . dit(['tables' => $dansMain9, 'hôte' => $aLHote9, 'date' => $date9, 'faites' => etapes($fait9), 'autre' => $autre9]));
 $hote9 = null;
 } catch (Throwable $t) {

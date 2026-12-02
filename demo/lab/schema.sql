@@ -162,6 +162,10 @@ CREATE TABLE IF NOT EXISTS member_moderation (
     last_regen_at  INTEGER NOT NULL DEFAULT 0,
     vote_muted_until INTEGER NOT NULL DEFAULT 0, -- suspension du droit de vote, à échéance : séparée de
                                                  -- voting_rights, que la convalescence rendrait dès 5 points
+    vote_retire_par_id  INTEGER,                -- l'arbitre de la suspension en cours, pour que les autres la voient
+    vote_retire_par_nom TEXT,
+    vote_retire_motif   TEXT,
+    vote_retire_le      INTEGER NOT NULL DEFAULT 0,
     chute_soldee_le INTEGER NOT NULL DEFAULT 0, -- instant de la dernière chute soldée (fin de ban, grâce, levée)
     chute_soldee_vote INTEGER NOT NULL DEFAULT 0, -- identifiant du dernier vote inscrit à ce solde : le quorum ne
                                                   -- lit que les votes d'après, quelle que soit leur date
@@ -296,6 +300,37 @@ CREATE TABLE IF NOT EXISTS mod_peine_causes (
     PRIMARY KEY (peine_id, vote_id),
     FOREIGN KEY (peine_id) REFERENCES mod_peines(id) ON DELETE CASCADE
 );
+
+-- Le recours d'un membre contre sa peine : le premier devant un arbitre (rang 1),
+-- le second devant un autre (rang 2), un parcours par fenêtre de six mois ouverte
+-- à la dernière décision. Un seul ouvert à la fois par peine.
+CREATE TABLE IF NOT EXISTS mod_recours (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    peine_id      INTEGER NOT NULL,
+    account_id    INTEGER NOT NULL,
+    rang          INTEGER NOT NULL CHECK (rang IN (1, 2)),
+    fenetre_debut INTEGER NOT NULL,
+    depose_le     INTEGER NOT NULL,
+    texte         TEXT NOT NULL,
+    repondu_le    INTEGER,
+    arbitre_id    INTEGER,
+    arbitre_nom   TEXT,
+    issue         INTEGER CHECK (issue BETWEEN 0 AND 3),  -- 0 rien · 1 reste levé · 2 + strike rendu · 3 + réputation
+    reponse       TEXT,
+    clos_cause    TEXT CHECK (clos_cause IN ('reponse', 'sans_objet')),
+    FOREIGN KEY (peine_id) REFERENCES mod_peines(id) ON DELETE CASCADE,
+    FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_recours_ouvert ON mod_recours(peine_id) WHERE clos_cause IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_recours_parcours ON mod_recours(peine_id, fenetre_debut, rang);
+CREATE INDEX IF NOT EXISTS idx_recours_compte ON mod_recours(account_id, id);
+CREATE INDEX IF NOT EXISTS idx_recours_file ON mod_recours(depose_le) WHERE clos_cause IS NULL;
+
+-- Les arbitres de la modération : la vue que le moteur exige pour signer un geste
+-- (`Moderate::arbitres()`), sur la colonne que la console lit pour ouvrir ses pages.
+-- SQLite ne lit ses colonnes qu'à l'usage : une base ancienne la reçoit avant
+-- `is_admin`, que `Db` lui ajoute ensuite, et avant tout geste.
+CREATE VIEW IF NOT EXISTS arbitres AS SELECT id AS account_id FROM accounts WHERE is_admin = 1;
 
 -- Les listes de l'arbitre et `bansEnCours()` filtrent sur ces colonnes ; le
 -- balayage, qui lit aussi la convalescence, parcourt la table.

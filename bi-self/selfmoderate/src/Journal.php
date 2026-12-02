@@ -40,7 +40,7 @@ interface Journal
      * Inscrit un acte. Le moteur passe un tableau dont les clés sont stables :
      *
      *   acte       `ban_debut` | `ban_fin` | `ban_leve` | `ban_prolonge` | `ban_maintenu` | `grace` |
-     *              `revue_classee` | `vote_retire` | `vote_rendu`
+     *              `revue_classee` | `vote_retire` | `vote_rendu` | `recours_depose` | `recours_repondu`
      *   compte     identifiant numérique du membre visé
      *   origine    `auto` (la machine, en démonstration) | `admin` (arbitre) ; null pour
      *              un ban posé avant que l'origine ne soit enregistrée. Absente de
@@ -71,8 +71,9 @@ interface Journal
      *   de         l'échéance que la prolongation repousse     ban_prolonge
      *   observe_a  instant où la fin s'est inscrite : la       ban_fin
      *              première écriture qui a touché le compte, ou le balayage
-     *   cause      `grace` | `levee`                         ban_leve ; `levee` arrête la peine sans
-     *              effacer la récidive, `grace` remet tout au départ ;
+     *   cause      `grace` | `levee` | `recours`             ban_leve ; `levee` arrête la peine sans
+     *              effacer la récidive, `grace` remet tout au départ, `recours`
+     *              suit la réponse à un recours (son acte la précède) ;
      *              `meute_detectee` dans les actes d'avant la 0.9.0
      *   anticipee  levée avant le plancher de la peine         ban_leve
      *   reste      secondes de peine qui restaient ; null      ban_leve
@@ -82,6 +83,21 @@ interface Journal
      *              du vote
      *   rang_efface       rang de meute effacé, 0 s'il n'y en avait pas    ban_leve (grâce), grace
      *   suspension_levee  une suspension de vote courait encore           ban_leve (grâce), grace
+     *   recours_clos      les recours que la grâce clôt sans objet,       ban_leve (grâce), grace
+     *                     identifiants séparés par des virgules, ou null
+     *   peine      la ligne de `mod_peines` que vise le recours  recours_depose, recours_repondu
+     *   recours    la ligne de `mod_recours`                   recours_repondu
+     *   rang       1, le premier recours ; 2, le second        recours_depose, recours_repondu
+     *   issue      0 rien · 1 reste levé · 2 + strike rendu ·  recours_repondu
+     *              3 + réputation rendue
+     *   deja       la plus haute issue qu'un recours précédent recours_repondu
+     *              a accordée sur la même peine
+     *   leve, strike_rendu, reputation_rendue  ce que la      recours_repondu
+     *              réponse a réellement appliqué : rien de ce qui était déjà
+     *              accordé ne se donne deux fois
+     *              Un dépôt porte `arbitre` et `arbitre_id` à null : c'est le membre
+     *              qui agit, par la voix de l'hôte ; `debut` y est l'instant du dépôt,
+     *              `jusqu_a` celui avant lequel une réponse est annoncée
      *   raison     cause du signal fermé ; pour un ban         revue_classee, ban_maintenu,
      *              d'arbitre, la cause ouverte que la case     ban_debut
      *              unique aurait portée, ou null

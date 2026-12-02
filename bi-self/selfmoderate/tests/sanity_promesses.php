@@ -201,7 +201,8 @@ function ligneDeBorne(string $fichier, string $champ): array
 $h = 3600; $j = 86400;
 $bornesDuService = ['ageMinPourVoterSecondes', 'ageEtabliSecondes', 'fenetreSalveSecondes', 'arrondiFinBanSecondes',
     'fenetreFarmingJours', 'fenetreMeuteJours', 'ciblesParVotantMax', 'farmingDownvotesMax', 'farmingUpvotesMax',
-    'salveVotantsMin', 'messagesPourVoterAvantAge'];
+    'salveVotantsMin', 'messagesPourVoterAvantAge', 'fenetreRecoursSecondes', 'delaiReponseRecoursSecondes',
+    'seuilSecondRecoursSecondes', 'chainePeinesSecondes'];
 
 // [fichier, phrase, lecture] — `lecture` rend, depuis les captures, les valeurs
 // promises sous la forme [champ, jeu, valeur].
@@ -250,6 +251,14 @@ $porteurs = [
         fn ($m) => deuxJeux('ciblesParVotantMax', (int) $m[1])],
     ['README.fr.md', '/\*\*Vote croisé\*\* : deux membres qui votent l\'un contre l\'autre en moins de \*\*(\d+) h\*\* en service, \*\*(\d+) min\*\* en démonstration \(`fenetreCroiseeSecondes`\)/u',
         fn ($m) => [['fenetreCroiseeSecondes', 'prod', $m[1] * $h], ['fenetreCroiseeSecondes', 'demo', $m[2] * 60]]],
+    ['README.fr.md', '/un recours se dépose dans les \*\*(\d+) jours\*\* en service, \*\*(\d+) h\*\* en démonstration \(`fenetreRecoursSecondes`\)/u',
+        fn ($m) => [['fenetreRecoursSecondes', 'prod', $m[1] * $j], ['fenetreRecoursSecondes', 'demo', $m[2] * $h]]],
+    ['README.fr.md', '/en principe sous \*\*(\d+) h\*\* en service, \*\*(\d+) min\*\* en démonstration \(`delaiReponseRecoursSecondes`\)/u',
+        fn ($m) => [['delaiReponseRecoursSecondes', 'prod', $m[1] * $h], ['delaiReponseRecoursSecondes', 'demo', $m[2] * 60]]],
+    ['README.fr.md', '/contre une peine d\'au moins \*\*(\d+) jours\*\* en service, \*\*(\d+) min\*\* en démonstration \(`seuilSecondRecoursSecondes`\)/u',
+        fn ($m) => [['seuilSecondRecoursSecondes', 'prod', $m[1] * $j], ['seuilSecondRecoursSecondes', 'demo', $m[2] * 60]]],
+    ['README.fr.md', '/des peines séparées de moins de \*\*(\d+) jours\*\* en service, \*\*(\d+) min\*\* en démonstration \(`chainePeinesSecondes`\)/u',
+        fn ($m) => [['chainePeinesSecondes', 'prod', $m[1] * $j], ['chainePeinesSecondes', 'demo', $m[2] * 60]]],
     ['README.fr.md', '/au plus \*\*(\d+)\*\* critiques établis distincts sur \*\*(\d+) jours\*\* \(`ciblesParVotantMax`, `fenetreFarmingJours`\), et \*\*(\d+)\*\* votes contre chacun d\'eux \(`farmingDownvotesMax`\)/u',
         fn ($m) => [...deuxJeux('ciblesParVotantMax', (int) $m[1]), ...deuxJeux('fenetreFarmingJours', (int) $m[2]),
                     ...deuxJeux('farmingDownvotesMax', (int) $m[3])]],
@@ -300,6 +309,14 @@ $porteurs = [
         fn ($m) => deuxJeux('ciblesParVotantMax', (int) $m[1])],
     ['README.md', '/\*\*Crossed votes\*\*: two members who vote against each other within \*\*(\d+) hours\*\* in service, \*\*(\d+) minutes\*\* in demonstration \(`fenetreCroiseeSecondes`\)/u',
         fn ($m) => [['fenetreCroiseeSecondes', 'prod', $m[1] * $h], ['fenetreCroiseeSecondes', 'demo', $m[2] * 60]]],
+    ['README.md', '/an appeal is filed within \*\*(\d+) days\*\* in service, \*\*(\d+) hours\*\* in demonstration \(`fenetreRecoursSecondes`\)/u',
+        fn ($m) => [['fenetreRecoursSecondes', 'prod', $m[1] * $j], ['fenetreRecoursSecondes', 'demo', $m[2] * $h]]],
+    ['README.md', '/normally within \*\*(\d+) hours\*\* in service, \*\*(\d+) minutes\*\* in demonstration \(`delaiReponseRecoursSecondes`\)/u',
+        fn ($m) => [['delaiReponseRecoursSecondes', 'prod', $m[1] * $h], ['delaiReponseRecoursSecondes', 'demo', $m[2] * 60]]],
+    ['README.md', '/against a penalty of at least \*\*(\d+) days\*\* in service, \*\*(\d+) minutes\*\* in demonstration \(`seuilSecondRecoursSecondes`\)/u',
+        fn ($m) => [['seuilSecondRecoursSecondes', 'prod', $m[1] * $j], ['seuilSecondRecoursSecondes', 'demo', $m[2] * 60]]],
+    ['README.md', '/penalties less than \*\*(\d+) days\*\* apart in service, \*\*(\d+) minutes\*\* in demonstration \(`chainePeinesSecondes`\)/u',
+        fn ($m) => [['chainePeinesSecondes', 'prod', $m[1] * $j], ['chainePeinesSecondes', 'demo', $m[2] * 60]]],
     ['README.md', '/at most \*\*(\d+)\*\* distinct established critics over \*\*(\d+) days\*\* \(`ciblesParVotantMax`, `fenetreFarmingJours`\), and \*\*(\d+)\*\* votes against each of them \(`farmingDownvotesMax`\)/u',
         fn ($m) => [...deuxJeux('ciblesParVotantMax', (int) $m[1]), ...deuxJeux('fenetreFarmingJours', (int) $m[2]),
                     ...deuxJeux('farmingDownvotesMax', (int) $m[3])]],

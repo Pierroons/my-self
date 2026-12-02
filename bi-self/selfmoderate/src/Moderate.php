@@ -4133,7 +4133,8 @@ class Moderate
 
     /**
      * L'arbitre d'un geste est un compte de l'hôte, désigné par son identifiant
-     * (`accounts.id`) : un nom se prend, un identifiant non. Il ne fait aucun geste
+     * (`accounts.id`) : un nom se prend, un identifiant non. Il figure dans la vue
+     * `arbitres` de l'hôte (`estArbitre()`). Il ne fait aucun geste
      * sur son propre compte, ni aucun tant qu'un **autre arbitre** l'a banni : un
      * pair coupe la modération, et c'est signé. Un ban d'origine inconnue peut en
      * être un, et compte comme tel. Banni par la machine, il garde ses gestes :
@@ -4155,6 +4156,9 @@ class Moderate
         $stmt->closeCursor();
         if ($compte === false) {
             return static::t('L\'arbitre doit être un compte de l\'instance : cet identifiant n\'en désigne aucun.');
+        }
+        if (!self::estArbitre($pdo, (int) $compte['id'])) {
+            return static::t('Ce compte ne figure pas parmi les arbitres que l\'instance déclare.');
         }
         if ((int) $compte['id'] === $accountId) {
             return static::t('Un arbitre ne fait aucun geste sur son propre compte.');
@@ -4241,7 +4245,7 @@ class Moderate
      * `$fin` est l'instant où elle a cessé — l'échéance elle-même quand le temps
      * l'a close, même inscrite plus tard.
      *
-     * @param 'echeance'|'levee'|'grace' $cause
+     * @param 'echeance'|'levee'|'grace'|'recours' $cause
      * @param array{id: int, nom: string}|null $arbitre
      */
     private static function fermerPeine(PDO $pdo, int $accountId, int $fin, string $cause, ?array $arbitre): void
@@ -4590,8 +4594,15 @@ class Moderate
                 'ouverts'    => self::causesEnTexte($etat['signaux']),
                 'ferme'      => self::fermesEnTexte(self::deCause($etat['signaux'], 'perte_du_vote_due')),
             ]);
-            $pdo->prepare('UPDATE member_moderation SET vote_muted_until = ?, updated_at = ? WHERE account_id = ?')
-                ->execute([$jusqua, $maintenant, $accountId]);
+            // Qui l'a posée, quand et pourquoi : les autres arbitres la voient
+            // (`suspensionsEnCours()`) avant de la rendre ou d'en poser une autre.
+            self::jouer(
+                $pdo,
+                'UPDATE member_moderation SET vote_muted_until = ?, vote_retire_par_id = ?, vote_retire_par_nom = ?,
+                        vote_retire_motif = ?, vote_retire_le = ?, updated_at = ?
+                  WHERE account_id = ?',
+                [$jusqua, $qui['id'], $qui['nom'], trim($motif), $maintenant, $maintenant, $accountId]
+            );
             // La suspension répond à la perte due tant qu'elle court : finie, le vote
             // négatif suivant la remet dans la file si le quorum tient encore.
             self::designaler($pdo, $accountId, 'perte_du_vote_due');
@@ -4659,8 +4670,13 @@ class Moderate
                 'ouverts'    => self::causesEnTexte($etat['signaux']),
                 'ferme'      => self::fermesEnTexte([]),
             ]);
-            $pdo->prepare('UPDATE member_moderation SET vote_muted_until = 0, updated_at = ? WHERE account_id = ?')
-                ->execute([$maintenant, $accountId]);
+            self::jouer(
+                $pdo,
+                'UPDATE member_moderation SET vote_muted_until = 0, vote_retire_par_id = NULL, vote_retire_par_nom = NULL,
+                        vote_retire_motif = NULL, vote_retire_le = 0, updated_at = ?
+                  WHERE account_id = ?',
+                [$maintenant, $accountId]
+            );
 
             return ['ok' => true, 'message' => static::t('Vote rendu.')];
         });
@@ -4684,9 +4700,14 @@ class Moderate
      * restait. Le plancher ne ferme pas le favoritisme : il le rend coûteux,
      * parce qu'il laisse une trace signée d'un nom.
      *
+     * Plus favorable que toute issue d'un recours, elle clôt sans objet le recours
+     * qui attendait contre la peine (`recours_clos` dans l'acte). `$vu` est le
+     * jeton du compte (`jeton()`).
+     *
+     * @param array{banned_until: int, strikes: int, vote_muted_until: int}|null $vu
      * @return array{ok: bool, message: string, anticipee?: bool}
      */
-    public static function adminPardon(PDO $pdo, int $accountId, mixed $arbitre, ?string $motif = null): array
+    public static function adminPardon(PDO $pdo, int $accountId, mixed $arbitre, ?string $motif = null, ?array $vu = null): array
     {
         $sansTrace = self::refusSansJournal();
         if ($sansTrace !== null) {
@@ -4710,12 +4731,24 @@ class Moderate
         }
         self::rattraperSeul($pdo, $accountId);
 
-        return self::transaction($pdo, static function () use ($pdo, $accountId, $arbitreId, $motif): array {
+        return self::transaction($pdo, static function () use ($pdo, $accountId, $arbitreId, $motif, $vu): array {
             $etat       = self::etat($pdo, $accountId);
             $qui = self::arbitre($pdo, $arbitreId, $accountId);
             if (is_string($qui)) {
                 return ['ok' => false, 'message' => $qui];
             }
+            $perime = self::refusJetonPerime($etat, $vu);
+            if ($perime !== null) {
+                return $perime;
+            }
+            // Tout ce qu'un recours pourrait accorder, la grâce le donne : ceux qui
+            // attendent, contre la peine en cours comme contre une peine finie, se
+            // closent sans objet.
+            $recoursClos = array_map('intval', self::jouer(
+                $pdo,
+                'SELECT id FROM mod_recours WHERE account_id = ? AND clos_cause IS NULL ORDER BY id',
+                [$accountId]
+            )->fetchAll(PDO::FETCH_COLUMN));
             $enAttente  = self::refusFinEnAttente($etat);
             if ($enAttente !== null) {
                 return $enAttente;
@@ -4750,6 +4783,7 @@ class Moderate
                     'sans_fin'  => self::estSansFin($etat['banned_until']),
                     'rang_efface'      => $rangEfface,
                     'suspension_levee' => $etat['vote_muted'],
+                    'recours_clos'     => $recoursClos === [] ? null : implode(',', $recoursClos),
                     'ouverts'   => $ouverts,
                     'ferme'     => $ferme,
                 ]);
@@ -4763,6 +4797,7 @@ class Moderate
                     'reputation' => $etat['reputation'],
                     'rang_efface'      => $rangEfface,
                     'suspension_levee' => $etat['vote_muted'],
+                    'recours_clos'     => $recoursClos === [] ? null : implode(',', $recoursClos),
                     'ouverts'    => $ouverts,
                     'ferme'      => $ferme,
                 ]);
@@ -4772,11 +4807,20 @@ class Moderate
                 'UPDATE member_moderation
                     SET banned_until = 0, ban_debut = 0, ban_origine = NULL, ban_motif = NULL,
                         voting_rights = 1, reputation = ?, strikes = 0, strikes_admin = 0,
-                        convalescent = 0, vote_muted_until = 0, updated_at = ?
+                        convalescent = 0, vote_muted_until = 0, vote_retire_par_id = NULL, vote_retire_par_nom = NULL,
+                        vote_retire_motif = NULL, vote_retire_le = 0, updated_at = ?
                   WHERE account_id = ?'
             )->execute([self::config()->reputationInitiale, $maintenant, $accountId]);
             if ($etat['banned_until'] > 0) {
                 self::fermerPeine($pdo, $accountId, $maintenant, 'grace', $qui);
+            }
+            foreach ($recoursClos as $clos) {
+                self::jouer(
+                    $pdo,
+                    "UPDATE mod_recours SET repondu_le = ?, arbitre_id = ?, arbitre_nom = ?, reponse = ?, clos_cause = 'sans_objet'
+                      WHERE id = ? AND clos_cause IS NULL",
+                    [$maintenant, $qui['id'], $qui['nom'], $motif !== '' ? $motif : null, $clos]
+                );
             }
             self::designaler($pdo, $accountId, ...array_column(self::deFamille($fermes, 'etat'), 'cause'));
             self::retirerDeLaFile($pdo, $accountId, self::deFamille($fermes, 'comportement'));
@@ -4804,10 +4848,13 @@ class Moderate
      *
      * Avant le plancher de la peine, le motif est exigé, comme pour la grâce ; un
      * ban sans fin ne se lève qu'avec un motif écrit, quel que soit son plancher.
+     * Tant qu'un recours contre la peine attend, elle ne se lève que par la réponse
+     * au recours. `$vu` est le jeton du compte (`jeton()`).
      *
+     * @param array{banned_until: int, strikes: int, vote_muted_until: int}|null $vu
      * @return array{ok: bool, message: string, anticipee?: bool}
      */
-    public static function adminLever(PDO $pdo, int $accountId, mixed $arbitre, ?string $motif = null): array
+    public static function adminLever(PDO $pdo, int $accountId, mixed $arbitre, ?string $motif = null, ?array $vu = null): array
     {
         $sansTrace = self::refusSansJournal();
         if ($sansTrace !== null) {
@@ -4831,11 +4878,15 @@ class Moderate
         }
         self::rattraperSeul($pdo, $accountId);
 
-        return self::transaction($pdo, static function () use ($pdo, $accountId, $arbitreId, $motif): array {
+        return self::transaction($pdo, static function () use ($pdo, $accountId, $arbitreId, $motif, $vu): array {
             $etat = self::etat($pdo, $accountId);
             $qui = self::arbitre($pdo, $arbitreId, $accountId);
             if (is_string($qui)) {
                 return ['ok' => false, 'message' => $qui];
+            }
+            $perime = self::refusJetonPerime($etat, $vu);
+            if ($perime !== null) {
+                return $perime;
             }
             $enAttente = self::refusFinEnAttente($etat);
             if ($enAttente !== null) {
@@ -4843,6 +4894,10 @@ class Moderate
             }
             if (!$etat['banned']) {
                 return ['ok' => false, 'message' => static::t('Aucun ban en cours à lever.')];
+            }
+            $recours = self::refusRecoursOuvert($pdo, $accountId);
+            if ($recours !== null) {
+                return $recours;
             }
             $maintenant = self::maintenant();
             $sansFin    = self::estSansFin($etat['banned_until']);
@@ -4899,8 +4954,10 @@ class Moderate
      * peine, plus longue. Un ban automatique ne se rallonge pas : l'arbitre qui
      * veut une autre peine le lève, la récidive restant comptée, et pose la sienne.
      * Une échéance à plus d'un siècle (`DUREE_MAX`) est refusée : ce ban-là se
-     * pose sans fin.
+     * pose sans fin. Tant qu'un recours contre la peine attend, elle ne se rallonge
+     * pas. `$vu` est le jeton du compte (`jeton()`).
      *
+     * @param array{banned_until: int, strikes: int, vote_muted_until: int}|null $vu
      * @return array{ok: bool, message: string}
      */
     public static function adminProlonger(
@@ -4909,7 +4966,8 @@ class Moderate
         mixed $arbitre,
         string $motif,
         int $secondes = 0,
-        bool $sansFin = false
+        bool $sansFin = false,
+        ?array $vu = null
     ): array {
         $sansTrace = self::refusSansJournal();
         if ($sansTrace !== null) {
@@ -4933,11 +4991,15 @@ class Moderate
         }
         self::rattraperSeul($pdo, $accountId);
 
-        return self::transaction($pdo, static function () use ($pdo, $accountId, $arbitreId, $motif, $secondes, $sansFin): array {
+        return self::transaction($pdo, static function () use ($pdo, $accountId, $arbitreId, $motif, $secondes, $sansFin, $vu): array {
             $etat = self::etat($pdo, $accountId);
             $qui = self::arbitre($pdo, $arbitreId, $accountId);
             if (is_string($qui)) {
                 return ['ok' => false, 'message' => $qui];
+            }
+            $perime = self::refusJetonPerime($etat, $vu);
+            if ($perime !== null) {
+                return $perime;
             }
             $enAttente = self::refusFinEnAttente($etat);
             if ($enAttente !== null) {
@@ -4945,6 +5007,10 @@ class Moderate
             }
             if (!$etat['banned']) {
                 return ['ok' => false, 'message' => static::t('Aucun ban en cours à rallonger.')];
+            }
+            $recours = self::refusRecoursOuvert($pdo, $accountId);
+            if ($recours !== null) {
+                return $recours;
             }
             if (self::estSansFin($etat['banned_until'])) {
                 return ['ok' => false, 'message' => static::t('Ce ban est déjà sans fin.')];
@@ -5156,6 +5222,680 @@ class Moderate
 
             return ['ok' => true, 'message' => static::t('Signalement classé.')];
         });
+    }
+
+    // ── Le recours ─────────────────────────────────────────────────────────────
+    //
+    // Un membre conteste une peine devant un arbitre ; pour une peine de
+    // `seuilSecondRecoursSecondes` ou plus, devant un second, distinct de celui qui
+    // a prononcé la peine et de celui qui a répondu au premier. L'arbitre qui répond
+    // choisit une issue dans une échelle emboîtée, sans aggravation possible. La
+    // machine ne tranche jamais : un recours resté sans réponse se signale.
+
+    /** Le recours ne change rien. */
+    public const ISSUE_RIEN = 0;
+    /** Le reste de la peine est levé. */
+    public const ISSUE_RESTE_LEVE = 1;
+    /** En plus, le strike de la peine est rendu (`strikes`, et `strikes_admin` pour un ban d'arbitre). */
+    public const ISSUE_STRIKE_RENDU = 2;
+    /** En plus, la réputation revient au moins au départ, et les effets des votes reçus s'effacent. */
+    public const ISSUE_REPUTATION_RENDUE = 3;
+
+    /** Les colonnes que porte un jeton : ce qu'un autre geste change sur un compte. */
+    private const JETON = ['banned_until', 'strikes', 'vote_muted_until'];
+
+    /**
+     * Ce qu'une console affiche d'un compte avant un geste qui le change, à rendre
+     * au geste en `$vu` (`adminLever()`, `adminPardon()`, `adminProlonger()`,
+     * `repondreRecours()`) : si un autre geste est passé entre l'affichage et le
+     * clic, le geste refuse au lieu de porter sur un état que l'arbitre n'a pas vu.
+     * Une lecture : elle n'écrit rien.
+     *
+     * @return array{banned_until: int, strikes: int, vote_muted_until: int}
+     */
+    public static function jeton(PDO $pdo, int $accountId): array
+    {
+        $etat = self::getReputation($pdo, $accountId);
+
+        return array_map('intval', array_intersect_key($etat, array_flip(self::JETON)));
+    }
+
+    /**
+     * Le refus d'un geste dont le jeton ne dit plus l'état du compte. Un jeton
+     * incomplet n'est pas un jeton : il lève, comme un arbitre qui n'est pas un
+     * entier.
+     *
+     * @param array<string, mixed>|null $vu
+     */
+    private static function refusJetonPerime(array $etat, ?array $vu): ?array
+    {
+        if ($vu === null) {
+            return null;
+        }
+        foreach (self::JETON as $cle) {
+            if (!isset($vu[$cle]) || !is_int($vu[$cle])) {
+                throw new \InvalidArgumentException(sprintf(
+                    'SelfModerate : le jeton d\'un geste porte %s, chacun en entier, tel que Moderate::jeton() le rend.',
+                    implode(', ', self::JETON)
+                ));
+            }
+            if ($vu[$cle] !== (int) $etat[$cle]) {
+                return ['ok' => false, 'message' => static::t('Le compte a changé depuis l\'affichage : un autre geste est passé. Relis son état avant d\'agir.')];
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Le compte figure-t-il parmi les arbitres que l'hôte déclare ? La vue
+     * `arbitres(account_id)` est à l'hôte : le moteur ne décide pas qui arbitre.
+     * Absente, elle lève en le disant — un geste d'arbitre ne se signe pas sans elle.
+     */
+    private static function estArbitre(PDO $pdo, int $accountId): bool
+    {
+        $refus = null;
+        try {
+            $stmt = $pdo->prepare('SELECT 1 FROM arbitres WHERE account_id = ?');
+            if ($stmt === false || !$stmt->execute([$accountId])) {
+                $refus = (string) (($stmt === false ? $pdo : $stmt)->errorInfo()[2] ?? '');
+            }
+        } catch (\PDOException $e) {
+            $refus = $e->getMessage();
+        }
+        if ($refus !== null) {
+            throw str_contains($refus, 'no such table')
+                ? new \LogicException('SelfModerate : l\'hôte ne déclare pas la vue « arbitres(account_id) », qui dit quels comptes arbitrent. '
+                    . 'Sans elle, aucun geste d\'arbitre ne se signe (README, « Gestes d\'arbitre »).')
+                : new \RuntimeException('SelfModerate : la vue « arbitres » ne se lit pas (' . $refus . ').');
+        }
+        $est = $stmt->fetchColumn() !== false;
+        $stmt->closeCursor();
+
+        return $est;
+    }
+
+    /**
+     * Une requête du recours, qui échoue bruyamment quel que soit le mode d'erreur
+     * de la connexion : sous un PDO silencieux, un refus de la base n'y passe pas
+     * pour un résultat vide.
+     *
+     * @param list<mixed> $valeurs
+     */
+    private static function jouer(PDO $pdo, string $sql, array $valeurs = []): \PDOStatement
+    {
+        $stmt = $pdo->prepare($sql);
+        if ($stmt === false || !$stmt->execute($valeurs)) {
+            throw new \RuntimeException(sprintf(
+                'SelfModerate : la base a refusé une requête du recours (%s).',
+                implode(' ', ($stmt === false ? $pdo : $stmt)->errorInfo())
+            ));
+        }
+
+        return $stmt;
+    }
+
+    /**
+     * La fenêtre de recours où tombe l'instant `$t` pour une peine : elle s'ouvre à
+     * la dernière décision qui la porte et dure `fenetreRecoursSecondes` ; tant que
+     * la peine court, la suivante s'ouvre quand elle s'achève. Une peine finie ne
+     * se conteste plus que dans la fenêtre de sa dernière décision. Null : aucune
+     * fenêtre n'est ouverte.
+     *
+     * @param array{decide_le: int|string, fin: int|string|null} $peine
+     */
+    private static function fenetreDe(array $peine, int $t): ?int
+    {
+        $duree    = self::config()->fenetreRecoursSecondes;
+        $decision = (int) $peine['decide_le'];
+        $rang     = intdiv(max(0, $t - $decision), $duree);
+        $debut    = $decision + $rang * $duree;
+        if ($rang > 0 && $peine['fin'] !== null && (int) $peine['fin'] <= $debut) {
+            return null;
+        }
+
+        return $debut;
+    }
+
+    /**
+     * La durée que pèse une peine pour le second recours : de son début, ou du
+     * début de la première peine de la chaîne qu'elle termine — des peines séparées
+     * de moins de `chainePeinesSecondes` —, jusqu'à son échéance courante.
+     */
+    private static function dureeDeChaine(PDO $pdo, int $accountId, array $peine): int
+    {
+        $debut  = (int) $peine['debut'];
+        $avant  = self::jouer(
+            $pdo,
+            'SELECT debut, COALESCE(fin, echeance) AS fin FROM mod_peines WHERE account_id = ? AND id < ? ORDER BY id DESC LIMIT 100',
+            [$accountId, (int) $peine['id']]
+        );
+        foreach ($avant->fetchAll(PDO::FETCH_ASSOC) as $precedente) {
+            if ($debut - (int) $precedente['fin'] >= self::config()->chainePeinesSecondes) {
+                break;
+            }
+            $debut = (int) $precedente['debut'];
+        }
+
+        return (int) $peine['echeance'] - $debut;
+    }
+
+    /**
+     * Ce que le compte peut contester maintenant, pour une peine : le rang du
+     * recours qu'il peut déposer, ou la raison qui l'en empêche.
+     *
+     * @param array<string, mixed> $peine une ligne de `mod_peines`
+     * @return array{rang: ?int, fenetre: ?int, raison: ?string}
+     */
+    private static function droitDeRecours(PDO $pdo, int $accountId, array $peine, int $t): array
+    {
+        $refus = static fn (string $raison): array => ['rang' => null, 'fenetre' => null, 'raison' => $raison];
+        if ($peine['fin_cause'] === 'grace') {
+            return $refus(static::t('Cette peine a été graciée : il n\'y a plus rien à contester.'));
+        }
+        $fenetre = self::fenetreDe($peine, $t);
+        if ($fenetre === null) {
+            return $refus(static::t('Le délai de recours contre cette peine est passé.'));
+        }
+        $lignes = self::jouer(
+            $pdo,
+            'SELECT rang, clos_cause, issue FROM mod_recours WHERE peine_id = ? ORDER BY id',
+            [(int) $peine['id']]
+        )->fetchAll(PDO::FETCH_ASSOC);
+        $accorde = 0;
+        $parcours = [];
+        foreach ($lignes as $l) {
+            if ($l['clos_cause'] === null) {
+                return $refus(static::t('Un recours contre cette peine attend déjà sa réponse.'));
+            }
+            $accorde = max($accorde, (int) $l['issue']);
+        }
+        if ($accorde >= self::ISSUE_REPUTATION_RENDUE) {
+            return $refus(static::t('Un recours a déjà tout accordé pour cette peine.'));
+        }
+        foreach (self::jouer(
+            $pdo,
+            'SELECT rang FROM mod_recours WHERE peine_id = ? AND fenetre_debut = ?',
+            [(int) $peine['id'], $fenetre]
+        )->fetchAll(PDO::FETCH_COLUMN) as $rang) {
+            $parcours[(int) $rang] = true;
+        }
+        if (!isset($parcours[1])) {
+            return ['rang' => 1, 'fenetre' => $fenetre, 'raison' => null];
+        }
+        if (isset($parcours[2])) {
+            return $refus(static::t('Les deux recours de cette période ont eu leur réponse : un nouveau s\'ouvrira à la suivante, si la peine court encore.'));
+        }
+        if (self::dureeDeChaine($pdo, $accountId, $peine) < self::config()->seuilSecondRecoursSecondes) {
+            return $refus(static::t('Le premier recours a eu sa réponse ; un second arbitre ne se saisit que pour les peines les plus longues.'));
+        }
+
+        return ['rang' => 2, 'fenetre' => $fenetre, 'raison' => null];
+    }
+
+    /**
+     * Les peines que le compte peut contester, ou pourquoi il ne le peut pas : les
+     * plus récentes d'abord. Pour la page du membre, avant `deposerRecours()`.
+     *
+     * @return list<array{peine: int, origine: ?string, debut: int, echeance: int, fin: ?int,
+     *                    rang: ?int, fenetre_fin: ?int, raison: ?string}>
+     */
+    public static function recoursPossibles(PDO $pdo, int $accountId, int $limite = 10): array
+    {
+        self::exigerRepriseFaite($pdo);
+        $t = self::maintenant();
+        $peines = self::lireOuNommer(
+            $pdo,
+            'SELECT * FROM mod_peines WHERE account_id = :compte ORDER BY id DESC LIMIT :limite',
+            ['compte' => $accountId, 'limite' => max(1, $limite)],
+            entiers: true
+        )->fetchAll(PDO::FETCH_ASSOC);
+
+        return array_map(static function (array $p) use ($pdo, $accountId, $t): array {
+            $droit = self::droitDeRecours($pdo, $accountId, $p, $t);
+
+            return [
+                'peine'       => (int) $p['id'],
+                'origine'     => $p['origine'],
+                'debut'       => (int) $p['debut'],
+                'echeance'    => (int) $p['echeance'],
+                'fin'         => $p['fin'] === null ? null : (int) $p['fin'],
+                'rang'        => $droit['rang'],
+                'fenetre_fin' => $droit['fenetre'] === null ? null : $droit['fenetre'] + self::config()->fenetreRecoursSecondes,
+                'raison'      => $droit['raison'],
+            ];
+        }, $peines);
+    }
+
+    /**
+     * Le membre conteste une peine : la dernière, ou celle que `$peineId` nomme. Le
+     * texte est exigé et contrôlé comme un motif. C'est l'hôte qui appelle, pour le
+     * compte qu'il a authentifié. Le ban continue pendant le recours.
+     *
+     * Refusé : aucune peine, une peine graciée ou hors délai, un recours déjà
+     * ouvert sur elle, un parcours déjà fait dans la période, un second recours
+     * pour une peine trop courte.
+     *
+     * @return array{ok: bool, message: string, recours?: int, rang?: int}
+     */
+    public static function deposerRecours(PDO $pdo, int $accountId, string $texte, ?int $peineId = null): array
+    {
+        $sansTrace = self::refusSansJournal();
+        if ($sansTrace !== null) {
+            return $sansTrace;
+        }
+        $dansLHote = self::refusTransactionDeLHote($pdo);
+        if ($dansLHote !== null) {
+            return $dansLHote;
+        }
+        $inconnu = self::refusCompteInconnu($pdo, $accountId);
+        if ($inconnu !== null) {
+            return $inconnu;
+        }
+        [$texteOk, $pourquoi] = self::validateReason($texte);
+        if (!$texteOk) {
+            return ['ok' => false, 'message' => $pourquoi];
+        }
+        self::rattraperSeul($pdo, $accountId);
+
+        return self::transaction($pdo, static function () use ($pdo, $accountId, $texte, $peineId): array {
+            $etat  = self::etat($pdo, $accountId);
+            $peine = self::jouer(
+                $pdo,
+                $peineId === null
+                    ? 'SELECT * FROM mod_peines WHERE account_id = ? ORDER BY id DESC LIMIT 1'
+                    : 'SELECT * FROM mod_peines WHERE account_id = ? AND id = ?',
+                $peineId === null ? [$accountId] : [$accountId, $peineId]
+            )->fetch(PDO::FETCH_ASSOC);
+            if ($peine === false) {
+                return ['ok' => false, 'message' => static::t('Aucune peine à contester.')];
+            }
+            $t     = self::maintenant();
+            $droit = self::droitDeRecours($pdo, $accountId, $peine, $t);
+            if ($droit['rang'] === null) {
+                return ['ok' => false, 'message' => $droit['raison']];
+            }
+            $echeance = $t + self::config()->delaiReponseRecoursSecondes;
+            self::inscrireAuJournal([
+                'acte'       => 'recours_depose',
+                'compte'     => $accountId,
+                'peine'      => (int) $peine['id'],
+                'rang'       => $droit['rang'],
+                'debut'      => $t,
+                'jusqu_a'    => $echeance,
+                'arbitre'    => null,
+                'arbitre_id' => null,
+                'ouverts'    => self::causesEnTexte($etat['signaux']),
+                'ferme'      => self::fermesEnTexte([]),
+            ]);
+            self::jouer(
+                $pdo,
+                'INSERT INTO mod_recours (peine_id, account_id, rang, fenetre_debut, depose_le, texte) VALUES (?, ?, ?, ?, ?, ?)',
+                [(int) $peine['id'], $accountId, $droit['rang'], $droit['fenetre'], $t, trim($texte)]
+            );
+            $recours = (int) $pdo->lastInsertId();
+
+            return ['ok' => true, 'recours' => $recours, 'rang' => $droit['rang'], 'message' => sprintf(
+                static::t('Recours déposé : un arbitre y répond, en principe avant le %s. Ta peine continue pendant ce temps.'),
+                date('d/m/Y H:i', $echeance)
+            )];
+        });
+    }
+
+    /**
+     * Un arbitre répond à un recours ouvert, par une issue de l'échelle :
+     * `ISSUE_RIEN`, `ISSUE_RESTE_LEVE`, `ISSUE_STRIKE_RENDU`,
+     * `ISSUE_REPUTATION_RENDUE` — chacune contient la précédente. Le motif est
+     * exigé : le membre lit pourquoi. Ce qu'un recours précédent sur la même
+     * peine a déjà accordé ne se reprend pas et ne se donne pas deux fois.
+     *
+     * Au second recours, l'arbitre n'est ni celui qui a prononcé ou prolongé la
+     * peine, ni celui qui a répondu au premier. Lever le reste d'une peine finie
+     * est sans objet. `$vu` est le jeton du compte (`jeton()`).
+     *
+     * @param int $arbitre
+     * @param array{banned_until: int, strikes: int, vote_muted_until: int}|null $vu
+     * @return array{ok: bool, message: string}
+     */
+    public static function repondreRecours(PDO $pdo, int $recoursId, mixed $arbitre, int $issue, string $motif, ?array $vu = null): array
+    {
+        $sansTrace = self::refusSansJournal();
+        if ($sansTrace !== null) {
+            return $sansTrace;
+        }
+        $dansLHote = self::refusTransactionDeLHote($pdo);
+        if ($dansLHote !== null) {
+            return $dansLHote;
+        }
+        $arbitreId = self::identifiantArbitre($arbitre);
+        if ($issue < self::ISSUE_RIEN || $issue > self::ISSUE_REPUTATION_RENDUE) {
+            return ['ok' => false, 'message' => static::t('Issue inconnue : 0 (rien), 1 (reste levé), 2 (+ strike rendu) ou 3 (+ réputation rendue).')];
+        }
+        [$motifOk, $pourquoi] = self::validateReason($motif);
+        if (!$motifOk) {
+            return ['ok' => false, 'message' => $pourquoi];
+        }
+        $compte = self::lireOuNommer($pdo, 'SELECT account_id FROM mod_recours WHERE id = ?', [$recoursId])->fetchColumn();
+        if ($compte === false) {
+            return ['ok' => false, 'message' => static::t('Recours introuvable.')];
+        }
+        $accountId = (int) $compte;
+        self::rattraperSeul($pdo, $accountId);
+
+        return self::transaction($pdo, static function () use ($pdo, $recoursId, $accountId, $arbitreId, $issue, $motif, $vu): array {
+            $recours = self::jouer($pdo, 'SELECT * FROM mod_recours WHERE id = ?', [$recoursId])->fetch(PDO::FETCH_ASSOC);
+            if ($recours === false || $recours['clos_cause'] !== null) {
+                return ['ok' => false, 'message' => static::t('Ce recours n\'attend plus de réponse.')];
+            }
+            $etat = self::etat($pdo, $accountId);
+            $qui  = self::arbitre($pdo, $arbitreId, $accountId);
+            if (is_string($qui)) {
+                return ['ok' => false, 'message' => $qui];
+            }
+            $perime = self::refusJetonPerime($etat, $vu);
+            if ($perime !== null) {
+                return $perime;
+            }
+            $enAttente = self::refusFinEnAttente($etat);
+            if ($enAttente !== null) {
+                return $enAttente;
+            }
+            $peine = self::jouer($pdo, 'SELECT * FROM mod_peines WHERE id = ?', [(int) $recours['peine_id']])->fetch(PDO::FETCH_ASSOC);
+            $anterieurs = self::jouer(
+                $pdo,
+                "SELECT rang, arbitre_id, issue FROM mod_recours WHERE peine_id = ? AND id <> ? AND clos_cause = 'reponse'",
+                [(int) $recours['peine_id'], $recoursId]
+            )->fetchAll(PDO::FETCH_ASSOC);
+            if ((int) $recours['rang'] === 2) {
+                $recuses = array_filter([
+                    $peine['arbitre_id'], $peine['decide_par_id'],
+                    ...array_column(array_filter($anterieurs, static fn (array $a): bool => (int) $a['rang'] === 1), 'arbitre_id'),
+                ], static fn (mixed $id): bool => $id !== null);
+                if (in_array($qui['id'], array_map('intval', $recuses), true)) {
+                    return ['ok' => false, 'message' => static::t('Au second recours, répond un arbitre qui n\'a ni prononcé ni prolongé la peine, ni répondu au premier.')];
+                }
+            }
+            $enCours = $peine['fin'] === null;
+            if ($issue === self::ISSUE_RESTE_LEVE && !$enCours) {
+                return ['ok' => false, 'message' => static::t('Cette peine est finie : il n\'en reste rien à lever. Le strike se rend par l\'issue 2.')];
+            }
+            $deja    = array_reduce($anterieurs, static fn (int $m, array $a): int => max($m, (int) $a['issue']), 0);
+            $lever   = $issue >= self::ISSUE_RESTE_LEVE && $enCours;
+            $strike  = $issue >= self::ISSUE_STRIKE_RENDU && $deja < self::ISSUE_STRIKE_RENDU;
+            $reputee = $issue >= self::ISSUE_REPUTATION_RENDUE && $deja < self::ISSUE_REPUTATION_RENDUE;
+            $t       = self::maintenant();
+
+            self::inscrireAuJournal([
+                'acte'       => 'recours_repondu',
+                'compte'     => $accountId,
+                'peine'      => (int) $peine['id'],
+                'recours'    => $recoursId,
+                'rang'       => (int) $recours['rang'],
+                'issue'      => $issue,
+                'deja'       => $deja,
+                'leve'       => $lever,
+                'strike_rendu'      => $strike,
+                'reputation_rendue' => $reputee,
+                'motif'      => trim($motif),
+                'arbitre'    => $qui['nom'],
+                'arbitre_id' => $qui['id'],
+                'ouverts'    => self::causesEnTexte($etat['signaux']),
+                'ferme'      => self::fermesEnTexte([]),
+            ]);
+            if ($lever) {
+                $sansFin = self::estSansFin($etat['banned_until']);
+                $row     = self::ligne($pdo, $accountId);
+                $row['banned_until'] = $t;
+                $avance  = self::avancer($row, $t);
+                $tombent = [...$avance['tombent'], 'ban_sans_fin'];
+                self::inscrireAuJournal([
+                    'acte'       => 'ban_leve',
+                    'compte'     => $accountId,
+                    'origine'    => $etat['ban_origine'],
+                    'arbitre'    => $qui['nom'],
+                    'arbitre_id' => $qui['id'],
+                    'motif'      => trim($motif),
+                    'cause'      => 'recours',
+                    'anticipee'  => false,
+                    'reste'      => $sansFin ? null : $etat['banned_until'] - $t,
+                    'plancher'   => null,
+                    'sans_fin'   => $sansFin,
+                    'ouverts'    => self::causesEnTexte($etat['signaux']),
+                    'ferme'      => self::fermesEnTexte(self::deCause($etat['signaux'], ...$tombent)),
+                ]);
+                $l = $avance['ligne'];
+                if ($avance['horloge']) {
+                    $l['last_regen_at'] = $t;
+                }
+                $colonnes = self::colonnesChangees($l, $row);
+                $poses = implode(', ', array_map(static fn (string $col): string => "$col = ?", $colonnes));
+                self::jouer(
+                    $pdo,
+                    "UPDATE member_moderation SET $poses, updated_at = ? WHERE account_id = ?",
+                    [...array_map(static fn (string $col): mixed => $l[$col], $colonnes), $t, $accountId]
+                );
+                self::fermerPeine($pdo, $accountId, $t, 'recours', $qui);
+                if ($avance['effacer']) {
+                    self::effacerEffets($pdo, $accountId, $avance['solder']);
+                }
+                self::designaler($pdo, $accountId, ...$tombent);
+            }
+            if ($strike) {
+                self::jouer(
+                    $pdo,
+                    'UPDATE member_moderation SET strikes = MAX(strikes - 1, 0),
+                            strikes_admin = CASE WHEN ? THEN MAX(strikes_admin - 1, 0) ELSE strikes_admin END,
+                            updated_at = ?
+                      WHERE account_id = ?',
+                    [(int) ($peine['origine'] === 'admin'), $t, $accountId]
+                );
+            }
+            if ($reputee) {
+                self::jouer(
+                    $pdo,
+                    'UPDATE member_moderation SET reputation = MAX(reputation, ?), voting_rights = 1, convalescent = 0, updated_at = ?
+                      WHERE account_id = ?',
+                    [self::config()->reputationInitiale, $t, $accountId]
+                );
+                self::effacerEffets($pdo, $accountId, solder: true);
+            }
+            self::jouer(
+                $pdo,
+                "UPDATE mod_recours SET repondu_le = ?, arbitre_id = ?, arbitre_nom = ?, issue = ?, reponse = ?, clos_cause = 'reponse'
+                  WHERE id = ? AND clos_cause IS NULL",
+                [$t, $qui['id'], $qui['nom'], $issue, trim($motif), $recoursId]
+            );
+
+            return ['ok' => true, 'message' => match (true) {
+                $issue === self::ISSUE_RIEN => static::t('Réponse inscrite : la peine est maintenue.'),
+                !$lever && !$strike && !$reputee => static::t('Réponse inscrite : un recours précédent avait déjà accordé cela.'),
+                default => static::t('Réponse inscrite, et son issue appliquée.'),
+            }];
+        });
+    }
+
+    /**
+     * Le recours ouvert contre la peine en cours du compte, s'il y en a un : tant
+     * qu'il attend, la peine ne se lève ni ne se rallonge par un autre geste —
+     * l'arbitre répond au recours (l'issue 1 lève).
+     */
+    private static function recoursOuvertSurLaPeine(PDO $pdo, int $accountId): ?int
+    {
+        $id = self::jouer(
+            $pdo,
+            'SELECT r.id FROM mod_recours r JOIN mod_peines p ON p.id = r.peine_id
+              WHERE p.account_id = ? AND p.fin IS NULL AND r.clos_cause IS NULL',
+            [$accountId]
+        )->fetchColumn();
+
+        return $id === false ? null : (int) $id;
+    }
+
+    /** Le refus d'un geste qui changerait une peine dont le recours attend sa réponse. */
+    private static function refusRecoursOuvert(PDO $pdo, int $accountId): ?array
+    {
+        return self::recoursOuvertSurLaPeine($pdo, $accountId) === null ? null : ['ok' => false, 'message' => static::t(
+            'Un recours contre cette peine attend sa réponse : réponds-y (l\'issue 1 lève le reste) plutôt que de changer la peine par un autre geste.'
+        )];
+    }
+
+    /**
+     * Les comptes que l'hôte déclare arbitres (vue `arbitres(account_id)`), avec
+     * leur nom. Un identifiant sans compte n'y figure pas.
+     *
+     * @return list<array{id: int, nom: string}>
+     */
+    public static function arbitres(PDO $pdo): array
+    {
+        try {
+            $lignes = self::jouer(
+                $pdo,
+                'SELECT a.id, a.username FROM arbitres r JOIN accounts a ON a.id = r.account_id ORDER BY a.id'
+            )->fetchAll(PDO::FETCH_ASSOC);
+        } catch (\Throwable $e) {
+            if (str_contains($e->getMessage(), 'no such table: arbitres')) {
+                self::estArbitre($pdo, 0);
+            }
+            throw $e;
+        }
+
+        return array_map(static fn (array $l): array => ['id' => (int) $l['id'], 'nom' => (string) $l['username']], $lignes);
+    }
+
+    /**
+     * Les recours d'un compte, les plus récents d'abord : pour la page du membre.
+     * `attendu_le` est l'instant avant lequel une réponse est annoncée.
+     *
+     * @return list<array{recours: int, peine: int, rang: int, depose_le: int, attendu_le: int,
+     *                    repondu_le: ?int, issue: ?int, reponse: ?string, clos_cause: ?string, arbitre: ?string}>
+     */
+    public static function recoursDe(PDO $pdo, int $accountId, int $limite = 20): array
+    {
+        self::exigerRepriseFaite($pdo);
+        $delai = self::config()->delaiReponseRecoursSecondes;
+
+        return array_map(static fn (array $r): array => [
+            'recours'    => (int) $r['id'],
+            'peine'      => (int) $r['peine_id'],
+            'rang'       => (int) $r['rang'],
+            'depose_le'  => (int) $r['depose_le'],
+            'attendu_le' => (int) $r['depose_le'] + $delai,
+            'repondu_le' => $r['repondu_le'] === null ? null : (int) $r['repondu_le'],
+            'issue'      => $r['issue'] === null ? null : (int) $r['issue'],
+            'reponse'    => $r['reponse'],
+            'clos_cause' => $r['clos_cause'],
+            'arbitre'    => $r['arbitre_nom'],
+        ], self::lireOuNommer(
+            $pdo,
+            'SELECT * FROM mod_recours WHERE account_id = :compte ORDER BY id DESC LIMIT :limite',
+            ['compte' => $accountId, 'limite' => max(1, $limite)],
+            entiers: true
+        )->fetchAll(PDO::FETCH_ASSOC));
+    }
+
+    /**
+     * Les recours qui attendent une réponse, les plus anciens d'abord, avec ce que
+     * l'arbitre juge : le texte du membre, la peine, ses causes figées à son début
+     * (les votes qui ont fait tomber le compte, pas ceux d'après), le jeton du
+     * compte, et au second recours les arbitres récusés. `en_souffrance` : le délai
+     * annoncé est passé.
+     *
+     * @return list<array{recours: int, account_id: int, username: ?string, rang: int, texte: string,
+     *                    depose_le: int, attendu_le: int, en_souffrance: bool,
+     *                    peine: array{id: int, origine: ?string, motif: ?string, debut: int, echeance: int,
+     *                                 fin: ?int, arbitre: ?string, votes: int, votants: int},
+     *                    recuses: list<int>, jeton: array{banned_until: int, strikes: int, vote_muted_until: int}}>
+     */
+    public static function recoursOuverts(PDO $pdo, int $limite = 100): array
+    {
+        self::exigerRepriseFaite($pdo);
+        $t     = self::maintenant();
+        $delai = self::config()->delaiReponseRecoursSecondes;
+        $lignes = self::lireOuNommer(
+            $pdo,
+            'SELECT r.id, r.account_id, a.username, r.rang, r.texte, r.depose_le,
+                    p.id AS peine_id, p.origine, p.motif, p.debut, p.echeance, p.fin, p.arbitre_nom,
+                    p.arbitre_id, p.decide_par_id,
+                    (SELECT COUNT(*) FROM mod_peine_causes c WHERE c.peine_id = p.id) AS votes,
+                    (SELECT COUNT(DISTINCT c.voter_id) FROM mod_peine_causes c WHERE c.peine_id = p.id) AS votants
+               FROM mod_recours r
+               JOIN mod_peines p ON p.id = r.peine_id
+               LEFT JOIN accounts a ON a.id = r.account_id
+              WHERE r.clos_cause IS NULL
+              ORDER BY r.depose_le, r.id
+              LIMIT :limite',
+            ['limite' => max(1, $limite)],
+            entiers: true
+        )->fetchAll(PDO::FETCH_ASSOC);
+
+        return array_map(static function (array $r) use ($pdo, $t, $delai): array {
+            $recuses = [];
+            if ((int) $r['rang'] === 2) {
+                $premier = self::jouer(
+                    $pdo,
+                    "SELECT arbitre_id FROM mod_recours WHERE peine_id = ? AND rang = 1 AND clos_cause = 'reponse'",
+                    [(int) $r['peine_id']]
+                )->fetchAll(PDO::FETCH_COLUMN);
+                $recuses = array_values(array_unique(array_map('intval', array_filter(
+                    [$r['arbitre_id'], $r['decide_par_id'], ...$premier],
+                    static fn (mixed $id): bool => $id !== null
+                ))));
+            }
+
+            return [
+                'recours'       => (int) $r['id'],
+                'account_id'    => (int) $r['account_id'],
+                'username'      => $r['username'],
+                'rang'          => (int) $r['rang'],
+                'texte'         => (string) $r['texte'],
+                'depose_le'     => (int) $r['depose_le'],
+                'attendu_le'    => (int) $r['depose_le'] + $delai,
+                'en_souffrance' => $t > (int) $r['depose_le'] + $delai,
+                'peine'         => [
+                    'id'       => (int) $r['peine_id'],
+                    'origine'  => $r['origine'],
+                    'motif'    => $r['motif'],
+                    'debut'    => (int) $r['debut'],
+                    'echeance' => (int) $r['echeance'],
+                    'fin'      => $r['fin'] === null ? null : (int) $r['fin'],
+                    'arbitre'  => $r['arbitre_nom'],
+                    'votes'    => (int) $r['votes'],
+                    'votants'  => (int) $r['votants'],
+                ],
+                'recuses'       => $recuses,
+                'jeton'         => self::jeton($pdo, (int) $r['account_id']),
+            ];
+        }, $lignes);
+    }
+
+    /**
+     * Les suspensions du vote en cours, chacune avec l'arbitre qui l'a posée, son
+     * motif et sa date : un autre arbitre la voit avant de la rendre ou d'en juger.
+     *
+     * @return list<array{account_id: int, username: ?string, jusqu_a: int, le: int,
+     *                    par: ?array{id: int, nom: string}, motif: ?string}>
+     */
+    public static function suspensionsEnCours(PDO $pdo, int $limite = 100): array
+    {
+        self::exigerRepriseFaite($pdo);
+
+        return array_map(static fn (array $s): array => [
+            'account_id' => (int) $s['account_id'],
+            'username'   => $s['username'],
+            'jusqu_a'    => (int) $s['vote_muted_until'],
+            'le'         => (int) $s['vote_retire_le'],
+            'par'        => $s['vote_retire_par_id'] === null ? null : ['id' => (int) $s['vote_retire_par_id'], 'nom' => (string) $s['vote_retire_par_nom']],
+            'motif'      => $s['vote_retire_motif'],
+        ], self::lireOuNommer(
+            $pdo,
+            'SELECT m.account_id, a.username, m.vote_muted_until, m.vote_retire_le, m.vote_retire_par_id, m.vote_retire_par_nom, m.vote_retire_motif
+               FROM member_moderation m LEFT JOIN accounts a ON a.id = m.account_id
+              WHERE m.vote_muted_until > :maintenant
+              ORDER BY m.vote_muted_until
+              LIMIT :limite',
+            ['maintenant' => self::maintenant(), 'limite' => max(1, $limite)],
+            entiers: true
+        )->fetchAll(PDO::FETCH_ASSOC));
     }
 
     /** Le compte purge-t-il un ban ? Pour l'hôte qui décide ce qu'un ban bloque au-delà du vote. */
@@ -5393,7 +6133,19 @@ class Moderate
      * date en clair, une valeur absente —, `comptes` dit combien, `depuis` l'instant
      * de la lecture : ce sont ceux que `canVote()` refuse pour leur date.
      *
-     * @return list<array{cause: string, depuis: int, ecart?: int, comptes?: int}>
+     * `recours_en_souffrance` : des recours attendent depuis plus que le délai de
+     * réponse annoncé (`delaiReponseRecoursSecondes`) ; `recours` dit combien,
+     * `depuis` le dépôt du plus ancien. Rien ne se décide à la place de l'arbitre.
+     *
+     * `arbitres_insuffisants` : des recours ouverts qu'aucun arbitre déclaré ne peut
+     * prendre — le membre lui-même excepté, et au second recours ceux qui ont
+     * prononcé, prolongé ou répondu au premier ; `recours` dit combien. C'est la
+     * limite d'une instance tenue par une seule personne.
+     *
+     * `arbitres_non_declares` : la vue `arbitres(account_id)` manque ; aucun geste
+     * d'arbitre ne se signe sans elle.
+     *
+     * @return list<array{cause: string, depuis: int, ecart?: int, comptes?: int, recours?: int}>
      */
     public static function etatDuSite(PDO $pdo): array
     {
@@ -5415,6 +6167,35 @@ class Moderate
                 && self::maintenant() - (int) $premier > self::config()->fenetreMeuteJours * 86400) {
                 $etats[] = ['cause' => 'liens_muets', 'depuis' => (int) $premier];
             }
+        }
+        [$enRetard, $plusAncien] = self::jouer(
+            $pdo,
+            'SELECT COUNT(*), MIN(depose_le) FROM mod_recours WHERE clos_cause IS NULL AND depose_le < ?',
+            [self::maintenant() - self::config()->delaiReponseRecoursSecondes]
+        )->fetch(PDO::FETCH_NUM);
+        if ((int) $enRetard > 0) {
+            $etats[] = ['cause' => 'recours_en_souffrance', 'depuis' => (int) $plusAncien, 'recours' => (int) $enRetard];
+        }
+        try {
+            [$sansArbitre, $depuis] = self::jouer(
+                $pdo,
+                "SELECT COUNT(*), MIN(r.depose_le) FROM mod_recours r JOIN mod_peines p ON p.id = r.peine_id
+                  WHERE r.clos_cause IS NULL
+                    AND NOT EXISTS (
+                        SELECT 1 FROM arbitres x
+                         WHERE x.account_id <> r.account_id
+                           AND (r.rang = 1 OR (x.account_id IS NOT p.arbitre_id AND x.account_id IS NOT p.decide_par_id
+                                AND NOT EXISTS (SELECT 1 FROM mod_recours q
+                                                 WHERE q.peine_id = r.peine_id AND q.rang = 1 AND q.arbitre_id = x.account_id))))"
+            )->fetch(PDO::FETCH_NUM);
+            if ((int) $sansArbitre > 0) {
+                $etats[] = ['cause' => 'arbitres_insuffisants', 'depuis' => (int) $depuis, 'recours' => (int) $sansArbitre];
+            }
+        } catch (\Throwable $e) {
+            if (!str_contains($e->getMessage(), 'no such table: arbitres')) {
+                throw $e;
+            }
+            $etats[] = ['cause' => 'arbitres_non_declares', 'depuis' => self::maintenant()];
         }
 
         return $etats;

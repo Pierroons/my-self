@@ -78,6 +78,15 @@ function membre(PDO $pdo, string $nom): int
     return (int) $pdo->lastInsertId();
 }
 
+/** Crée un compte que le lab déclare arbitre : sa vue `arbitres` lit `is_admin`. */
+function arbitreDuBanc(PDO $pdo, string $nom): int
+{
+    $id = membre($pdo, $nom);
+    $pdo->prepare('UPDATE accounts SET is_admin = 1 WHERE id = ?')->execute([$id]);
+
+    return $id;
+}
+
 /** L'identifiant d'un compte, par son nom : les gestes d'arbitre ne prennent que lui. */
 function idDe(PDO $pdo, string $nom): int
 {
@@ -103,10 +112,10 @@ function message(PDO $pdo, int $auteur, string $titre): int
     return (int) $pdo->lastInsertId();
 }
 
-// Les arbitres du banc sont des comptes : le moteur résout un nom en compte, et
-// refuse un nom qui n'en désigne aucun.
+// Les arbitres du banc sont des comptes que le lab déclare arbitres : la vue
+// `arbitres` du lab lit `is_admin`, et le moteur refuse un geste signé hors d'elle.
 foreach (['arbitre-banc', 'arbitre-un', 'arbitre-deux', 'arbitre', 'arbitre-109', 'arbitre-114', 'arbitre-118', 'arbitre-125', 'arbitre-126'] as $nomArbitre) {
-    membre($pdo, $nomArbitre);
+    arbitreDuBanc($pdo, $nomArbitre);
 }
 
 function reputation(PDO $pdo, int $id): int
@@ -761,11 +770,13 @@ $voteC && $modC['reputation'] === Moderate::config()->reputationInitiale && $por
 // des filtres SQL — les votes au plafond et dans la salve, les votes qui ont
 // porté —, sans nombre à régler ; `RAISONS_DU_CROISEMENT` et `CAUSES_DUES` sont
 // des listes de noms, comme `REPRISE_DE` ; `DESACCORDS` porte les requêtes d'une
-// reprise oubliée ; `GARDE` est le nom d'un point de reprise.
+// reprise oubliée ; `GARDE` est le nom d'un point de reprise. Les `ISSUE_` sont les
+// quatre degrés nommés de l'échelle d'un recours, et `JETON` la liste des colonnes qu'un
+// jeton porte : des noms, sans nombre à régler.
 $jumelles = array_values(array_filter(
     array_keys((new ReflectionClass(Moteur::class))->getConstants()),
-    static fn (string $c): bool => !str_starts_with($c, 'REASON_')
-        && !in_array($c, ['SANS_FIN', 'DUREE_MAX', 'VOTE_AU_PLAFOND', 'VOTE_RECU', 'RAISONS_DU_CROISEMENT', 'CAUSES_DUES', 'REPRISE_DE', 'DESACCORDS', 'GARDE'], true)
+    static fn (string $c): bool => !str_starts_with($c, 'REASON_') && !str_starts_with($c, 'ISSUE_')
+        && !in_array($c, ['SANS_FIN', 'DUREE_MAX', 'VOTE_AU_PLAFOND', 'VOTE_RECU', 'RAISONS_DU_CROISEMENT', 'CAUSES_DUES', 'REPRISE_DE', 'DESACCORDS', 'GARDE', 'JETON'], true)
 ));
 $jumelles === []
     ? ok('le moteur ne garde aucune constante de seuil à côté de la config')
@@ -4773,8 +4784,8 @@ count($avant146) === 1 && $vue146($avant146[0]) == $attendu146 && $avant146[0]['
 // Posé par un identifiant, prolongé par un nom, levé par un autre arbitre, puis un
 // second ban gracié : l'historique dit qui a décidé chaque fois, et la console voit
 // qui a posé le ban en cours.
-$arbA147 = membre($pdo, 'arbitre-a-147');
-$arbB147 = membre($pdo, 'arbitre-b-147');
+$arbA147 = arbitreDuBanc($pdo, 'arbitre-a-147');
+$arbB147 = arbitreDuBanc($pdo, 'arbitre-b-147');
 $cible147 = membre($pdo, 'cible-147');
 poserReputation($pdo, $cible147, 15);
 $t147 = $h145;
@@ -4815,11 +4826,11 @@ array_column($gestes147, 'ok') === [true, true, true, true, true]
 // être un, il ne signe rien ; banni par la machine, il garde ses gestes, et des
 // votants ne coupent pas la modération.
 require_once __DIR__ . '/appel_non_strict.inc';
-$soi148 = membre($pdo, 'soi-148');
+$soi148 = arbitreDuBanc($pdo, 'soi-148');
 poserReputation($pdo, $soi148, 15);
 $autre148 = membre($pdo, 'autre-148');
 poserReputation($pdo, $autre148, 15);
-$pair148 = membre($pdo, 'pair-148');
+$pair148 = arbitreDuBanc($pdo, 'pair-148');
 poserReputation($pdo, $pair148, 15);
 // Le vote du cas prendrait sinon la tranche de balayage, et son filet inscrirait au
 // journal les fins de peine que les cas précédents ont laissées : le compte des actes
@@ -4856,13 +4867,13 @@ $refus148 += [
     'banni bannit un tiers' => Moderate::adminBan($pdo, $autre148, $soi148, motif()),
 ];
 // Un ban écrit avant que l'origine ne s'enregistre peut être un ban d'arbitre.
-$inconnu148 = membre($pdo, 'inconnu-148');
+$inconnu148 = arbitreDuBanc($pdo, 'inconnu-148');
 poserReputation($pdo, $inconnu148, 15);
 Moderate::adminBan($pdo, $inconnu148, idDe($pdo, 'arbitre-banc'), motif(), 3600);
 $pdo->prepare('UPDATE member_moderation SET ban_origine = NULL WHERE account_id = ?')->execute([$inconnu148]);
 $refus148['banni d\'origine inconnue bannit un tiers'] = Moderate::adminBan($pdo, $autre148, $inconnu148, motif());
 // Banni par la machine : ses gestes passent, sauf sur lui-même.
-$auto148 = membre($pdo, 'auto-148');
+$auto148 = arbitreDuBanc($pdo, 'auto-148');
 poserReputation($pdo, $auto148, 1);
 // À un point, il a déjà perdu son vote : le seul acte de la machine est le début du ban.
 $pdo->prepare('UPDATE member_moderation SET voting_rights = 0 WHERE account_id = ?')->execute([$auto148]);
@@ -5296,7 +5307,7 @@ $libre156['code'] === 200 && !str_contains($libre156['corps'], $bandeau156)
 $journalAvant157 = Moderate::journal();
 $journal157 = new JournalDeBanc();
 Moderate::setJournal($journal157);
-$arb157 = membre($pdo, 'arbitre-157');
+$arb157 = arbitreDuBanc($pdo, 'arbitre-157');
 poserReputation($pdo, $arb157, 15);
 $cible157 = static function (string $nom, string $etat) use ($pdo): int {
     $id = membre($pdo, $nom);
@@ -5363,7 +5374,7 @@ Moderate::setJournal($journalAvant157);
 $journalAvant158 = Moderate::journal();
 $journal158 = new JournalDeBanc();
 Moderate::setJournal($journal158);
-[$a158, $b158] = [membre($pdo, 'auto-a-158'), membre($pdo, 'auto-b-158')];
+[$a158, $b158] = [arbitreDuBanc($pdo, 'auto-a-158'), arbitreDuBanc($pdo, 'auto-b-158')];
 foreach ([$a158, $b158] as $i158 => $id158) {
     poserReputation($pdo, $id158, 1);
     Moderate::applyVote($pdo, membre($pdo, "votant-$i158-158"), 'member', $id158, -1, motif(), 'agressif');
@@ -9980,17 +9991,23 @@ $duLab272 = $forme272($lab272);
 $duModule272 = $forme272($module272);
 $aFaire272 === [] && $duLab272['colonnes'] === $duModule272['colonnes'] && $duLab272['index'] === $duModule272['index']
     && $duLab272['contraintes'] === $duModule272['contraintes']
-    && $duModule272['contraintes'] === ['mod_horloge : id=1', "mod_votes : target_typein('post','member')", 'mod_votes : valuein(-1,1)']
-    && count($duModule272['colonnes']) > 0 && $duModule272['cles'] === ['mod_peine_causes.peine_id → mod_peines(id) CASCADE']
+    && $duModule272['contraintes'] === [
+        'mod_horloge : id=1', "mod_recours : clos_causein('reponse','sans_objet')", 'mod_recours : issuebetween0and3', 'mod_recours : rangin(1,2)',
+        "mod_votes : target_typein('post','member')", 'mod_votes : valuein(-1,1)',
+    ]
+    && count($duModule272['colonnes']) > 0
+    && $duModule272['cles'] === ['mod_peine_causes.peine_id → mod_peines(id) CASCADE', 'mod_recours.peine_id → mod_peines(id) CASCADE']
     && $duLab272['cles'] === [
         'member_moderation.account_id → accounts(id) CASCADE',
         'mod_pack_flags.voter_id → accounts(id) CASCADE',
         'mod_peine_causes.peine_id → mod_peines(id) CASCADE',
         'mod_peines.account_id → accounts(id) CASCADE',
+        'mod_recours.account_id → accounts(id) CASCADE',
+        'mod_recours.peine_id → mod_peines(id) CASCADE',
         'mod_signaux.account_id → accounts(id) CASCADE',
         'mod_votes.voter_id → accounts(id) CASCADE',
     ]
-    ? ok('⭐ le schéma du lab est celui du module : monter() à blanc n\'y trouve rien à faire, les colonnes, les index et les contraintes sont les mêmes par nom, et le lab porte ses cinq clés vers accounts, que le module n\'a pas')
+    ? ok('⭐ le schéma du lab est celui du module : monter() à blanc n\'y trouve rien à faire, les colonnes, les index et les contraintes sont les mêmes par nom, et le lab porte ses six clés vers accounts, que le module n\'a pas')
     : nok('⭐ le schéma du lab et celui du module divergent, ou une clé du lab a bougé : ' . json_encode([
         'a_faire' => $aFaire272,
         'colonnes' => array_keys(array_diff_key($duLab272['colonnes'], $duModule272['colonnes']) + array_diff_key($duModule272['colonnes'], $duLab272['colonnes'])
@@ -10091,6 +10108,181 @@ $mal273 === []
     ? ok('⭐ le lab ouvre une base restée à la 0.6.0 ou à la 0.8.0 : la passe et ses deux reprises jouent, son journal dit ce qu\'elle a fait sans une reprise qu\'il répare, même quand une reprise échoue, et monter() à blanc n\'a plus rien à dire')
     : nok('⭐ le lab n\'ouvre pas une base d\'une version publiée, ou son journal dit une reprise qu\'il répare : ' . json_encode($mal273, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
 
+// ── Le recours ─────────────────────────────────────────────────────────────────
+// Une horloge du banc, que chaque cas avance à la main : les fenêtres et les délais
+// du recours se jouent sans attendre. Rendue au temps réel en fin de bloc.
+Moderate::setJournal($journal);
+$hR = time();
+Moderate::setHorloge(static function () use (&$hR): int { return $hR; });
+
+// ── 274. ⭐ Un ban se conteste dès son premier jour, et le ban continue ─────────
+// Le dépôt ne lève rien et ne porte aucun arbitre : c'est le membre qui agit. Un
+// second dépôt sur la même peine attend la réponse du premier. La console lit le
+// recours avec son texte et le jeton du compte.
+$cible274 = membre($pdo, 'cible-274');
+Moderate::adminBan($pdo, $cible274, idDe($pdo, 'arbitre-un'), motif(), 3600);
+$texte274 = motif();
+$depot274 = Moderate::deposerRecours($pdo, $cible274, $texte274);
+$doublon274 = Moderate::deposerRecours($pdo, $cible274, motif());
+$actes274 = $journal->de($cible274, 'recours_depose');
+$ouverts274 = array_values(array_filter(Moderate::recoursOuverts($pdo), static fn (array $r): bool => $r['account_id'] === $cible274));
+$siens274 = Moderate::recoursDe($pdo, $cible274);
+$depot274['ok'] && ($depot274['rang'] ?? null) === 1 && Moderate::estBanni($pdo, $cible274)
+    && !$doublon274['ok'] && count($actes274) === 1 && $actes274[0]['arbitre'] === null && $actes274[0]['arbitre_id'] === null
+    && $actes274[0]['rang'] === 1 && count($ouverts274) === 1 && $ouverts274[0]['texte'] === $texte274
+    && $ouverts274[0]['jeton'] === Moderate::jeton($pdo, $cible274) && count($siens274) === 1 && $siens274[0]['clos_cause'] === null
+    ? ok('⭐ un ban se conteste dès son premier jour : le dépôt ne lève rien, ne porte aucun arbitre, et la console le lit avec son texte et le jeton du compte ; un second dépôt attend la réponse du premier')
+    : nok('⭐ le dépôt d\'un recours ne tient pas : ' . json_encode([$depot274, $doublon274, $actes274, $ouverts274, $siens274], JSON_UNESCAPED_UNICODE));
+
+// ── 275. ⭐ Les issues sont emboîtées, chacune contient la précédente ──────────
+// 0 maintient ; 1 lève le reste, strikes gardés, réputation d'un ban d'arbitre
+// inchangée ; 2 rend aussi le strike, celui d'arbitre compris ; 3 rend aussi la
+// réputation, au moins au départ. La peine se ferme sous la cause du recours.
+$issues275 = [];
+foreach ([0, 1, 2, 3] as $issue275) {
+    $c275 = membre($pdo, "cible-275-$issue275");
+    poserReputation($pdo, $c275, 12);
+    Moderate::adminBan($pdo, $c275, idDe($pdo, 'arbitre-un'), motif(), 3600);
+    $d275 = Moderate::deposerRecours($pdo, $c275, motif());
+    $r275 = Moderate::repondreRecours($pdo, (int) ($d275['recours'] ?? 0), idDe($pdo, 'arbitre-deux'), $issue275, motif(), Moderate::jeton($pdo, $c275));
+    $m275 = Moderate::getReputation($pdo, $c275);
+    $issues275[$issue275] = [
+        'ok' => $r275['ok'], 'banni' => $m275['banned'], 'strikes' => $m275['strikes'], 'admin' => $m275['strikes_admin'],
+        'rep' => $m275['reputation'],
+        'fin' => $pdo->query("SELECT fin_cause FROM mod_peines WHERE account_id = $c275")->fetchColumn(),
+        'leve' => array_column($journal->de($c275, 'ban_leve'), 'cause'),
+        'issue' => array_column($journal->de($c275, 'recours_repondu'), 'issue'),
+    ];
+}
+$depart275 = Moderate::config()->reputationInitiale;
+$issues275 === [
+    0 => ['ok' => true, 'banni' => true, 'strikes' => 1, 'admin' => 1, 'rep' => 12, 'fin' => null, 'leve' => [], 'issue' => [0]],
+    1 => ['ok' => true, 'banni' => false, 'strikes' => 1, 'admin' => 1, 'rep' => 12, 'fin' => 'recours', 'leve' => ['recours'], 'issue' => [1]],
+    2 => ['ok' => true, 'banni' => false, 'strikes' => 0, 'admin' => 0, 'rep' => 12, 'fin' => 'recours', 'leve' => ['recours'], 'issue' => [2]],
+    3 => ['ok' => true, 'banni' => false, 'strikes' => 0, 'admin' => 0, 'rep' => $depart275, 'fin' => 'recours', 'leve' => ['recours'], 'issue' => [3]],
+]
+    ? ok('⭐ les issues sont emboîtées : 0 maintient, 1 lève le reste, 2 rend aussi le strike d\'arbitre, 3 rend aussi la réputation ; la peine se ferme sous la cause du recours')
+    : nok('⭐ une issue fait plus ou moins que son degré : ' . json_encode($issues275, JSON_UNESCAPED_UNICODE));
+
+// ── 276. ⭐ Pendant un recours, la peine ne bouge pas ; la grâce le clôt ────────
+// Aucun arbitre ne lève ni ne rallonge par un autre geste : il répond au recours.
+// La grâce, plus favorable que toute issue, passe, et clôt le recours sans objet.
+$c276 = membre($pdo, 'cible-276');
+Moderate::adminBan($pdo, $c276, idDe($pdo, 'arbitre-un'), motif(), 3600);
+$d276 = Moderate::deposerRecours($pdo, $c276, motif());
+$lever276 = Moderate::adminLever($pdo, $c276, idDe($pdo, 'arbitre-deux'), motif());
+$prolonger276 = Moderate::adminProlonger($pdo, $c276, idDe($pdo, 'arbitre-un'), motif(), 600);
+$grace276 = Moderate::adminPardon($pdo, $c276, idDe($pdo, 'arbitre-deux'), motif());
+$clos276 = $pdo->query('SELECT clos_cause FROM mod_recours WHERE id = ' . (int) ($d276['recours'] ?? 0))->fetchColumn();
+$acte276 = $journal->de($c276, 'ban_leve')[0] ?? [];
+!$lever276['ok'] && !$prolonger276['ok'] && $grace276['ok'] && $clos276 === 'sans_objet'
+    && ($acte276['recours_clos'] ?? null) === (string) ($d276['recours'] ?? '') && !Moderate::estBanni($pdo, $c276)
+    ? ok('⭐ pendant un recours, aucun arbitre ne lève ni ne rallonge la peine par un autre geste ; la grâce passe et clôt le recours sans objet')
+    : nok('⭐ un geste change une peine dont le recours attend, ou la grâce le laisse ouvert : ' . json_encode([$lever276, $prolonger276, $grace276, $clos276, $acte276], JSON_UNESCAPED_UNICODE));
+
+// ── 277. ⭐ Une peine finie se conteste encore dans sa période, plus après ───────
+// Le reste d'une peine finie ne se lève pas ; son strike se rend. Passé la période de
+// sa dernière décision, une peine finie ne se conteste plus.
+$c277 = membre($pdo, 'cible-277');
+Moderate::adminBan($pdo, $c277, idDe($pdo, 'arbitre-un'), motif(), 600);
+$tard277 = membre($pdo, 'tard-277');
+Moderate::adminBan($pdo, $tard277, idDe($pdo, 'arbitre-un'), motif(), 600);
+$hR += 700;
+$d277 = Moderate::deposerRecours($pdo, $c277, motif());
+$un277 = Moderate::repondreRecours($pdo, (int) ($d277['recours'] ?? 0), idDe($pdo, 'arbitre-deux'), Moderate::ISSUE_RESTE_LEVE, motif());
+$deux277 = Moderate::repondreRecours($pdo, (int) ($d277['recours'] ?? 0), idDe($pdo, 'arbitre-deux'), Moderate::ISSUE_STRIKE_RENDU, motif());
+$strikes277 = Moderate::getReputation($pdo, $c277)['strikes'];
+$hR += 2 * Moderate::config()->fenetreRecoursSecondes;
+$horsDelai277 = Moderate::deposerRecours($pdo, $tard277, motif());
+$possibles277 = Moderate::recoursPossibles($pdo, $tard277);
+$d277['ok'] && !$un277['ok'] && $deux277['ok'] && $strikes277 === 0 && !$horsDelai277['ok']
+    && array_key_exists('rang', $possibles277[0] ?? []) && $possibles277[0]['rang'] === null && is_string($possibles277[0]['raison'] ?? null)
+    ? ok('⭐ une peine finie se conteste dans la période de sa dernière décision : rien à lever, le strike se rend ; passé la période, le dépôt est refusé et recoursPossibles() dit pourquoi')
+    : nok('⭐ le recours d\'une peine finie ne tient pas sa période : ' . json_encode([$d277, $un277, $deux277, $strikes277, $horsDelai277, $possibles277], JSON_UNESCAPED_UNICODE));
+
+// ── 278. ⭐ Le second recours : pour les peines longues, devant un autre arbitre ──
+// Ni l'auteur du ban ni celui qui a répondu au premier ne répondent au second. Une
+// peine courte n'en ouvre pas ; une chaîne de peines rapprochées compte en entier.
+$c278 = membre($pdo, 'cible-278');
+Moderate::adminBan($pdo, $c278, idDe($pdo, 'arbitre-un'), motif(), 3600);
+$d1278 = Moderate::deposerRecours($pdo, $c278, motif());
+$r1278 = Moderate::repondreRecours($pdo, (int) ($d1278['recours'] ?? 0), idDe($pdo, 'arbitre-deux'), Moderate::ISSUE_RIEN, motif());
+$d2278 = Moderate::deposerRecours($pdo, $c278, motif());
+$second278 = (int) ($d2278['recours'] ?? 0);
+$recuses278 = [
+    'auteur'  => Moderate::repondreRecours($pdo, $second278, idDe($pdo, 'arbitre-un'), Moderate::ISSUE_RESTE_LEVE, motif())['ok'],
+    'premier' => Moderate::repondreRecours($pdo, $second278, idDe($pdo, 'arbitre-deux'), Moderate::ISSUE_RESTE_LEVE, motif())['ok'],
+];
+$r2278 = Moderate::repondreRecours($pdo, $second278, idDe($pdo, 'arbitre-banc'), Moderate::ISSUE_RESTE_LEVE, motif());
+$d3278 = Moderate::deposerRecours($pdo, $c278, motif());
+$court278 = membre($pdo, 'court-278');
+Moderate::adminBan($pdo, $court278, idDe($pdo, 'arbitre-un'), motif(), 600);
+$dc278 = Moderate::deposerRecours($pdo, $court278, motif());
+Moderate::repondreRecours($pdo, (int) ($dc278['recours'] ?? 0), idDe($pdo, 'arbitre-deux'), Moderate::ISSUE_RIEN, motif());
+$secondCourt278 = Moderate::deposerRecours($pdo, $court278, motif());
+$chaine278 = membre($pdo, 'chaine-278');
+Moderate::adminBan($pdo, $chaine278, idDe($pdo, 'arbitre-un'), motif(), 1200);
+$hR += 1300;
+Moderate::adminBan($pdo, $chaine278, idDe($pdo, 'arbitre-un'), motif(), 900);
+$dch278 = Moderate::deposerRecours($pdo, $chaine278, motif());
+Moderate::repondreRecours($pdo, (int) ($dch278['recours'] ?? 0), idDe($pdo, 'arbitre-deux'), Moderate::ISSUE_RIEN, motif());
+$secondChaine278 = Moderate::deposerRecours($pdo, $chaine278, motif());
+$r1278['ok'] && $d2278['ok'] && ($d2278['rang'] ?? null) === 2 && $recuses278 === ['auteur' => false, 'premier' => false]
+    && $r2278['ok'] && !Moderate::estBanni($pdo, $c278) && !$d3278['ok'] && !$secondCourt278['ok']
+    && $secondChaine278['ok'] && ($secondChaine278['rang'] ?? null) === 2
+    ? ok('⭐ le second recours s\'ouvre sur une peine longue, ou une chaîne de peines rapprochées, et se juge par un arbitre qui n\'a ni prononcé la peine ni répondu au premier ; une peine courte n\'en ouvre pas, et le parcours ne se refait pas dans la période')
+    : nok('⭐ le second recours ne tient pas son seuil ou ses récusations : ' . json_encode([$r1278, $d2278, $recuses278, $r2278, $d3278, $secondCourt278, $secondChaine278], JSON_UNESCAPED_UNICODE));
+
+// ── 279. ⭐ Le jeton : un geste porté sur un état que l'arbitre n'a pas vu refuse ─
+// Un autre arbitre rallonge entre l'affichage et le clic : la levée refuse. Relu, le
+// jeton passe. Un jeton incomplet n'est pas un jeton : il lève.
+$c279 = membre($pdo, 'cible-279');
+Moderate::adminBan($pdo, $c279, idDe($pdo, 'arbitre-un'), motif(), 3600);
+$vu279 = Moderate::jeton($pdo, $c279);
+Moderate::adminProlonger($pdo, $c279, idDe($pdo, 'arbitre-deux'), motif(), 600);
+$perime279 = Moderate::adminLever($pdo, $c279, idDe($pdo, 'arbitre-un'), motif(), Moderate::jeton($pdo, $c279) === $vu279 ? ['banned_until' => -1, 'strikes' => -1, 'vote_muted_until' => -1] : $vu279);
+$frais279 = Moderate::adminLever($pdo, $c279, idDe($pdo, 'arbitre-un'), motif(), Moderate::jeton($pdo, $c279));
+$incomplet279 = null;
+try {
+    Moderate::adminPardon($pdo, $c279, idDe($pdo, 'arbitre-un'), motif(), ['banned_until' => 0]);
+} catch (InvalidArgumentException $e279) {
+    $incomplet279 = $e279->getMessage();
+}
+!$perime279['ok'] && $frais279['ok'] && is_string($incomplet279) && str_contains($incomplet279, 'jeton')
+    ? ok('⭐ un geste porté sur un état que l\'arbitre n\'a pas vu refuse ; relu, le jeton passe ; un jeton incomplet lève')
+    : nok('⭐ le jeton laisse passer un état changé, ou en refuse un frais : ' . json_encode([$perime279, $frais279, $incomplet279], JSON_UNESCAPED_UNICODE));
+
+// ── 280. ⭐ Un compte hors de la vue des arbitres ne signe rien ; un recours sans
+//        réponse se signale pour le site ────────────────────────────────────────
+$c280 = membre($pdo, 'cible-280');
+$simple280 = membre($pdo, 'simple-280');
+$hors280 = Moderate::adminBan($pdo, $c280, $simple280, motif(), 3600);
+Moderate::adminBan($pdo, $c280, idDe($pdo, 'arbitre-un'), motif(), 3600);
+$d280 = Moderate::deposerRecours($pdo, $c280, motif());
+$hR += Moderate::config()->delaiReponseRecoursSecondes + 60;
+$site280 = array_values(array_filter(Moderate::etatDuSite($pdo), static fn (array $e): bool => $e['cause'] === 'recours_en_souffrance'));
+$ouvert280 = array_values(array_filter(Moderate::recoursOuverts($pdo), static fn (array $r): bool => $r['recours'] === ($d280['recours'] ?? -1)));
+$arbitres280 = array_column(Moderate::arbitres($pdo), 'nom');
+!$hors280['ok'] && str_contains($hors280['message'], 'arbitres') && $d280['ok'] && count($site280) === 1 && $site280[0]['recours'] >= 1
+    && ($ouvert280[0]['en_souffrance'] ?? false) === true && in_array('arbitre-un', $arbitres280, true) && !in_array('simple-280', $arbitres280, true)
+    ? ok('⭐ un compte hors de la vue des arbitres ne signe aucun geste ; un recours resté sans réponse au-delà du délai se signale pour le site, et la console le dit en souffrance')
+    : nok('⭐ un compte hors de la vue signe, ou un recours en souffrance se tait : ' . json_encode([$hors280, $d280, $site280, $ouvert280, $arbitres280], JSON_UNESCAPED_UNICODE));
+
+// ── 281. ⭐ Une suspension du vote se voit, avec son arbitre, et part avec elle ──
+$c281 = membre($pdo, 'cible-281');
+$motif281 = motif();
+Moderate::adminSuspendreVote($pdo, $c281, idDe($pdo, 'arbitre-un'), $motif281, 600);
+$vue281 = array_values(array_filter(Moderate::suspensionsEnCours($pdo), static fn (array $s): bool => $s['account_id'] === $c281));
+Moderate::adminRendreVote($pdo, $c281, idDe($pdo, 'arbitre-deux'));
+$apres281 = array_values(array_filter(Moderate::suspensionsEnCours($pdo), static fn (array $s): bool => $s['account_id'] === $c281));
+$colonnes281 = $pdo->query("SELECT vote_retire_par_id, vote_retire_par_nom, vote_retire_motif, vote_retire_le FROM member_moderation WHERE account_id = $c281")->fetch(PDO::FETCH_ASSOC);
+count($vue281) === 1 && ($vue281[0]['par']['nom'] ?? null) === 'arbitre-un' && $vue281[0]['motif'] === $motif281 && $vue281[0]['le'] === $hR
+    && $apres281 === [] && $colonnes281 === ['vote_retire_par_id' => null, 'vote_retire_par_nom' => null, 'vote_retire_motif' => null, 'vote_retire_le' => 0]
+    ? ok('⭐ une suspension du vote se lit avec l\'arbitre qui l\'a posée, son motif et sa date, et ne laisse rien une fois rendue')
+    : nok('⭐ une suspension du vote se cache aux autres arbitres, ou survit à son retour : ' . json_encode([$vue281, $apres281, $colonnes281], JSON_UNESCAPED_UNICODE));
+
+horlogeRendue($pdo);
+
 // ── Fin 1. ⭐ En fin de banc : un état et son signal vont ensemble, la case dit la table ─
 // Une transition qui oublierait de lever son signal le laisserait orphelin ; un
 // ban automatique en cours sans son signal échapperait à l'arbitre, comme une
@@ -10166,8 +10358,8 @@ $finsFin4 = $pdo->query('SELECT DISTINCT fin_cause FROM mod_peines WHERE fin IS 
 $sansAuteurFin4 = $pdo->query("SELECT id FROM mod_peines WHERE origine = 'admin' AND reprise = 0 AND (arbitre_id IS NULL OR decide_par_id IS NULL)")
     ->fetchAll(PDO::FETCH_COLUMN);
 $sansPeineFin4 === [] && $sansBanFin4 === [] && $sansAuteurFin4 === []
-    && $finsFin4 === ['echeance', 'grace', 'hors_moteur', 'levee']
-    ? ok('⭐ en fin de banc, chaque ban en cours a sa peine ouverte, chaque peine ouverte son ban, chaque ban d\'arbitre son auteur et celui de sa dernière décision, et les quatre fins de peine sont inscrites')
+    && $finsFin4 === ['echeance', 'grace', 'hors_moteur', 'levee', 'recours']
+    ? ok('⭐ en fin de banc, chaque ban en cours a sa peine ouverte, chaque peine ouverte son ban, chaque ban d\'arbitre son auteur et celui de sa dernière décision, et les cinq fins de peine sont inscrites')
     : nok('⭐ l\'historique des peines et l\'état des bans se sont séparés : ' . json_encode([
         'bans_sans_peine' => $sansPeineFin4, 'peines_sans_ban' => $sansBanFin4, 'fins' => $finsFin4, 'sans_auteur' => $sansAuteurFin4,
     ]));
