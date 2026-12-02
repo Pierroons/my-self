@@ -142,6 +142,7 @@
 
 </main>
 
+<script src="/js/sse-relance.js"></script>
 <script>
 const API = {
   session:   '/demo/api/session',
@@ -171,6 +172,7 @@ function connectSSE() {
   state.eventSource = es;
   es.addEventListener('log', (e) => { try { addLog(JSON.parse(e.data)); } catch(_) {} });
   es.addEventListener('ping', (e) => { try { const d = JSON.parse(e.data); if (typeof d.offset === 'number') state.sseOffset = d.offset; } catch(_) {} });
+  SseRelance.suivre(es, state, connectSSE);
 }
 
 function addLog(p) {

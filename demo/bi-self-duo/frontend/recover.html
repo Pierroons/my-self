@@ -700,6 +700,7 @@
      page en a longtemps porté sa propre version, avec un nom d'hôte reçu du
      serveur : elle affichait un anti-hameçonnage qu'elle n'avait pas. -->
 <script src="/js/sr-derive.js"></script>
+<script src="/js/sse-relance.js"></script>
 <script>
 // ============================================================
 // SelfRecover demo — front-end
@@ -802,9 +803,7 @@ function connectSSE() {
     $('sse-dot').classList.add('paused');
     es.close();
   });
-  es.addEventListener('error', () => {
-    $('sse-status').textContent = 'reconnecting…';
-  });
+  SseRelance.suivre(es, state, connectSSE, (texte) => { $('sse-status').textContent = texte; });
 }
 
 function addLog(payload) {

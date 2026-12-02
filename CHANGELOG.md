@@ -10,6 +10,21 @@ Ce changelog agrège les jalons transversaux du projet.
 
 ## [Non publié]
 
+### La démo bi-self relance un flux d'événements que le serveur refuse — 2 décembre 2026
+
+Le journal en direct des pages de la démo passe par un flux d'événements. Un flux coupé en cours de
+route, le navigateur le rouvre seul ; un flux refusé d'emblée, il ne le rouvre jamais. Deux refus
+existent : le frein du vhost n'admet qu'un flux à la fois par réseau, et le flux d'un onglet quitté garde
+sa place jusqu'à ce que le serveur s'en aperçoive ; une session échue rend 404. Les trois pages
+affichaient alors « reconnecting… » sans rien relancer, et leur journal restait muet jusqu'au
+rechargement.
+
+- `frontend/js/sse-relance.js`, chargé par les trois pages, relance un flux refusé après 2, 4, 8, 16 puis
+  30 secondes, puis demande de recharger la page. Une ouverture réussie remet le compteur à zéro ; la fin
+  de session annoncée par le serveur ferme le flux sans relance.
+- Un banc, `demo/bi-self-duo/tests/sanity_sse_relance.js`, éprouve le vrai fichier avec un flux et une
+  minuterie de banc : 11 cas, et huit canaris en CI.
+
 ### La démo bi-self range tout son état dans son dossier de sessions — 25 novembre 2026
 
 `SELFRECOVER_SESSIONS_DIR` déplaçait les sessions de la démo, mais pas le reste : le frein, le masquage
