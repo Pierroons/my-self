@@ -47,8 +47,8 @@
 set -uo pipefail
 
 # cryptsetup vit dans /sbin, absent du PATH d'un shell non interactif. Ajouté en
-# FIN : un banc pose ses doublures en tête du PATH.
-export PATH="$PATH:/usr/sbin:/sbin"
+# TÊTE, comme dans install.sh ; un banc nomme ses doublures par SELFRECOVER_OUTILS.
+export PATH="${SELFRECOVER_OUTILS:+$SELFRECOVER_OUTILS:}/usr/sbin:/sbin:$PATH"
 
 refus() { printf '❌ %s\n' "$*" >&2; exit 1; }
 injugeable() { printf '❔ %s\n' "$*" >&2; exit 4; }
@@ -106,9 +106,14 @@ case "$VERBE" in
     [ -d "$SKG" ] || refus "$SKG absent — marqueur non écrit."
     UUID="$(uuid_de "$VOLUME")" || exit 1
     MARQUEUR="$SKG/format-slot"
-    NOUVEAU="$SKG/.format-slot.nouveau"
+    [ -w "$SKG" ] || refus "écriture impossible dans $SKG."
+    # Lu, complété puis renommé sous verrou : deux inscriptions simultanées, sans lui,
+    # se partageaient un nom d'attente et chacune effaçait la ligne de l'autre.
+    exec 8> "$SKG/.format-slot.verrou" || refus "verrou impossible dans $SKG."
+    flock 8 || refus "verrou du marqueur non obtenu."
     # Écrit à côté puis renommé : un marqueur tronqué par une coupure laisserait un
     # format faux, et c'est lui qu'install.sh croirait.
+    NOUVEAU="$(mktemp "$SKG/.format-slot.XXXXXX")" || refus "écriture impossible dans $SKG."
     {
       [ -f "$MARQUEUR" ] && awk -v u="$UUID" '$1 != u' "$MARQUEUR"
       printf '%s %s\n' "$UUID" "$FORMAT"

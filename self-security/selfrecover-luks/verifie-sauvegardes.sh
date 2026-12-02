@@ -37,8 +37,8 @@ set -uo pipefail
 # cryptsetup, findmnt et lsblk vivent dans /sbin — absent du PATH d'un shell non
 # interactif. Sans cette ligne, `command -v cryptsetup` rend vide sur une machine
 # où le binaire existe, et le script conclurait à une dépendance manquante. Ajouté
-# en FIN : un banc pose ses doublures en tête du PATH.
-export PATH="$PATH:/usr/sbin:/sbin"
+# en TÊTE, comme dans install.sh ; un banc nomme ses doublures par SELFRECOVER_OUTILS.
+export PATH="${SELFRECOVER_OUTILS:+$SELFRECOVER_OUTILS:}/usr/sbin:/sbin:$PATH"
 
 ROOT_DEV="${1:?volume LUKS attendu (ex. /dev/nvme0n1p3)}"
 SKG="${2:-${SKG:-/etc/selfkeyguard}}"

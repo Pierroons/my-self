@@ -127,12 +127,23 @@ inscrire() {
 # Relance, ce script ne consomme pas un slot de plus : si la cle que le demarrage
 # derivera ouvre deja le volume, le slot existe, et seul le marqueur est assure.
 # C'est aussi le cas d'une machine enrolee avant le marqueur.
-if printf '%s' "$W1" | derive_preuve | cryptsetup open --test-passphrase --key-file=- "$DEV" 2>/dev/null; then
-  echo "✅ un slot de $DEV ouvre deja avec cette passphrase : aucun slot ajoute"
-  echo "   prouve par : $PREUVE"
-  inscrire
-  exit 0
-fi
+# Un slot ne s'ajoute que si cryptsetup repond « mauvaise cle » (code 2) : tout autre
+# refus (memoire, volume occupe, outil en panne) ajoutait un slot a chaque relance.
+printf '%s' "$W1" | derive_preuve > "$TMP/essai.key"
+essai=0
+cryptsetup open --test-passphrase --key-file=- "$DEV" < "$TMP/essai.key" 2>/dev/null || essai=$?
+case "$essai" in
+  0)
+    echo "✅ un slot de $DEV ouvre deja avec cette passphrase : aucun slot ajoute"
+    echo "   prouve par : $PREUVE"
+    inscrire
+    exit 0 ;;
+  2) ;;
+  *)
+    echo "❌ cryptsetup refuse l'essai de la cle sur $DEV (code $essai) pour une autre raison" >&2
+    echo "   qu'une mauvaise cle : aucun slot n'est ajoute. Corrige, puis relance." >&2
+    exit 1 ;;
+esac
 
 printf '%s' "$W1" | "$PY" "$HERE/selfrecover_derive.py" --stdin --salt "$SALT" --label "$LABEL_DERIVATION" --format "$FORMAT" > "$TMP/sr.key"
 
@@ -167,6 +178,14 @@ else
     # Sous l'echappement, enrolement et preuve sortent du meme derivateur : leur
     # desaccord serait impossible, et l'annoncer enverrait chercher au mauvais endroit.
     echo "   L'enrolement a reussi et cette preuve echoue : les deux derivateurs divergent." >&2
+  fi
+  # Le slot qui ne se prouve pas est retire : laisse en place, chaque relance en
+  # ajoutait un de plus. La cle retiree est celle que ce passage vient de poser.
+  if cryptsetup luksRemoveKey "$DEV" "$TMP/sr.key"; then
+    echo "   Le slot ajoute par ce passage est retire : rien ne s'accumule." >&2
+  else
+    echo "⚠️  Le retrait du slot ajoute a echoue : un slot non prouve reste sur $DEV" >&2
+    echo "   (INSTALL.md §15 pour le retirer a la main)." >&2
   fi
   echo "   Ne branche pas le keyscript. Voir INSTALL.md §6." >&2
   exit 1

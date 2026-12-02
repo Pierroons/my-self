@@ -124,11 +124,14 @@ total=$((total + 1))
 if [ -n "$VECTEUR" ] && [ -n "$SEL_DOC" ] && [ -n "$MOT_DOC" ]; then
   printf '  ✅ %-56s %s\n' "INSTALL.md publie encore vecteur, sel et passphrase" ACCEPTE
   printf '%s' "$SEL_DOC" > "$BANC/sel-vecteur"
-  for impl in "$DERIVE_C --salt-file $BANC/sel-vecteur" \
-              "python3 $MODULE/selfrecover_derive.py --stdin --salt-file $BANC/sel-vecteur"; do
+  for impl in c py; do
     total=$((total + 1))
-    nom="$(basename "${impl%% --*}")"
-    obtenu="$(printf '%s' "$MOT_DOC" | $impl --label disk --format hex 2>&1)"
+    # Un tableau par implémentation, chaque argument cité : un chemin à espace (le
+    # dossier d'une conv) cassait l'appel découpé.
+    if [ "$impl" = c ]; then appel=("$DERIVE_C" --salt-file "$BANC/sel-vecteur")
+    else appel=(python3 "$MODULE/selfrecover_derive.py" --stdin --salt-file "$BANC/sel-vecteur"); fi
+    nom="$(basename "${appel[0]}")"; [ "$impl" = py ] && nom=selfrecover_derive.py
+    obtenu="$(printf '%s' "$MOT_DOC" | "${appel[@]}" --label disk --format hex 2>&1)"
     if [ "$obtenu" = "$VECTEUR" ]; then
       printf '  ✅ %-56s %s\n' "$nom rend le vecteur publié" ACCEPTE
     else
@@ -178,7 +181,9 @@ IMG="$BANC/divergent.img"; nouveau_volume "$IMG"
 SKG="$BANC/skg-divergent"; mkdir -p "$SKG"; cp "$DIVERGENT" "$SKG/selfrecover_derive_c"
 S="$(lance "$IMG" "$SKG")"; C=$?
 SLOTS_APRES="$(slots "$IMG")"
-verdict "les deux dérivateurs divergent : refus" REFUSE "divergent" 2 "$S" "$C"
+# Le slot ajouté par l'enrôleur, que la preuve n'ouvre pas, est retiré : laissé en
+# place, chaque relance en ajoutait un.
+verdict "les deux dérivateurs divergent : refus, le slot ajouté retiré" REFUSE "divergent" 1 "$S" "$C"
 total=$((total + 1))
 if [ ! -s "$SKG/format-slot" ]; then
   printf '  ✅ %-56s %s\n' "divergence : aucun marqueur de format écrit" REFUSE

@@ -15,7 +15,7 @@
 # de setup-add-selfrecover-slot.sh.
 #
 # Usage  : bash tests/test_installe_idempotent.sh
-#          INSTALL=, FMT=, SETUP=<copie plantée> bash tests/test_installe_idempotent.sh  (canari)
+#          INSTALL=, FMT=, SETUP=, CLE=<copie plantée> bash tests/test_installe_idempotent.sh  (canari)
 # Sortie : 0 si chaque cas rend le verdict attendu, 1 sinon.
 set -uo pipefail
 
@@ -24,6 +24,7 @@ MODULE="$(cd "$HERE/.." && pwd)"
 INSTALL="${INSTALL:-$MODULE/install.sh}"
 FMT="${FMT:-$MODULE/format-slot.sh}"
 SETUP="${SETUP:-$MODULE/setup-add-selfrecover-slot.sh}"
+CLE="${CLE:-$MODULE/cle-amorcage.sh}"
 sans_home() { printf '%s' "${1//$HOME/\~}"; }
 
 [ "$(id -u)" != 0 ] || { echo "❌ ce banc ne se lance pas en root : une racine factice ratée écrirait dans /etc"; exit 1; }
@@ -43,6 +44,7 @@ cp -r "$MODULE" "$ATELIER" || { echo "❌ copie du module"; exit 1; }
 cp "$INSTALL" "$ATELIER/install.sh" || { echo "❌ copie de install.sh"; exit 1; }
 cp "$FMT" "$ATELIER/format-slot.sh" || { echo "❌ copie de format-slot.sh"; exit 1; }
 cp "$SETUP" "$ATELIER/setup-add-selfrecover-slot.sh" || { echo "❌ copie de setup-add-selfrecover-slot.sh"; exit 1; }
+cp "$CLE" "$ATELIER/cle-amorcage.sh" || { echo "❌ copie de cle-amorcage.sh"; exit 1; }
 
 KR="$(uname -r)"
 JOURNAL="$BANC/journal"; : > "$JOURNAL"
@@ -56,6 +58,14 @@ set -u
 empreinte() { sha256sum | cut -c1-64; }
 est_luks() { [ -f "$1" ] && head -1 "$1" | grep -q '^FAUX-LUKS '; }
 cmd="${1:-}"; shift || true
+# FAUX_CS_FAUTE=<sous-commande>:<code>[:<motif du volume>] : la sous-commande sort avec
+# ce code (un refus qui n'est pas « mauvaise clé »). FAUX_CS_LENT=<s> : luksAddKey attend.
+if [ -n "${FAUX_CS_FAUTE:-}" ]; then
+  IFS=: read -r f_cmd f_code f_vol <<<"$FAUX_CS_FAUTE"
+  if [ "$f_cmd" = "$cmd" ] && { [ -z "$f_vol" ] || [[ "$*" == *"$f_vol"* ]]; }; then
+    echo "faux cryptsetup : panne injectée ($f_code)" >&2; exit "$f_code"
+  fi
+fi
 case "$cmd" in
   isLuks)   est_luks "$1" ;;
   luksUUID) est_luks "$1" || exit 1; head -1 "$1" | cut -d' ' -f2 ;;
@@ -73,8 +83,15 @@ case "$cmd" in
     if [ -n "$existante" ]; then e="$(empreinte < "$existante")"
     else IFS= read -r p || true; e="$(printf '%s' "$p" | empreinte)"; fi
     tail -n +2 "$dev" | grep -qx "$e" || { echo "No key available with this passphrase." >&2; exit 2; }
+    [ -z "${FAUX_CS_LENT:-}" ] || sleep "$FAUX_CS_LENT"
     empreinte < "$nouvelle" >> "$dev"
     printf 'luksAddKey %s\n' "$(basename "$dev")" >> "$FAUX_JOURNAL" ;;
+  luksRemoveKey)
+    dev="$1"; e="$(empreinte < "$2")"
+    est_luks "$dev" || exit 1
+    tail -n +2 "$dev" | grep -qx "$e" || { echo "No key available with this passphrase." >&2; exit 2; }
+    awk -v e="$e" 'NR == 1 || $0 != e || fait { print; next } { fait = 1 }' "$dev" > "$dev.nouveau" && mv "$dev.nouveau" "$dev"
+    printf 'luksRemoveKey %s\n' "$(basename "$dev")" >> "$FAUX_JOURNAL" ;;
   open)
     essai=""; kf=""; dev=""
     while [ $# -gt 0 ]; do
@@ -89,7 +106,7 @@ case "$cmd" in
     [ -n "$essai" ] || { echo "faux cryptsetup : seul open --test-passphrase est simulé" >&2; exit 1; }
     est_luks "$dev" || exit 1
     if [ -z "$kf" ] || [ "$kf" = - ]; then e="$(empreinte)"; else e="$(empreinte < "$kf")"; fi
-    tail -n +2 "$dev" | grep -qx "$e" ;;
+    tail -n +2 "$dev" | grep -qx "$e" || { echo "No key available with this passphrase." >&2; exit 2; } ;;
   *) echo "faux cryptsetup : « $cmd » non simulé" >&2; exit 1 ;;
 esac
 EOF
@@ -125,10 +142,19 @@ cat > "$BANC/bin/lsinitramfs" <<'EOF'
 [ -f "$1" ] || exit 1
 cat "$1"
 EOF
+# Comme grub-mkconfig : /etc/default/grub, puis chaque grub.d/*.cfg, sourcés ; la ligne
+# du noyau de la première entrée porte ce qu'ils laissent.
 cat > "$BANC/bin/update-grub" <<'EOF'
 #!/bin/sh
-mkdir -p "$SELFRECOVER_RACINE/boot/grub"
-grep '^GRUB_CMDLINE_LINUX_DEFAULT=' "$SELFRECOVER_RACINE/etc/default/grub" > "$SELFRECOVER_RACINE/boot/grub/grub.cfg"
+R="$SELFRECOVER_RACINE"
+mkdir -p "$R/boot/grub"
+(
+  GRUB_CMDLINE_LINUX=""; GRUB_CMDLINE_LINUX_DEFAULT=""
+  . "$R/etc/default/grub"
+  for f in "$R"/etc/default/grub.d/*.cfg; do [ -f "$f" ] && . "$f"; done
+  printf 'menuentry "Debian" {\n\tlinux\t/boot/vmlinuz root=/dev/mapper/racine_crypt ro %s %s\n}\n' \
+    "$GRUB_CMDLINE_LINUX" "$GRUB_CMDLINE_LINUX_DEFAULT"
+) > "$R/boot/grub/grub.cfg"
 echo update-grub >> "$FAUX_JOURNAL"
 EOF
 cat > "$BANC/bin/dpkg" <<'EOF'
@@ -140,6 +166,14 @@ EOF
 cat > "$BANC/bin/findmnt" <<'EOF'
 #!/bin/sh
 echo "/dev/banc-sauvegardes ext4"
+EOF
+# FAUX_MV_REFUSE=<fin de chemin> : le renommage vers cette destination échoue.
+VRAI_MV="$(command -v mv)"
+cat > "$BANC/bin/mv" <<EOF
+#!/bin/sh
+eval "dernier=\\\${\$#}"
+case "\$dernier" in *"\${FAUX_MV_REFUSE:-//jamais//}") echo "faux mv : renommage refusé" >&2; exit 1 ;; esac
+exec "$VRAI_MV" "\$@"
 EOF
 chmod +x "$BANC/bin/"*
 
@@ -177,9 +211,9 @@ lancer() {
   local r="$1" vars=() args=(); shift
   while [ $# -gt 0 ] && [ "$1" != -- ]; do vars+=("$1"); shift; done
   [ "${1:-}" = -- ] && { shift; args=("$@"); }
-  SORTIE="$(env PATH="$BANC/bin:$PATH" SELFRECOVER_RACINE="$r" SELFRECOVER_TMPDIR="$BANC/tmp" \
-              FAUX_JOURNAL="$JOURNAL" FAUX_NOYAU="$KR" ROOT_NAME=racine_crypt "${vars[@]}" \
-              timeout 120 bash "$ATELIER/install.sh" "${args[@]}" < <(yes o) 2>&1)"
+  SORTIE="$(env PATH="$BANC/bin:$PATH" SELFRECOVER_OUTILS="$BANC/bin" SELFRECOVER_RACINE="$r" \
+              SELFRECOVER_TMPDIR="$BANC/tmp" FAUX_JOURNAL="$JOURNAL" FAUX_NOYAU="$KR" ROOT_NAME=racine_crypt \
+              "${vars[@]}" timeout 120 bash "$ATELIER/install.sh" "${args[@]}" < <(if [ -n "${REPONSES:-}" ]; then printf '%s\n' $REPONSES; else yes o; fi) 2>&1)"
   CODE=$?
 }
 
@@ -305,8 +339,9 @@ APRES="$(photo "$R")"; : > "$JOURNAL"
 lancer "$R" "${SERVEUR[@]}"
 cas "relancé encore : TERMINÉ sans un geste, l'arbre identique" \
   test "$CODE:$(wc -l < "$JOURNAL"):$(photo "$R")" = "0:0:$APRES"
+AK_AVANT="$(somme "$AKR")"
 lancer "$R" "${SERVEUR[@]}" SSH_PUBKEY="$AKR"
-cas "SSH_PUBKEY qui EST le fichier en place : code 0, rien d'écrit" test "$CODE:$(photo "$R")" = "0:$APRES"
+cas "SSH_PUBKEY qui EST le fichier en place : code 0, authorized_keys intact" test "$CODE:$(somme "$AKR")" = "0:$AK_AVANT"
 
 echo
 echo "▸ Une machine posée avant le manifeste : la table des versions que le dépôt a portées"
@@ -349,7 +384,9 @@ nouvelle_racine "$R" 44444444-banc-0000-0000-000000000004
 lancer "$R" ROOT_DEV="$BANC/racine3.img" DROPBEAR=non J_ACCEPTE_SANS_SAUVEGARDE=oui FAUX_INITRD_SANS=libgcc
 cas "image sans libgcc : INCOMPLET, code 3" code_est 3
 cas "… la pièce absente est nommée" dit "absentes de l'image : libgcc"
-cas "… et TERMINÉ n'est pas dit" bash -c '! grep -q "TERMINÉ" <<<"$1"' _ "$SORTIE"
+cas "… et TERMINÉ n'est pas dit" bash -c '! grep -q "=== TERMINÉ" <<<"$1"' _ "$SORTIE"
+cas "… ni le test par redémarrage proposé : NE REDÉMARRE PAS" \
+  bash -c '! grep -q "TESTER par redémarrage" <<<"$1" && grep -q "NE REDÉMARRE PAS" <<<"$1"' _ "$SORTIE"
 : > "$JOURNAL"
 lancer "$R" ROOT_DEV="$BANC/racine3.img" DROPBEAR=non J_ACCEPTE_SANS_SAUVEGARDE=oui
 cas "relancé, il régénère l'image seule : TERMINÉ, code 0" code_est 0
@@ -364,7 +401,7 @@ SEL_E=0123456789abcdef0123456789abcdef
 # enroler <volume> <phrase> : la phrase saisie deux fois, puis la phrase native « o ».
 enroler() {
   SORTIE="$(printf '%s\n%s\no\n' "$2" "$2" \
-    | env PATH="$BANC/bin:$PATH" SKG="$SKGE" SELFRECOVER_SALT="$SEL_E" SELFRECOVER_TMPDIR="$BANC/tmp" \
+    | env PATH="$BANC/bin:$PATH" SELFRECOVER_OUTILS="$BANC/bin" SKG="$SKGE" SELFRECOVER_SALT="$SEL_E" SELFRECOVER_TMPDIR="$BANC/tmp" \
           FAUX_JOURNAL="$JOURNAL" timeout 60 bash "$ATELIER/setup-add-selfrecover-slot.sh" "$1" 2>&1)"
   CODE=$?
 }
@@ -433,6 +470,266 @@ cas "SHELL_AMORCAGE invalide : refus, code 1, rien n'est écrit" \
 lancer "$R" ROOT_DEV="$BANC/racine4.img" DROPBEAR=non J_ACCEPTE_SANS_SAUVEGARDE=oui PIECES_RETOUCHEES=peut-etre
 cas "PIECES_RETOUCHEES invalide : refus, code 1, rien n'est écrit" \
   test "$CODE:$(photo "$R")" = "1:$AVANT"
+
+# ======================================================================
+# Chaque cas ⭐ de cette section vient de l'audit à deux visions des lots 1 à 3, et
+# rougit sur l'install.sh d'avant le correctif.
+echo
+echo "▸ Les paramètres de la pose, et ce que le démarrage lira vraiment"
+R="$BANC/l3b"; mkdir -p "$R"
+volume "$BANC/l3b.img" aaaaaaaa-banc-0000-0000-00000000000a
+nouvelle_racine "$R" aaaaaaaa-banc-0000-0000-00000000000a
+cp "$BANC/l3b.img" "$BANC/l3b-entete.img"
+AKB="$R/etc/dropbear/initramfs/authorized_keys"
+O_BANC='command="/etc/selfkeyguard/selfrecover-secours.sh",no-port-forwarding,no-agent-forwarding,no-X11-forwarding'
+L3B=(ROOT_DEV="$BANC/l3b.img" DROPBEAR=oui SSH_PUBKEY="$BANC/cle.pub" SHELL_AMORCAGE=ferme NET_MODULE=r8169
+     DROPBEAR_PORT=4748 ROOTDELAY=120 ENTETE_SAUVEGARDE="$BANC/l3b-entete.img")
+lancer "$R" "${L3B[@]}"
+cas "pose sans copie du sel : arrêt à 3 bis, code 1" code_est 1
+cas "⭐ … le manifeste porte déjà les pièces posées avant l'arrêt" \
+  test "$(grep -c '^0\.7\.0	' "$R/etc/selfkeyguard/installe.sha256" 2>/dev/null)" -ge 5
+cp "$R/etc/selfkeyguard/selfrecover_salt" "$BANC/l3b-sel"
+lancer "$R" "${L3B[@]}" SEL_SAUVEGARDE="$BANC/l3b-sel"
+cas "copie du sel donnée : slot ajouté, INCOMPLET (copie d'en-tête périmée)" code_est 3
+cp "$BANC/l3b.img" "$BANC/l3b-entete.img"
+APRES="$(photo "$R")"; : > "$JOURNAL"
+lancer "$R"
+cas "⭐ relancé SANS AUCUN paramètre : repris de la pose, TERMINÉ, code 0" code_est 0
+cas "… il dit ce qu'il a repris" dit "repris de la pose précédente"
+cas "… sans un geste, l'arbre identique" test "$(wc -l < "$JOURNAL"):$(photo "$R")" = "0:$APRES"
+cas "… le port et le délai de la pose sont gardés" \
+  test "$(grep -c '^DROPBEAR_OPTIONS="-p 4748 ' "$R/etc/dropbear/initramfs/dropbear.conf"):$(awk '$1 == "linux"' "$R/boot/grub/grub.cfg" | grep -c 'rootdelay=120')" = "1:1"
+mv "$R/etc/selfkeyguard/installe.conf" "$BANC/l3b.conf"
+AVANT="$(photo "$R")"
+lancer "$R" ROOT_DEV="$BANC/l3b.img" ENTETE_SAUVEGARDE="$BANC/l3b-entete.img" SEL_SAUVEGARDE="$BANC/l3b-sel"
+cas "⭐ sans installe.conf ni SSH_PUBKEY, dropbear posé : refus, code 1, rien d'écrit" \
+  test "$CODE:$(photo "$R")" = "1:$AVANT"
+cas "… il dit ce qui manque" dit "SSH_PUBKEY manque"
+mv "$BANC/l3b.conf" "$R/etc/selfkeyguard/installe.conf"
+# Ce qui suit redonne ses paramètres à chaque relance : chaque cas mesure son défaut,
+# et non la reprise de la pose, déjà jugée au-dessus.
+L3B_TOUT=("${L3B[@]}" SEL_SAUVEGARDE="$BANC/l3b-sel")
+
+ssh-keygen -q -t ed25519 -N '' -C banc-sh -f "$BANC/cle-sh" || { echo "❌ ssh-keygen"; exit 1; }
+ssh-keygen -q -t ed25519 -N '' -C banc-pty -f "$BANC/cle-pty" || { echo "❌ ssh-keygen"; exit 1; }
+ssh-keygen -q -t ed25519 -N '' -C banc-nue -f "$BANC/cle-nue" || { echo "❌ ssh-keygen"; exit 1; }
+printf 'command="/bin/sh" %s\n' "$(cat "$BANC/cle-sh.pub")" >> "$AKB"
+lancer "$R" "${L3B_TOUT[@]}" -- --verifier
+cas "⭐ une clé bornée sur /bin/sh n'est pas « fermé » : --verifier la nomme" \
+  dit "bornée(s) sur une autre commande que le secours : /bin/sh"
+lancer "$R" "${L3B_TOUT[@]}"
+cas "… relancé, gardée telle quelle par la question, choix inscrit, TERMINÉ" \
+  test "$CODE:$(grep -c '^command="/bin/sh" ' "$AKB"):$(grep -c 'cle-bornee-ailleurs:' "$R/etc/selfkeyguard/renoncements.log")" = "0:1:1"
+printf 'no-pty %s\n' "$(cat "$BANC/cle-pty.pub")" >> "$AKB"
+lancer "$R" "${L3B_TOUT[@]}"
+cas "⭐ une clé no-pty ajoutée à la main : bornée sur le secours, no-pty ôté" \
+  grep -qF "$O_BANC $(cut -d' ' -f1,2 "$BANC/cle-pty.pub")" "$AKB"
+# Une machine de la 0.6.x : « laissé ouvert » au journal, puis fermée sans que rien ne
+# l'inscrive. Une clé nue ajoutée plus tard ne doit pas passer pour un choix.
+{ grep -v 'shell-amorcage-' "$R/etc/selfkeyguard/renoncements.log"
+  printf '2026-09-21T10:00:00+02:00\tshell-amorcage-laisse-ouvert\n'; } > "$BANC/renon"
+cp "$BANC/renon" "$R/etc/selfkeyguard/renoncements.log"
+lancer "$R" "${L3B_TOUT[@]}" SHELL_AMORCAGE=demander
+cas "un « laissé ouvert » ancien sous des clés toutes bornées : la fermeture s'inscrit" \
+  test "$(awk 'match($0, /shell-amorcage-[a-z-]+/) { d = substr($0, RSTART, RLENGTH) } END { print d }' "$R/etc/selfkeyguard/renoncements.log")" = shell-amorcage-ferme
+cat "$BANC/cle-nue.pub" >> "$AKB"
+lancer "$R" "${L3B_TOUT[@]}" SHELL_AMORCAGE=demander
+cas "⭐ une clé nue ajoutée ensuite : bornée, l'ancien « ouvert » ne vaut plus" \
+  test "$CODE:$(grep -c "^ssh-ed25519 $(base64_de "$BANC/cle-nue.pub")" "$AKB")" = "0:0"
+
+printf 'DROPBEAR_OPTIONS="-p 22"\n' >> "$R/etc/dropbear/initramfs/dropbear.conf"
+lancer "$R" "${L3B_TOUT[@]}" -- --verifier
+cas "⭐ une ligne DROPBEAR_OPTIONS plus bas que la nôtre : --verifier la voit" dit "DROPBEAR_OPTIONS vaut « -p 22 »"
+lancer "$R" "${L3B_TOUT[@]}"
+cas "… relancé : la nôtre seule, TERMINÉ" \
+  test "$CODE:$(grep -c '^DROPBEAR_OPTIONS=' "$R/etc/dropbear/initramfs/dropbear.conf")" = "0:1"
+printf 'IP=none\n' >> "$R/etc/initramfs-tools/initramfs.conf"
+lancer "$R" "${L3B_TOUT[@]}"
+cas "⭐ IP=dhcp puis IP=none : la dernière se juge, INCOMPLET, code 3" code_est 3
+cas "… il la nomme" dit "IP=none (la dernière affectation"
+sed -i '$d' "$R/etc/initramfs-tools/initramfs.conf"
+
+mkdir -p "$R/etc/default/grub.d"
+printf 'GRUB_CMDLINE_LINUX_DEFAULT="console=ttyS0"\n' > "$R/etc/default/grub.d/50-hebergeur.cfg"
+env SELFRECOVER_RACINE="$R" FAUX_JOURNAL="$BANC/journal-grub" "$BANC/bin/update-grub"
+: > "$JOURNAL"
+lancer "$R" "${L3B_TOUT[@]}"
+cas "⭐ un grub.d qui redéfinit la ligne du noyau : arrêt avant tout geste, code 1" \
+  test "$CODE:$(wc -l < "$JOURNAL")" = "1:0"
+cas "… il nomme grub.d" dit "grub.d"
+rm "$R/etc/default/grub.d/50-hebergeur.cfg"
+env SELFRECOVER_RACINE="$R" FAUX_JOURNAL="$BANC/journal-grub" "$BANC/bin/update-grub"
+sed -i 's/ rootdelay=120//' "$R/etc/default/grub"
+printf '# rootdelay=120 essayé à la main\n' >> "$R/etc/default/grub"
+lancer "$R" "${L3B_TOUT[@]}"
+# Ce qui se juge : la ligne effective de /etc/default/grub, que la prochaine mise à
+# jour de noyau relira ; grub.cfg peut encore porter le délai de sa génération d'avant.
+cas "⭐ rootdelay= dans un commentaire seul : posé sur la ligne effective, TERMINÉ" \
+  test "$CODE:$( (. "$R/etc/default/grub"; printf '%s\n' "$GRUB_CMDLINE_LINUX_DEFAULT") | grep -c 'rootdelay=120')" = "0:1"
+
+{ grep -v -- "$(base64_de "$BANC/cle.pub")" "$AKB"; printf '%s,%s\n' "$O_BANC" "$(cat "$BANC/cle.pub")"; } > "$BANC/ak-virgule"
+cp "$BANC/ak-virgule" "$AKB"
+lancer "$R" "${L3B_TOUT[@]}"
+cas "⭐ la ligne à virgule de la 0.6.2 : remplacée par la clé bien formée, TERMINÉ" \
+  test "$CODE:$(grep -cF "$O_BANC $(cut -d' ' -f1,2 "$BANC/cle.pub")" "$AKB")" = "0:1"
+# Un fichier propre d'abord : le cas mesure la ligne d'une AUTRE clé, et non ce que le
+# cas précédent aurait laissé.
+printf '%s %s\n%s,%s\n' "$O_BANC" "$(cat "$BANC/cle.pub")" "$O_BANC" "$(cat "$BANC/autre.pub")" > "$AKB"
+AK_AV="$(somme "$AKB")"; : > "$JOURNAL"
+lancer "$R" "${L3B_TOUT[@]}"
+cas "⭐ la ligne illisible d'une autre clé : arrêt avant tout geste, code 1" test "$CODE:$(wc -l < "$JOURNAL")" = "1:0"
+cas "… authorized_keys intact" test "$(somme "$AKB")" = "$AK_AV"
+sed -i '$d' "$AKB"
+
+printf '# version d après\n' >> "$ATELIER/initramfs-hook-selfrecover"
+lancer "$R" "${L3B_TOUT[@]}" FAUX_MV_REFUSE=/etc/initramfs-tools/hooks/selfrecover
+cas "renommage du hook refusé : arrêt, code 1" code_est 1
+cas "⭐ … aucun fichier de plus que le hook dans hooks/ (update-initramfs l'exécuterait)" \
+  test "$(ls "$R/etc/initramfs-tools/hooks")" = selfrecover
+cas "⭐ … le code de la commande en échec ramené à 1, et dit" dit "échec d'une commande"
+lancer "$R" "${L3B_TOUT[@]}"
+cas "… relancé : le hook neuf posé, TERMINÉ" \
+  test "$CODE:$(cmp -s "$ATELIER/initramfs-hook-selfrecover" "$R/etc/initramfs-tools/hooks/selfrecover" && echo pareil)" = "0:pareil"
+
+# ======================================================================
+echo
+echo "▸ La ligne de crypttab, les fins de ligne, ce qui doit arrêter avant le slot"
+R="$BANC/l3b-ct"; mkdir -p "$R"
+volume "$BANC/l3b-ct.img" bbbbbbbb-banc-0000-0000-00000000000b
+nouvelle_racine "$R" bbbbbbbb-banc-0000-0000-00000000000b
+{ printf '# <target> <source> <key> <options>\nautre_crypt UUID=cccccccc-banc-0000-0000-00000000000c /etc/keys/autre.key luks\n'
+  grep -v '^#' "$R/etc/crypttab"; } > "$BANC/ct"
+cp "$BANC/ct" "$R/etc/crypttab"
+AVANT="$(photo "$R")"
+lancer "$R" ROOT_DEV="$BANC/l3b-ct.img" ROOT_NAME=autre_crypt DROPBEAR=non J_ACCEPTE_SANS_SAUVEGARDE=oui
+cas "⭐ ROOT_NAME qui désigne un autre volume que ROOT_DEV : refus, code 1, rien d'écrit" \
+  test "$CODE:$(photo "$R")" = "1:$AVANT"
+lancer "$R" ROOT_DEV="$BANC/l3b-ct.img" ROOT_NAME= DROPBEAR=non J_ACCEPTE_SANS_SAUVEGARDE=oui
+cas "⭐ ROOT_NAME à deviner, une autre ligne LUKS en tête : la bonne ligne, TERMINÉ" \
+  test "$CODE:$(grep -c '^autre_crypt .*keyscript' "$R/etc/crypttab"):$(grep -c '^racine_crypt .*keyscript=/etc/selfkeyguard/selfrecover-keyscript.sh' "$R/etc/crypttab")" = "0:0:1"
+
+R="$BANC/l3b-fins"; mkdir -p "$R"
+volume "$BANC/fins.img" dddddddd-banc-0000-0000-00000000000d
+volume "$BANC/fins-donnees.img" eeeeeeee-banc-0000-0000-00000000000e
+nouvelle_racine "$R" dddddddd-banc-0000-0000-00000000000d
+for f in etc/crypttab etc/fstab etc/initramfs-tools/initramfs.conf; do
+  printf '%s' "$(cat "$R/$f")" > "$BANC/sans-fin" && cp "$BANC/sans-fin" "$R/$f"
+done
+printf 'e1000e' > "$R/etc/initramfs-tools/modules"
+lancer "$R" ROOT_DEV="$BANC/fins.img" DATA_DEV="$BANC/fins-donnees.img" DROPBEAR=oui SSH_PUBKEY="$BANC/cle.pub" \
+  SHELL_AMORCAGE=ferme NET_MODULE=r8169 J_ACCEPTE_SANS_SAUVEGARDE=oui
+cas "⭐ fichiers sans saut de ligne final : TERMINÉ, code 0" code_est 0
+cas "… la ligne racine de crypttab garde ses quatre colonnes" \
+  test "$(awk '$1 == "racine_crypt" { print NF }' "$R/etc/crypttab")" = 4
+cas "… la ligne / de fstab garde ses six colonnes" test "$(awk '$2 == "/" { print NF }' "$R/etc/fstab")" = 6
+cas "… modules : e1000e et r8169, chacun sur sa ligne" test "$(grep -cx 'e1000e\|r8169' "$R/etc/initramfs-tools/modules")" = 2
+cas "⭐ … modules copié avant d'être modifié" \
+  test "$(find "$R/etc/initramfs-tools" -name 'modules.avant-module.*' | wc -l)" = 1
+cas "… IP=dhcp sur sa propre ligne" grep -qx 'IP=dhcp' "$R/etc/initramfs-tools/initramfs.conf"
+# Sur une racine à elle, posée sans défaut : le cas mesure l'essai du fichier-clé, et
+# non ce qu'un autre cas aurait laissé.
+R="$BANC/l3b-fk"; mkdir -p "$R"
+volume "$BANC/fk.img" 16161616-banc-0000-0000-000000000016
+volume "$BANC/fk-donnees.img" 17171717-banc-0000-0000-000000000017
+nouvelle_racine "$R" 16161616-banc-0000-0000-000000000016
+FK=(ROOT_DEV="$BANC/fk.img" DATA_DEV="$BANC/fk-donnees.img" DROPBEAR=non J_ACCEPTE_SANS_SAUVEGARDE=oui)
+lancer "$R" "${FK[@]}"
+cas "volume secondaire posé : TERMINÉ" code_est 0
+: > "$JOURNAL"
+lancer "$R" "${FK[@]}" FAUX_CS_FAUTE=open:3:fk-donnees
+cas "⭐ essai du fichier-clé en panne (code 3) : arrêt, aucun slot ajouté" test "$CODE:$(journal_n luksAddKey)" = "1:0"
+
+R="$BANC/l3b-code"; mkdir -p "$R"
+volume "$BANC/code.img" ffffffff-banc-0000-0000-00000000000f
+nouvelle_racine "$R" ffffffff-banc-0000-0000-00000000000f
+lancer "$R" ROOT_DEV="$BANC/code.img" DROPBEAR=non J_ACCEPTE_SANS_SAUVEGARDE=oui FAUX_CS_FAUTE=luksAddKey:2
+cas "⭐ luksAddKey refusé (code 2) : install.sh sort en 1, pas en 2" code_est 1
+cas "… et le dit" dit "échec d'une commande (code 2)"
+lancer "//" ROOT_DEV="$BANC/code.img" DROPBEAR=non
+cas "SELFRECOVER_RACINE=// : refusée, code 1" test "$CODE" = 1
+cas "⭐ … elle désigne la vraie racine, et c'est dit" dit "désigne la vraie racine"
+
+R="$BANC/l3b-pre"; mkdir -p "$R"
+volume "$BANC/pre.img" 12121212-banc-0000-0000-000000000012
+nouvelle_racine "$R" 12121212-banc-0000-0000-000000000012
+sed -i 's|^racine_crypt .*|&,keyscript=/lib/cryptsetup/scripts/passdev|' "$R/etc/crypttab"
+: > "$JOURNAL"
+lancer "$R" ROOT_DEV="$BANC/pre.img" DROPBEAR=non J_ACCEPTE_SANS_SAUVEGARDE=oui
+cas "⭐ keyscript étranger sur la ligne racine : arrêt AVANT le slot, code 1" test "$CODE:$(journal_n luksAddKey)" = "1:0"
+cas "… il dit qu'aucun geste n'est fait" dit "aucun geste n'est fait"
+sed -i 's|,keyscript=/lib/cryptsetup/scripts/passdev|,keyfile-size=32|' "$R/etc/crypttab"
+: > "$JOURNAL"
+REPONSES="o n" lancer "$R" ROOT_DEV="$BANC/pre.img" DROPBEAR=non J_ACCEPTE_SANS_SAUVEGARDE=oui
+cas "borne de 32 sous un keyscript hex à poser, « non » : arrêt AVANT le slot, code 1" \
+  test "$CODE:$(journal_n luksAddKey)" = "1:0"
+# Ce qui distingue : la question de la borne est celle qui reçoit le « non », avant
+# tout geste. Sans elle, le « non » tombe sur l'ajout du slot, qui arrête aussi.
+cas "⭐ … le « non » répond à la borne : keyscript et borne ne s'accorderaient pas" dit "ne s'accorderaient pas"
+lancer "$R" ROOT_DEV="$BANC/pre.img" DROPBEAR=non J_ACCEPTE_SANS_SAUVEGARDE=oui
+cas "… « oui » : TERMINÉ, borne alignée sur 64" test "$CODE:$(grep -c 'keyfile-size=64' "$R/etc/crypttab")" = "0:1"
+
+R="$BANC/l3b-ks"; mkdir -p "$R"
+volume "$BANC/ks.img" 13131313-banc-0000-0000-000000000013
+nouvelle_racine "$R" 13131313-banc-0000-0000-000000000013
+mkdir -p "$R/etc/selfkeyguard"
+sed 's/--format hex$/--format raw/' "$MODULE/selfrecover-keyscript.sh" > "$R/etc/selfkeyguard/selfrecover-keyscript.sh"
+chmod 0755 "$R/etc/selfkeyguard/selfrecover-keyscript.sh"
+lancer "$R" ROOT_DEV="$BANC/ks.img" DROPBEAR=non J_ACCEPTE_SANS_SAUVEGARDE=oui PIECES_RETOUCHEES=garder
+cas "⭐ keyscript retouché en raw et gardé : arrêt, code 1" code_est 1
+cas "… crypttab n'est pas touchée" test "$(grep -c 'keyscript=' "$R/etc/crypttab")" = 0
+
+mkdir -p "$BANC/piege/argon2"
+: > "$BANC/piege/argon2/__init__.py"
+printf 'open(%s, "w").write("x")\ndef hash_secret_raw(*a, **k):\n    return b""\n' "'$BANC/piege-execute'" \
+  > "$BANC/piege/argon2/low_level.py"
+( cd "$BANC/piege" && lancer "$BANC/l3b-ks" ROOT_DEV="$BANC/ks.img" DROPBEAR=non -- --verifier )
+cas "⭐ un module argon2 posé dans le répertoire courant n'est pas exécuté" test ! -e "$BANC/piege-execute"
+
+# ======================================================================
+echo
+echo "▸ Un passage à la fois, et un slot qui ne se prouve pas"
+R="$BANC/l3b-verrou"; mkdir -p "$R"
+volume "$BANC/verrou.img" 14141414-banc-0000-0000-000000000014
+nouvelle_racine "$R" 14141414-banc-0000-0000-000000000014
+: > "$JOURNAL"
+( env PATH="$BANC/bin:$PATH" SELFRECOVER_OUTILS="$BANC/bin" SELFRECOVER_RACINE="$R" SELFRECOVER_TMPDIR="$BANC/tmp" \
+    FAUX_JOURNAL="$JOURNAL" FAUX_NOYAU="$KR" ROOT_NAME=racine_crypt ROOT_DEV="$BANC/verrou.img" DROPBEAR=non \
+    J_ACCEPTE_SANS_SAUVEGARDE=oui FAUX_CS_LENT=8 timeout 120 bash "$ATELIER/install.sh" < <(yes o) > "$BANC/verrou-a.out" 2>&1 ) &
+PREMIER=$!
+sleep 3
+lancer "$R" ROOT_DEV="$BANC/verrou.img" DROPBEAR=non J_ACCEPTE_SANS_SAUVEGARDE=oui
+cas "⭐ un second passage pendant le premier : refus, code 1" code_est 1
+cas "… il nomme le verrou" dit "verrou"
+wait "$PREMIER"
+cas "… le premier finit : TERMINÉ, un seul slot ajouté" \
+  test "$(grep -c '=== TERMINÉ' "$BANC/verrou-a.out"):$(journal_n 'luksAddKey verrou')" = "1:1"
+
+SKGX="$BANC/skg-course"; mkdir -p "$SKGX"
+for i in 1 2 3 4 5 6 7 8; do volume "$BANC/course$i.img" "99999999-banc-0000-0000-00000000000$i"; done
+for i in 1 2 3 4 5 6 7 8; do
+  env PATH="$BANC/bin:$PATH" SELFRECOVER_OUTILS="$BANC/bin" \
+    bash "$ATELIER/format-slot.sh" inscrire "$BANC/course$i.img" hex "$SKGX" >/dev/null 2>&1 &
+done
+wait
+cas "⭐ huit inscriptions simultanées au marqueur : huit lignes" test "$(wc -l < "$SKGX/format-slot")" = 8
+
+SKGD="$BANC/skg-divergent"; mkdir -p "$SKGD"
+printf '#!/bin/sh\ncat >/dev/null\nprintf divergent\n' > "$SKGD/selfrecover_derive_c"; chmod +x "$SKGD/selfrecover_derive_c"
+volume "$BANC/enrole3.img" 15151515-banc-0000-0000-000000000015
+slots_de() { echo $(($(wc -l < "$1") - 1)); }
+: > "$JOURNAL"
+SKGE_SAUVE="$SKGE"; SKGE="$SKGD"
+enroler "$BANC/enrole3.img" "phrase de banc"
+cas "⭐ dérivateur de l'amorçage divergent : le slot ajouté est retiré, code 1" \
+  test "$CODE:$(journal_n 'luksAddKey enrole3'):$(journal_n 'luksRemoveKey enrole3'):$(slots_de "$BANC/enrole3.img")" = "1:1:1:1"
+enroler "$BANC/enrole3.img" "phrase de banc"
+cas "… relancé : toujours un seul slot, rien ne s'accumule" test "$(slots_de "$BANC/enrole3.img")" = 1
+SKGE="$SKGE_SAUVE"
+export FAUX_CS_FAUTE=open:3
+enroler "$BANC/enrole3.img" "phrase de banc"
+unset FAUX_CS_FAUTE
+cas "⭐ l'essai refusé pour une autre raison (code 3) : aucun slot ajouté, code 1" \
+  test "$CODE:$(journal_n 'luksAddKey enrole3')" = "1:2"
 
 echo
 if [ "$echec" -eq 0 ]; then

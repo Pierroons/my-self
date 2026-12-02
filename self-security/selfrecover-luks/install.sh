@@ -20,6 +20,33 @@ set -euo pipefail
 
 SELFRECOVER_LUKS_VERSION=0.7.0
 
+# Les paramètres de la pose. Ceux que l'appelant donne se notent AVANT que les défauts
+# ne s'appliquent : une relance reprend les autres de $SKG/installe.conf, où la pose
+# les a écrits. Sans eux, une relance sans SSH_PUBKEY passait un serveur en parcours
+# poste, et un port ou un délai réglés revenaient aux défauts, sous un verdict TERMINÉ.
+PARAMS=(ROOT_DEV ROOT_NAME DATA_DEV DATA_NAME DATA_MOUNT NET_MODULE SSH_PUBKEY DROPBEAR
+        DROPBEAR_PORT ROOTDELAY ENTETE_SAUVEGARDE SEL_SAUVEGARDE)
+DONNES=" "
+for _p in "${PARAMS[@]}"; do
+  if [ -n "${!_p+x}" ]; then DONNES="$DONNES$_p "; fi
+done
+
+# Le contrat des codes de sortie : 0, 1, ou 3 quand le verdict le dit. Sous set -e,
+# une commande en échec ferait sortir avec SON code (2, 127, ou 3 qu'on lirait
+# « incomplet »), sans un mot : le code est ramené à 1, et l'arrêt se dit.
+TMP=""; VERDICT=""; DIT=""
+fin() {
+  local code=$?
+  if [ -n "$TMP" ]; then rm -rf "$TMP"; fi
+  case "$code:$VERDICT:$DIT" in
+    0:*|*:*:oui|3:oui:*) ;;
+    *) printf '\033[31m✗ arrêt sur l'"'"'échec d'"'"'une commande (code %s) : rien n'"'"'est garanti au-delà de la dernière étape affichée. Corrige, puis relance.\033[0m\n' "$code" >&2
+       code=1 ;;
+  esac
+  exit "$code"
+}
+trap fin EXIT
+
 # ============================ À ADAPTER ============================
 ROOT_DEV="${ROOT_DEV:-}"            # OBLIGATOIRE — volume LUKS racine, ex. /dev/nvme0n1p3
 ROOT_NAME="${ROOT_NAME:-}"          # nom mapper du / (auto-détecté depuis crypttab si vide)
@@ -59,22 +86,24 @@ SEL_SAUVEGARDE="${SEL_SAUVEGARDE:-}"         # copie de selfrecover_salt (§13)
 SELFRECOVER_RACINE="${SELFRECOVER_RACINE:-}"
 
 # cryptsetup et update-initramfs vivent dans /sbin, absent du PATH d'un shell non
-# interactif. Ajoutés en FIN : un banc pose ses doublures en tête du PATH.
-export PATH="$PATH:/usr/sbin:/sbin"
+# interactif. Ajoutés en TÊTE : sous `su` sans `-`, le PATH de l'appelant passerait
+# sinon devant eux. Un banc nomme ses doublures par SELFRECOVER_OUTILS, refusée sur la
+# vraie racine (plus bas).
+export PATH="${SELFRECOVER_OUTILS:+$SELFRECOVER_OUTILS:}/usr/sbin:/sbin:$PATH"
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 say()  { printf '\n\033[1;34m=== %s\033[0m\n' "$*"; }
 ok()   { printf '  \033[32m✓\033[0m %s\n' "$*"; }
 warn() { printf '  \033[33m!\033[0m %s\n' "$*"; }
-die()  { printf '\033[31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
+die()  { printf '\033[31m✗ %s\033[0m\n' "$*" >&2; DIT=oui; exit 1; }
 confirm() { read -rp "  → $* [o/N] " r; [ "$r" = o ] || [ "$r" = O ] || die "Annulé."; }
 demander() { read -rp "  → $* [o/N] " r; [ "$r" = o ] || [ "$r" = O ]; }
 
 MODE=faire
 while [ $# -gt 0 ]; do
   case "$1" in
-    --avec-dropbear) DROPBEAR=oui ;;
-    --sans-dropbear) DROPBEAR=non ;;
+    --avec-dropbear) DROPBEAR=oui; DONNES="$DONNES""DROPBEAR " ;;
+    --sans-dropbear) DROPBEAR=non; DONNES="$DONNES""DROPBEAR " ;;
     --verifier) MODE=verifier ;;
     -h|--help)
       printf 'usage: %s [--avec-dropbear|--sans-dropbear] [--verifier]\n' "$0"
@@ -96,11 +125,29 @@ if [ -n "$SELFRECOVER_RACINE" ]; then
   case "$SELFRECOVER_RACINE" in /*) ;; *) die "SELFRECOVER_RACINE doit être un chemin absolu : $SELFRECOVER_RACINE" ;; esac
   [ -d "$SELFRECOVER_RACINE" ] || die "SELFRECOVER_RACINE introuvable : $SELFRECOVER_RACINE"
   RACINE="$(cd "$SELFRECOVER_RACINE" && pwd -P)"
-  [ "$RACINE" != / ] || die "SELFRECOVER_RACINE=/ : pour la vraie racine, laisse-la vide."
+  # -ef et non une comparaison de texte : `pwd -P` rend `//` pour `//`.
+  [ ! "$RACINE" -ef / ] || die "SELFRECOVER_RACINE=$SELFRECOVER_RACINE désigne la vraie racine : pour elle, laisse-la vide."
 fi
+[ -z "${SELFRECOVER_OUTILS:-}" ] || [ -n "$RACINE" ] \
+  || die "SELFRECOVER_OUTILS est une variable de banc : refusée sur la vraie racine."
 
 # Les chemins écrits. Les chemins inscrits restent $SKG/… et /etc/keys/….
 S="$RACINE$SKG"
+
+# Les paramètres que l'appelant ne donne pas sont repris de la pose précédente ; un
+# paramètre donné l'emporte, et un écart avec la pose se dit.
+CONF="$S/installe.conf"
+if [ -f "$CONF" ]; then
+  REPRIS=""
+  while IFS=$'\t' read -r _k _v; do
+    case " ${PARAMS[*]} " in *" $_k "*) ;; *) continue ;; esac
+    case "$DONNES" in
+      *" $_k "*) [ "${!_k}" = "$_v" ] || warn "$_k=${!_k} donné ; la pose précédente disait « $_v »" ;;
+      *) printf -v "$_k" '%s' "$_v"; REPRIS="$REPRIS $_k" ;;
+    esac
+  done < "$CONF"
+  [ -z "$REPRIS" ] || ok "repris de la pose précédente ($SKG/installe.conf) :$REPRIS"
+fi
 CT="$RACINE/etc/crypttab"
 FT="$RACINE/etc/fstab"
 ITC="$RACINE/etc/initramfs-tools"
@@ -158,7 +205,10 @@ fi
 _PY="${PYTHON:-python3}"
 command -v "$_PY" >/dev/null \
   || die "$_PY absent (apt install python3) — l'étape 4 en dépend."
-"$_PY" -c 'from argon2.low_level import hash_secret_raw' 2>/dev/null \
+# -I : ni le répertoire courant, ni PYTHONPATH, ni le site de l'utilisateur. Avec -c,
+# le répertoire courant passe en tête des modules : un argon2/ posé là s'exécuterait
+# en root.
+"$_PY" -I -c 'from argon2.low_level import hash_secret_raw' 2>/dev/null \
   || die "module python argon2 absent ou incomplet (apt install python3-argon2) — l'étape 4 en dépend."
 case "$DROPBEAR" in
   oui)
@@ -171,6 +221,12 @@ case "$DROPBEAR" in
     # vaut choix du parcours poste, et non erreur de configuration à faire mourir.
     if dpkg -s dropbear-initramfs >/dev/null 2>&1 && [ -n "$SSH_PUBKEY" ] && [ -f "$SSH_PUBKEY" ]; then
       DROPBEAR=oui
+    elif dpkg -s dropbear-initramfs >/dev/null 2>&1 && [ -s "$AK" ]; then
+      # Un serveur déjà posé, relancé sans sa clé : le parcours poste ne jugerait plus
+      # rien de l'étape 6, alors que l'image embarque dropbear et ce fichier.
+      die "dropbear-initramfs est installé et /etc/dropbear/initramfs/authorized_keys porte une clé, mais SSH_PUBKEY manque.
+     Redonne SSH_PUBKEY (parcours serveur), ou DROPBEAR=non pour le parcours poste — l'image embarquera
+     quand même dropbear et ce fichier tant que dropbear-initramfs reste installé."
     else
       DROPBEAR=non
       warn "parcours poste : pas d'accès SSH au boot (dropbear-initramfs ou SSH_PUBKEY manquant)."
@@ -187,13 +243,38 @@ case "$PIECES_RETOUCHEES" in
   demander|garder|remplacer) ;;
   *) die "PIECES_RETOUCHEES invalide : $PIECES_RETOUCHEES (demander|garder|remplacer)" ;;
 esac
-# auto-détection ROOT_NAME depuis crypttab
+# La ligne de crypttab qui porte le keyscript doit désigner ROOT_DEV : posé sur la
+# ligne d'un autre volume, le keyscript demande au démarrage une phrase qu'aucun slot
+# de ce volume n'ouvre, et la borne tronque sa clé.
+designe() {  # designe <source crypttab> <volume> : 0 oui, 1 non, 2 forme non lue
+  local src="$1" u
+  case "$src" in
+    UUID=*) u="$(cryptsetup luksUUID "$2" 2>/dev/null)" || return 2
+            [ "${src#UUID=}" = "$u" ] ;;
+    PARTUUID=*) [ "$(readlink -f "/dev/disk/by-partuuid/${src#PARTUUID=}")" = "$(readlink -f "$2")" ] ;;
+    LABEL=*)    [ "$(readlink -f "/dev/disk/by-label/${src#LABEL=}")" = "$(readlink -f "$2")" ] ;;
+    /*)         [ "$(readlink -f "$src")" = "$(readlink -f "$2")" ] ;;
+    *) return 2 ;;
+  esac
+}
 if [ -z "$ROOT_NAME" ]; then
-  ROOT_NAME="$(awk '$0!~/^#/ && $2!~/noauto/ && $4~/x-initrd.attach|luks/ {print $1; exit}' "$CT" 2>/dev/null || true)"
-  [ -n "$ROOT_NAME" ] || die "ROOT_NAME introuvable — définis-le manuellement."
+  while read -r _n _src _; do
+    _e=0; designe "$_src" "$ROOT_DEV" || _e=$?
+    if [ "$_e" = 0 ]; then ROOT_NAME="$_n"; break; fi
+  done < <(awk '$0 !~ /^[[:space:]]*#/ && NF >= 2 { print $1, $2 }' "$CT" 2>/dev/null || true)
+  [ -n "$ROOT_NAME" ] || die "aucune ligne de /etc/crypttab ne désigne $ROOT_DEV — définis ROOT_NAME, ou corrige crypttab."
+else
+  _l="$(n="$ROOT_NAME" awk '$0 !~ /^[[:space:]]*#/ && $1 == ENVIRON["n"] { print $2; exit }' "$CT" 2>/dev/null || true)"
+  if [ -n "$_l" ]; then
+    _e=0; designe "$_l" "$ROOT_DEV" || _e=$?
+    case "$_e" in
+      1) die "la ligne $ROOT_NAME de /etc/crypttab désigne « $_l », pas $ROOT_DEV : corrige ROOT_DEV ou ROOT_NAME." ;;
+      2) die "la ligne $ROOT_NAME de /etc/crypttab désigne « $_l », une forme que ce script ne sait pas rapporter à $ROOT_DEV (UUID=, PARTUUID=, LABEL= ou un chemin)." ;;
+    esac
+  fi
 fi
 
-TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+TMP="$(mktemp -d)"   # effacé par fin(), à la sortie
 # Le dérivateur se compile à l'écart, dans les deux modes : le binaire installé se
 # juge en le comparant à celui que le source donne aujourd'hui.
 cc -O2 -Wall -o "$TMP/selfrecover_derive" "$HERE/selfrecover_derive.c" -l:libargon2.so.1 \
@@ -227,11 +308,24 @@ cc -O2 -Wall -o "$TMP/selfrecover_derive" "$HERE/selfrecover_derive.c" -l:libarg
 # l'ajout du slot, une réponse invalide laissait la machine à moitié configurée.
 # Un choix déjà fait se lit dans l'état et ne se repose pas : chaque clé bornée
 # (fermé), ou le renoncement inscrit (ouvert).
+# Le choix du shell d'amorçage se journalise à chaque changement, et le DERNIER fait
+# foi : un « laissé ouvert » ancien ne vaut plus après une fermeture.
+dernier_choix_shell() {
+  awk 'match($0, /shell-amorcage-(laisse-ouvert|ferme)/) { d = substr($0, RSTART, RLENGTH) } END { print d }' \
+    "$S/renoncements.log" 2>/dev/null || true
+}
+inscrire_choix_shell() {  # inscrire_choix_shell laisse-ouvert|ferme
+  [ "$(dernier_choix_shell)" != "shell-amorcage-$1" ] || return 0
+  install -d -m 0755 "$S"
+  printf '%s\t%s\n' "$(date -Is)" "shell-amorcage-$1" >> "$S/renoncements.log"
+}
 choix_shell_etabli() {
   if [ -s "$AK" ] && ! grep -qE "$CLE_NUE" "$AK" && grep -qF "command=\"$SKG/selfrecover-secours.sh\"" "$AK"; then
     echo ferme
-  elif grep -q 'shell-amorcage-laisse-ouvert' "$S/renoncements.log" 2>/dev/null; then
+  elif [ "$(dernier_choix_shell)" = shell-amorcage-laisse-ouvert ]; then
     echo ouvert
+  elif [ "$(dernier_choix_shell)" = shell-amorcage-ferme ]; then
+    echo ferme
   fi
 }
 REP_SHELL=""
@@ -273,9 +367,32 @@ copie_datee() {  # copie_datee <fichier> <motif>
   COPIES+=("${c#"$RACINE"}")
 }
 # Écrit à côté puis renomme : une coupure ne laisse jamais un fichier à moitié écrit.
+# Le fichier d'attente est caché : update-initramfs ne liste pas les noms en point
+# dans hooks/, et run-parts ne lance aucun nom à point. Un `selfrecover.nouveau` laissé
+# par un renommage en échec, lui, tournerait à chaque régénération.
 remplacer() {  # remplacer <destination> <contenu> <mode>
-  install -m "$3" "$2" "$1.nouveau"
-  mv "$1.nouveau" "$1"
+  local t; t="$(dirname "$1")/.$(basename "$1").nouveau"
+  install -m "$3" "$2" "$t"
+  mv "$t" "$1"
+}
+# Ajoute une ligne en fin de fichier. Un fichier dont la dernière ligne n'a pas de
+# saut de ligne la verrait collée à la nôtre : la ligne de la racine dans crypttab ou
+# fstab, ou le module réseau d'avant dans modules.
+ajouter_ligne() {  # ajouter_ligne <fichier> <ligne>
+  if [ -s "$1" ] && [ -n "$(tail -c 1 "$1")" ]; then printf '\n' >> "$1"; fi
+  printf '%s\n' "$2" >> "$1"
+}
+# La valeur qu'un fichier sourcé au démarrage laisse à une variable : la DERNIÈRE
+# affectation, sur l'ensemble des fichiers dans l'ordre donné, guillemets ôtés.
+valeur_effective() {  # valeur_effective <variable> <fichier>...
+  local v="$1"; shift
+  awk -v v="$v" '
+    $0 ~ "^[[:space:]]*(export[[:space:]]+)?" v "=" { l = $0; vu = 1 }
+    END { if (!vu) exit 1
+          sub("^[[:space:]]*(export[[:space:]]+)?" v "=", "", l)
+          sub(/[[:space:]]+$/, "", l)
+          if (l ~ /^".*"$/ || l ~ /^\047.*\047$/) l = substr(l, 2, length(l) - 2)
+          print l }' "$@" 2>/dev/null
 }
 
 # --- Les pièces livrées : ce que la pose a relevé, et ce que le dépôt a porté ---
@@ -338,6 +455,7 @@ poser_piece() {
   esac
   install -d -m 0755 "$(dirname "$dst")"
   remplacer "$dst" "$src" 0755
+  ecrire_manifeste
 }
 # Ce qui reste d'une pièce, pour RAISON ; vide si elle est à jour.
 reste_piece() {  # reste_piece <voie>
@@ -372,6 +490,7 @@ faire_binaire() {
   install -d -m 0755 "$S"
   if [ -e "$S/selfrecover_derive_c" ]; then copie_filet "$S/selfrecover_derive_c"; fi
   remplacer "$S/selfrecover_derive_c" "$TMP/selfrecover_derive" 0755
+  ecrire_manifeste
 }
 
 # ---------- 2. Sel de déploiement ----------
@@ -540,7 +659,14 @@ etat_keyscript() {
 faire_keyscript() {
   GARDEES=""
   poser_piece "$HERE/selfrecover-keyscript.sh" "$S/selfrecover-keyscript.sh" "$KS_INSCRIT"
-  if [ -n "$GARDEES" ]; then LAISSE="retouché à la main, gardé"; fi
+  [ -n "$GARDEES" ] || return 0
+  # Gardé, c'est LUI que crypttab nommera et sur lui que la borne s'alignera : son
+  # format se juge contre le slot enrôlé, comme celui du dépôt l'a été plus haut.
+  bash "$HERE/format-slot.sh" verifier "$ROOT_DEV" "$S/selfrecover-keyscript.sh" "$S" "$CT" > "$TMP/format-garde.txt" 2>&1 \
+    || die "le keyscript retouché et gardé ne va pas avec le slot enrôlé — crypttab n'est pas touchée :
+$(sans_couleur < "$TMP/format-garde.txt" | sed 's/^/     /')
+     Fais-le remplacer (réponds o, ou PIECES_RETOUCHEES=remplacer), puis relance."
+  LAISSE="retouché à la main, gardé"
 }
 
 etat_crypttab() {
@@ -603,7 +729,8 @@ faire_borne() {
       fi ;;
     1)
       # Différente : la prochaine image tronquerait la clé.
-      demander "Corriger keyfile-size en $taille sur la ligne $ROOT_NAME (longueur de la clé du keyscript) ?" \
+      [ "${BORNE_ACCORDEE:-}" = oui ] \
+        || demander "Corriger keyfile-size en $taille sur la ligne $ROOT_NAME (longueur de la clé du keyscript) ?" \
         || die "Borne NON alignée sur $ROOT_NAME : la prochaine image n'ouvrira pas la racine par la
      passphrase Recover, et le garde-fou refusera chaque image tant que la borne reste
      fausse. Correction : bash '$HERE/format-slot.sh' borne $ROOT_NAME $KS_INSCRIT /etc/crypttab --ecrire" ;;
@@ -616,27 +743,40 @@ faire_borne() {
 # ---------- 6. Accès distant au boot (dropbear) + délai d'attente ----------
 # Une adresse déjà choisie (IP fixe, interface nommée) est gardée : la remplacer par
 # dhcp rendait la machine injoignable à l'adresse que l'opérateur connaît.
+# Le démarrage source initramfs.conf puis chaque fichier de conf.d/ : la dernière
+# affectation d'IP gagne, guillemets ôtés. C'est elle qui se juge, pas la première.
+FICHIERS_IP=()
+fichiers_ip() {
+  local f
+  FICHIERS_IP=("$ITC/initramfs.conf")
+  for f in "$ITC"/conf.d/*; do if [ -f "$f" ]; then FICHIERS_IP+=("$f"); fi; done
+}
 etat_ip() {
-  local l
+  local v
   [ -f "$ITC/initramfs.conf" ] || { RAISON="/etc/initramfs-tools/initramfs.conf absent (initramfs-tools ?)"; return 2; }
-  l="$(grep -m1 '^IP=' "$ITC/initramfs.conf" || true)"
-  [ -n "$l" ] || { RAISON="aucune ligne IP= : le réseau ne se lève pas au démarrage"; return 1; }
-  case "${l#IP=}" in
-    none|off) RAISON="$l : le réseau ne se lève pas au démarrage, dropbear serait injoignable. Ligne gardée — corrige-la toi-même."; return 1 ;;
+  fichiers_ip
+  v="$(valeur_effective IP "${FICHIERS_IP[@]}")" \
+    || { RAISON="aucune ligne IP= : le réseau ne se lève pas au démarrage"; return 1; }
+  case "$v" in
+    none|off|"") RAISON="IP=$v (la dernière affectation, celle que lit le démarrage) : le réseau ne se lève pas, dropbear serait injoignable. Ligne gardée — corrige-la toi-même."; return 1 ;;
   esac
-  RAISON="$l, gardée"; return 0
+  RAISON="IP=$v, gardée"; return 0
 }
 faire_ip() {
-  if grep -q '^IP=' "$ITC/initramfs.conf"; then LAISSE="$RAISON"; return 0; fi
+  fichiers_ip
+  if valeur_effective IP "${FICHIERS_IP[@]}" >/dev/null; then LAISSE="$RAISON"; return 0; fi
   copie_datee "$ITC/initramfs.conf" ip
-  echo 'IP=dhcp' >> "$ITC/initramfs.conf"
+  ajouter_ligne "$ITC/initramfs.conf" 'IP=dhcp'
 }
 
 etat_module() {
   grep -qx -- "$NET_MODULE" "$ITC/modules" 2>/dev/null && return 0
   RAISON="$NET_MODULE absent de /etc/initramfs-tools/modules"; return 1
 }
-faire_module() { echo "$NET_MODULE" >> "$ITC/modules"; }
+faire_module() {
+  if [ -e "$ITC/modules" ]; then copie_datee "$ITC/modules" module; fi
+  ajouter_ligne "$ITC/modules" "$NET_MODULE"
+}
 
 # Le fichier que l'étape doit laisser (cle-amorcage.sh fusionner, qui sait où mettre
 # l'espace) : chaque ligne en place gardée, la clé de SSH_PUBKEY ajoutée si elle
@@ -647,13 +787,36 @@ cle_voulue() {
   if [ "$REP_SHELL" = ferme ]; then options=("$SR_OPTS"); fi
   bash "$HERE/cle-amorcage.sh" fusionner "$AK" "$SSH_PUBKEY" "${options[@]}" > "$TMP/ak.voulu" 2> "$TMP/ak.bilan"
 }
+# Shell fermé : chaque clé est bornée sur le script de secours. Une clé bornée sur une
+# autre commande (cryptroot-unlock, /bin/sh) n'est pas réécrite : elle se signale, et
+# l'opérateur peut la garder par un choix inscrit, une ligne par clé.
+ailleurs_non_inscrites() {  # sur la sortie : empreinte<TAB>commande, pour chaque clé non inscrite
+  local e c
+  [ "$REP_SHELL" = ferme ] || return 0
+  bash "$HERE/cle-amorcage.sh" bornees-ailleurs "$TMP/ak.voulu" "$SR_OPTS" 2>/dev/null \
+    | while IFS=$'\t' read -r e c; do
+        renonce "cle-bornee-ailleurs:$e" || printf '%s\t%s\n' "$e" "$c"
+      done
+}
 etat_cle() {
+  local ailleurs
   [ -n "$REP_SHELL" ] || { RAISON="le choix du shell d'amorçage n'est pas fait (SHELL_AMORCAGE=ferme|ouvert)"; return 1; }
   cle_voulue || { RAISON="$(sans_couleur < "$TMP/ak.bilan")"; return 2; }
+  # Le juge relit le fichier comme le geste le relira : une ligne illisible gardée
+  # telle quelle ne se dit pas « en place » pour être refusée au moment d'écrire.
+  if ! bash "$HERE/cle-amorcage.sh" verifier "$TMP/ak.voulu" > "$TMP/ak.relu" 2>&1; then
+    RAISON="$(sans_couleur < "$TMP/ak.relu") — corrige authorized_keys toi-même, puis relance"; return 2
+  fi
   [ -e "$AK" ] || { RAISON="absente"; return 1; }
   cmp -s "$TMP/ak.voulu" "$AK" || { RAISON="à compléter : $(cat "$TMP/ak.bilan") (shell $REP_SHELL)"; return 1; }
-  if [ "$REP_SHELL" = ouvert ] && ! renonce shell-amorcage-laisse-ouvert; then
-    RAISON="shell laissé ouvert sans que le choix soit inscrit"; return 1
+  case "$REP_SHELL:$(dernier_choix_shell)" in
+    ouvert:shell-amorcage-laisse-ouvert|ferme:shell-amorcage-ferme) ;;
+    ouvert:*) RAISON="shell laissé ouvert sans que le choix soit inscrit"; return 1 ;;
+    ferme:*)  RAISON="shell fermé, mais le journal ne l'inscrit pas (un « laissé ouvert » plus ancien y fait encore foi)"; return 1 ;;
+  esac
+  ailleurs="$(ailleurs_non_inscrites)"
+  if [ -n "$ailleurs" ]; then
+    RAISON="clé(s) bornée(s) sur une autre commande que le secours : $(cut -f2 <<<"$ailleurs" | paste -sd, -)"; return 1
   fi
   RAISON="shell d'amorçage $( [ "$REP_SHELL" = ferme ] && echo FERMÉ || echo 'LAISSÉ OUVERT (choix inscrit)')"
   return 0
@@ -677,24 +840,44 @@ faire_cle() {
   if [ "$REP_SHELL" = ferme ]; then bornees=(--toutes-bornees); fi
   bash "$HERE/cle-amorcage.sh" verifier "$TMP/ak.voulu" "${bornees[@]}" \
     || die "clé d'amorçage refusée après la fusion — fichier laissé intact."
-  if [ -e "$AK" ]; then copie_datee "$AK" cle; fi
-  remplacer "$AK" "$TMP/ak.voulu" 0600
-  ok "clé d'amorçage : $(cat "$TMP/ak.bilan"), les autres lignes gardées"
+  if ! cmp -s "$TMP/ak.voulu" "$AK" 2>/dev/null; then
+    if [ -e "$AK" ]; then copie_datee "$AK" cle; fi
+    remplacer "$AK" "$TMP/ak.voulu" 0600
+    ok "clé d'amorçage : $(cat "$TMP/ak.bilan"), les autres lignes gardées"
+  fi
   if [ "$REP_SHELL" = ferme ]; then
-    ok "shell d'amorçage FERMÉ — chaque clé bornée sur selfrecover-secours.sh ou sur sa propre commande"
+    inscrire_choix_shell ferme
+    ok "shell d'amorçage FERMÉ — chaque clé bornée sur selfrecover-secours.sh"
     ok "les deux passphrases restent utilisables à distance (menu à la connexion)"
+    local e c gardees=""
+    # La liste arrive par le descripteur 3 : la question lit l'entrée standard.
+    while IFS=$'\t' read -r e c <&3; do
+      [ -n "$e" ] || continue
+      if demander "La clé $e est bornée sur « $c », pas sur le script de secours. La garder telle quelle (choix inscrit) ?"; then
+        renoncer "cle-bornee-ailleurs:$e"
+      else
+        gardees="$gardees $e"
+      fi
+    done 3<<<"$(ailleurs_non_inscrites)"
+    if [ -n "$gardees" ]; then LAISSE="clé(s) bornée(s) sur une autre commande, non inscrites :$gardees — borne-les sur le secours, ou garde-les par la question"; fi
   else
+    inscrire_choix_shell laisse-ouvert
     warn "shell d'amorçage LAISSÉ OUVERT — choix de l'opérateur, inscrit au journal"
     warn "qui détient cette clé peut modifier /boot et capturer la passphrase"
-    renoncer shell-amorcage-laisse-ouvert
   fi
 }
 
-# Seule la ligne DROPBEAR_OPTIONS est la nôtre ; le reste du fichier est gardé.
-DB_OPTIONS="DROPBEAR_OPTIONS=\"-p $DROPBEAR_PORT -s -j -k -I 300\""
+# Seule la ligne DROPBEAR_OPTIONS est la nôtre ; le reste du fichier est gardé. Le
+# fichier est sourcé au démarrage : c'est la DERNIÈRE affectation qui se juge, une ligne
+# plus bas que la nôtre la remplacerait.
+DB_VALEUR="-p $DROPBEAR_PORT -s -j -k -I 300"
+DB_OPTIONS="DROPBEAR_OPTIONS=\"$DB_VALEUR\""
 etat_dropbear_conf() {
-  grep -qxF -- "$DB_OPTIONS" "$DBI/dropbear.conf" 2>/dev/null && return 0
-  RAISON="$DB_OPTIONS absent de /etc/dropbear/initramfs/dropbear.conf"; return 1
+  local v
+  v="$(valeur_effective DROPBEAR_OPTIONS "$DBI/dropbear.conf")" \
+    || { RAISON="$DB_OPTIONS absent de /etc/dropbear/initramfs/dropbear.conf"; return 1; }
+  [ "$v" = "$DB_VALEUR" ] && return 0
+  RAISON="DROPBEAR_OPTIONS vaut « $v » au démarrage (la dernière affectation), et non « $DB_VALEUR »"; return 1
 }
 faire_dropbear_conf() {
   install -d -m 0755 "$DBI"
@@ -768,10 +951,16 @@ etat_rootdelay() {
   porteur_rootdelay
   case "$PORTEUR" in
     grub)
-      grep -qw "rootdelay=$ROOTDELAY" "$g" || { RAISON="rootdelay=$ROOTDELAY absent de /etc/default/grub"; return 1; }
+      # Ce qui se juge, c'est la ligne du noyau que GRUB rendra : la première entrée de
+      # grub.cfg. Un fichier de /etc/default/grub.d/, lu après, peut redéfinir la ligne.
+      grep -qw "rootdelay=$ROOTDELAY" <<<"$(valeur_effective GRUB_CMDLINE_LINUX_DEFAULT "$g") $(valeur_effective GRUB_CMDLINE_LINUX "$g")" \
+        || { RAISON="rootdelay=$ROOTDELAY absent de GRUB_CMDLINE_LINUX_DEFAULT dans /etc/default/grub"; return 1; }
       { [ -f "$cfg" ] && ! [ "$g" -nt "$cfg" ]; } \
         || { RAISON="/etc/default/grub est plus récent que grub.cfg : update-grub reste à lancer"; return 1; }
-      RAISON="rootdelay=$ROOTDELAY (GRUB)"; return 0 ;;
+      grep -qw "rootdelay=$ROOTDELAY" <<<"$(awk '$1 == "linux" { print; exit }' "$cfg")" \
+        || { RAISON="rootdelay=$ROOTDELAY est dans /etc/default/grub mais pas sur la ligne du noyau de grub.cfg :
+     un fichier de /etc/default/grub.d/ redéfinit-il GRUB_CMDLINE_LINUX_DEFAULT ? Pose rootdelay=$ROOTDELAY là, puis update-grub."; return 2; }
+      RAISON="rootdelay=$ROOTDELAY sur la ligne du noyau de grub.cfg"; return 0 ;;
     rpi)
       grep -qw "rootdelay=$ROOTDELAY" "$rxc" 2>/dev/null \
         || { RAISON="rootdelay=$ROOTDELAY absent de /etc/default/raspi-extra-cmdline"; return 1; }
@@ -790,12 +979,16 @@ etat_rootdelay() {
 faire_rootdelay() {
   local g="$RACINE/etc/default/grub" rxc="$RACINE/etc/default/raspi-extra-cmdline" sortie extra
   if [ "$PORTEUR" = grub ]; then
-    if ! grep -qw "rootdelay=$ROOTDELAY" "$g"; then
+    # La valeur effective, pas un mot du fichier : un rootdelay= dans un commentaire
+    # ne compte pas.
+    if ! grep -qw "rootdelay=$ROOTDELAY" <<<"$(valeur_effective GRUB_CMDLINE_LINUX_DEFAULT "$g")"; then
       copie_datee "$g" rootdelay
-      if grep -q 'rootdelay=' "$g"; then
-        sed -i "s/rootdelay=[0-9]*/rootdelay=$ROOTDELAY/g" "$g"
-      else
+      if grep -qE '(^|[[:space:]])rootdelay=' <<<"$(valeur_effective GRUB_CMDLINE_LINUX_DEFAULT "$g")"; then
+        sed -i "/^[[:space:]]*#/! s/rootdelay=[0-9]*/rootdelay=$ROOTDELAY/g" "$g"
+      elif grep -q '^GRUB_CMDLINE_LINUX_DEFAULT=' "$g"; then
         sed -i "s/^GRUB_CMDLINE_LINUX_DEFAULT=\"\(.*\)\"\$/GRUB_CMDLINE_LINUX_DEFAULT=\"\1 rootdelay=$ROOTDELAY\"/" "$g"
+      else
+        ajouter_ligne "$g" "GRUB_CMDLINE_LINUX_DEFAULT=\"rootdelay=$ROOTDELAY\""
       fi
     fi
     # `update-grub >/dev/null 2>&1 && ok` fait sortir le script sans un mot sous
@@ -838,7 +1031,18 @@ etat_fichier_cle() {
     || { RAISON="$KF n'ouvre pas $DATA_DEV"; return 1; }
   return 0
 }
+# Un slot ne s'ajoute que si l'essai répond « mauvaise clé » (code 2 de cryptsetup) :
+# tout autre refus ajoutait un slot de plus à chaque relance.
 faire_fichier_cle() {
+  local rc=0
+  if [ -s "$KF_ECRIT" ]; then
+    cryptsetup open --test-passphrase --key-file "$KF_ECRIT" "$DATA_DEV" >/dev/null 2>&1 || rc=$?
+    case "$rc" in
+      0) return 0 ;;
+      2) ;;
+      *) die "cryptsetup refuse d'éprouver $KF sur $DATA_DEV (code $rc) pour une autre raison qu'une mauvaise clé : aucun slot n'est ajouté." ;;
+    esac
+  fi
   confirm "Ajouter $KF comme slot sur $DATA_DEV (passphrase existante demandée) ?"
   install -d -m 0700 "$(dirname "$KF_ECRIT")"
   if [ ! -s "$KF_ECRIT" ]; then
@@ -865,9 +1069,13 @@ etat_crypttab_donnees() {
   return 1
 }
 faire_crypttab_donnees() {
+  local u
   if [ -n "$(ligne_crypttab "$DATA_NAME")" ]; then LAISSE="$RAISON"; return 0; fi
+  # Lu avant d'écrire : une ligne posée avec un UUID vide ne serait plus jamais corrigée.
+  u="$(cryptsetup luksUUID "$DATA_DEV" 2>/dev/null)" && [ -n "$u" ] \
+    || die "UUID de $DATA_DEV illisible : la ligne $DATA_NAME n'est pas écrite."
   copie_datee "$CT" donnees
-  printf '%s UUID=%s %s luks,nofail\n' "$DATA_NAME" "$(cryptsetup luksUUID "$DATA_DEV")" "$KF" >> "$CT"
+  ajouter_ligne "$CT" "$DATA_NAME UUID=$u $KF luks,nofail"
 }
 
 etat_fstab_donnees() {
@@ -885,7 +1093,7 @@ faire_fstab_donnees() {
   l="$(d="/dev/mapper/$DATA_NAME" m="$DATA_MOUNT" awk '$0 !~ /^[[:space:]]*#/ && ($1 == ENVIRON["d"] || $2 == ENVIRON["m"]) { print; exit }' "$FT" 2>/dev/null)"
   if [ -n "$l" ]; then LAISSE="$RAISON"; return 0; fi
   copie_datee "$FT" donnees
-  printf '/dev/mapper/%s %s ext4 defaults,nofail 0 2\n' "$DATA_NAME" "$DATA_MOUNT" >> "$FT"
+  ajouter_ligne "$FT" "/dev/mapper/$DATA_NAME $DATA_MOUNT ext4 defaults,nofail 0 2"
   warn "fstab : ext4 supposé pour /dev/mapper/$DATA_NAME — corrige le type s'il diffère (nofail : pas bloquant)."
 }
 
@@ -966,13 +1174,39 @@ etat_manifeste() {
   cmp -s "$TMP/manifeste" "$MANIFESTE" 2>/dev/null && return 0
   RAISON="$SKG/installe.sha256 absent ou en retard sur les pièces posées"; return 1
 }
-faire_manifeste() {
+# Réécrit après chaque pièce posée, et non à la seule dernière étape : une
+# installation arrêtée en chemin laisserait sinon des pièces 0.7.0 sans leur somme,
+# que la version suivante dirait retouchées.
+ecrire_manifeste() {
+  manifeste_voulu
   install -d -m 0755 "$S"
   remplacer "$MANIFESTE" "$TMP/manifeste" 0644
+}
+faire_manifeste() { ecrire_manifeste; }
+
+# ---------- 0 bis. Paramètres de la pose ----------
+# Relus par la relance (en tête du script) : la relance n'a pas à les redonner.
+parametres_voulus() {
+  local p
+  { printf '# Paramètres de la pose SelfRecover-LUKS, relus par install.sh à la relance.\n'
+    printf '# Un paramètre donné à la relance l emporte. Une ligne : le nom, une tabulation, la valeur.\n'
+    for p in "${PARAMS[@]}"; do printf '%s\t%s\n' "$p" "${!p}"; done
+  } > "$TMP/installe.conf"
+}
+etat_parametres() {
+  parametres_voulus
+  cmp -s "$TMP/installe.conf" "$CONF" 2>/dev/null && return 0
+  RAISON="$SKG/installe.conf absent, ou différent des paramètres de cette exécution"; return 1
+}
+faire_parametres() {
+  install -d -m 0755 "$S"
+  if [ -e "$CONF" ]; then copie_datee "$CONF" parametres; fi
+  remplacer "$CONF" "$TMP/installe.conf" 0600
 }
 
 # ======================== le parcours ========================
 ETAPES=(
+  "parametres|0 bis. Paramètres de la pose ($SKG/installe.conf)"
   "binaire|1. Dérivateur de l'amorçage ($SKG/selfrecover_derive_c)"
   "sel|2. Sel de déploiement"
   "pieces|3. Pièces livrées : garde-fou, format-slot, secours, hook initramfs"
@@ -1043,6 +1277,38 @@ etape() {
      Les étapes suivantes en dépendent : arrêt. Corrige, puis relance."
 }
 
+if [ "$MODE" = faire ]; then
+  # Un passage à la fois : deux passages concurrents ajoutaient chacun leur slot.
+  install -d -m 0755 "$S"
+  exec 9> "$S/.installe.verrou"
+  flock -n 9 || die "une autre exécution d'install.sh tient le verrou ($SKG/.installe.verrou) : attends qu'elle finisse, puis relance."
+  # Ce qui ne peut pas se juger se dit AVANT le premier geste : découvert à l'étape 5
+  # ou 6, il arrêtait l'installation après l'ajout du slot.
+  PREALABLES=" crypttab cle ip rootdelay slot_racine slot_donnees "
+  INJUGEABLES=()
+  for _e in "${ETAPES[@]}"; do
+    case "$PREALABLES" in *" ${_e%%|*} "*) ;; *) continue ;; esac
+    RAISON=""; _r=0
+    "etat_${_e%%|*}" || _r=$?
+    [ "$_r" != 2 ] || INJUGEABLES+=("${_e#*|} — $RAISON")
+  done
+  if [ ${#INJUGEABLES[@]} -gt 0 ]; then
+    say "Ce qui ne peut pas se juger — aucun geste n'est fait"
+    printf '  • %s\n' "${INJUGEABLES[@]}"
+    die "corrige ces points, puis relance."
+  fi
+  # Une borne qui ne va pas avec la clé du keyscript à poser (une machine qui change de
+  # format) : la question se pose ici. Posée après le remplacement du keyscript, un
+  # « non » laissait un keyscript et une borne qui ne vont pas ensemble.
+  _rb=0
+  bash "$HERE/format-slot.sh" borne "$ROOT_NAME" "$HERE/selfrecover-keyscript.sh" "$CT" >/dev/null 2>&1 || _rb=$?
+  if [ "$_rb" = 1 ]; then
+    demander "La borne keyfile-size de la ligne $ROOT_NAME ne va pas avec la clé du keyscript à poser : la corriger en $(bash "$HERE/format-slot.sh" taille "$HERE/selfrecover-keyscript.sh") quand il sera posé ?" \
+      || die "Rien n'est fait : le keyscript posé et la borne laissée ne s'accorderaient pas, et la prochaine image n'ouvrirait pas la racine par la passphrase Recover."
+    BORNE_ACCORDEE=oui
+  fi
+fi
+
 [ "$MODE" = verifier ] && say "Ce qui est en place, et ce qui reste (rien n'est écrit)"
 for _e in "${ETAPES[@]}"; do
   etape "${_e%%|*}" "${_e#*|}"
@@ -1055,6 +1321,7 @@ if [ "$MODE" = verifier ]; then
   fi
   say "Il reste ${#RESTE[@]} point(s) — install.sh les fera, et seulement eux"
   printf '  • %s\n' "${RESTE[@]}"
+  VERDICT=oui
   exit 3
 fi
 
@@ -1071,7 +1338,14 @@ done
 
 if [ "$NB_GESTES" -gt 0 ]; then
   say "Ce que cette exécution a fait — à faire MAINTENANT"
-  if [ "$DROPBEAR" = oui ]; then
+  if [ ${#BILAN[@]} -gt 0 ]; then
+    # Le test de redémarrage ne s'annonce que sur une installation TERMINÉE : à côté
+    # d'un « NE PAS redémarrer », il désignait le mauvais geste.
+cat <<EOF
+  1) NE REDÉMARRE PAS pour tester : l'installation est INCOMPLÈTE (liste plus bas).
+     Corrige ce qui reste, relance install.sh, et teste par redémarrage quand il dit TERMINÉ.
+EOF
+  elif [ "$DROPBEAR" = oui ]; then
 cat <<EOF
   1) TESTER par redémarrage AVANT de te fier au système :
        reboot ; puis depuis un autre poste, dès que le port $DROPBEAR_PORT répond :
@@ -1117,4 +1391,5 @@ fi
 say "INCOMPLET — ${#BILAN[@]} point(s) restent"
 printf '  • %s\n' "${BILAN[@]}"
 printf '\n  Corrige ce qui est dit, puis relance install.sh : il ne refera que ce qui manque.\n'
+VERDICT=oui
 exit 3

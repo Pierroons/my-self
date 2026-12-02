@@ -113,8 +113,10 @@ cat > "$T/bin/faux-derive" <<'EOF'
 cat > "$TRACE/derive.brut"
 EOF
 chmod +x "$T/bin/faux-derive"
-sed -e "s|/lib/cryptsetup/askpass|$T/bin/askpass-absent|g" -e "s|^SALT=.*|SALT=$T/sel|" \
-    -e "s|^BIN=.*|BIN=$T/bin/faux-derive|" "$KEYSCRIPT" > "$T/keyscript.sh"
+# Les chemins posés entre guillemets : un dossier de banc qui porte une espace (celui
+# d'une conv) coupait l'affectation, et le cas rougissait pour le banc, pas pour le script.
+sed -e "s|/lib/cryptsetup/askpass|\"$T/bin/askpass-absent\"|g" -e "s|^SALT=.*|SALT=\"$T/sel\"|" \
+    -e "s|^BIN=.*|BIN=\"$T/bin/faux-derive\"|" "$KEYSCRIPT" > "$T/keyscript.sh"
 grep -q '/lib/cryptsetup/askpass\|^BIN=/etc' "$T/keyscript.sh" && { echo "❌ copie du keyscript : un chemin de l'amorçage reste"; exit 1; }
 printf ' o \n' | TRACE="$TRACE" sh "$T/keyscript.sh" >/dev/null 2>&1
 verifier "keyscript sans askpass : blancs de bord reçus par le dérivateur" "oui" \

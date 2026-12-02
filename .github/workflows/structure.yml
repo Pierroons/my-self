@@ -912,8 +912,8 @@ jobs:
           echo "$sortie"
           # Compte en dur : un `N/N` dirait que les cas joués passent, jamais
           # qu'aucun n'a disparu.
-          echo "$sortie" | grep -qE '^✅ 40/40 ' \
-            || { echo "::error::le banc de la clé d'amorçage n'a pas joué ses 40 cas"; exit 1; }
+          echo "$sortie" | grep -qE '^✅ 51/51 ' \
+            || { echo "::error::le banc de la clé d'amorçage n'a pas joué ses 51 cas"; exit 1; }
 
       - name: Canari — le banc de la clé d'amorçage rougit si la virgule revient
         run: |
