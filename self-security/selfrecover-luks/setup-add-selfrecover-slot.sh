@@ -113,7 +113,7 @@ if [ -n "$DERIVE_C" ]; then
   derive_preuve() { "$DERIVE_C" --salt-file "$TMP/salt" --label "$LABEL_DERIVATION" --format "$FORMAT"; }
 else
   PREUVE="selfrecover_derive.py — le chemin du demarrage N'EST PAS eprouve"
-  derive_preuve() { "$PY" "$HERE/selfrecover_derive.py" --stdin --salt "$SALT" --label "$LABEL_DERIVATION" --format "$FORMAT"; }
+  derive_preuve() { "$PY" -I "$HERE/selfrecover_derive.py" --stdin --salt "$SALT" --label "$LABEL_DERIVATION" --format "$FORMAT"; }
 fi
 # Le marqueur dit a install.sh le format enrole : sans lui, le keyscript ne se pose
 # pas. Non ecrit, c'est un echec, pas un avertissement.
@@ -123,6 +123,15 @@ inscrire() {
   echo "   Relance apres correction : la cle ouvrant deja, aucun slot ne sera ajoute." >&2
   exit 1
 }
+
+# Un enrolement a la fois sur cette machine : deux passages decales ajoutaient chacun
+# leur slot. Le verrou est a root seul (0600) : un autre compte ne peut pas le tenir.
+VERROU_E="$SKG_DIR/.enrolement.verrou"
+if ( umask 077; : >> "$VERROU_E" ) 2>/dev/null && chmod 0600 "$VERROU_E" && exec 7< "$VERROU_E"; then
+  flock -w 60 7 || { echo "❌ un autre enrolement tient $VERROU_E depuis 60 s : rien n'est fait." >&2; exit 1; }
+else
+  echo "⚠️  verrou d'enrolement impossible dans $SKG_DIR : ce passage n'est pas protege d'un passage simultane." >&2
+fi
 
 # Relance, ce script ne consomme pas un slot de plus : si la cle que le demarrage
 # derivera ouvre deja le volume, le slot existe, et seul le marqueur est assure.
@@ -145,7 +154,7 @@ case "$essai" in
     exit 1 ;;
 esac
 
-printf '%s' "$W1" | "$PY" "$HERE/selfrecover_derive.py" --stdin --salt "$SALT" --label "$LABEL_DERIVATION" --format "$FORMAT" > "$TMP/sr.key"
+printf '%s' "$W1" | "$PY" -I "$HERE/selfrecover_derive.py" --stdin --salt "$SALT" --label "$LABEL_DERIVATION" --format "$FORMAT" > "$TMP/sr.key"
 
 if [ -n "$EXISTING_KF" ]; then
   cryptsetup luksAddKey "$DEV" "$TMP/sr.key" --key-file "$EXISTING_KF"
@@ -172,17 +181,24 @@ if printf '%s' "$W1" | derive_preuve | cryptsetup open --test-passphrase --key-f
   echo "   prouvé par : $PREUVE"
   inscrire
 else
+  statuts=("${PIPESTATUS[@]}")
   echo "❌ le slot a ete ajoute mais n'ouvre PAS le volume par stdin." >&2
   echo "   preuve tentee par : $PREUVE" >&2
-  if [ -n "$DERIVE_C" ]; then
+  if [ "${statuts[1]}" = 0 ] && [ "${statuts[2]}" = 2 ]; then
     # Sous l'echappement, enrolement et preuve sortent du meme derivateur : leur
     # desaccord serait impossible, et l'annoncer enverrait chercher au mauvais endroit.
-    echo "   L'enrolement a reussi et cette preuve echoue : les deux derivateurs divergent." >&2
+    if [ -n "$DERIVE_C" ]; then
+      echo "   L'enrolement a reussi et cette preuve echoue : les deux derivateurs divergent." >&2
+    fi
+  else
+    echo "   La preuve n'a pas abouti (derivateur : code ${statuts[1]}, cryptsetup : code ${statuts[2]})," >&2
+    echo "   ce qui n'est pas une mauvaise cle : relance quand la cause est levee." >&2
   fi
   # Le slot qui ne se prouve pas est retire : laisse en place, chaque relance en
-  # ajoutait un de plus. La cle retiree est celle que ce passage vient de poser.
+  # ajoutait un de plus. cryptsetup retire UN slot qu'ouvre la cle posee par ce passage
+  # (s'il en existait deja d'autres, pas forcement le dernier ajoute).
   if cryptsetup luksRemoveKey "$DEV" "$TMP/sr.key"; then
-    echo "   Le slot ajoute par ce passage est retire : rien ne s'accumule." >&2
+    echo "   Un slot qu'ouvre la cle ajoutee est retire : le volume a autant de slots qu'avant ce passage." >&2
   else
     echo "⚠️  Le retrait du slot ajoute a echoue : un slot non prouve reste sur $DEV" >&2
     echo "   (INSTALL.md §15 pour le retirer a la main)." >&2

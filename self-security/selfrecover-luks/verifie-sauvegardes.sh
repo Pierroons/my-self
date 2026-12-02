@@ -47,6 +47,7 @@ SEL_SAUVEGARDE="${SEL_SAUVEGARDE:-}"
 
 ok()  { printf '  \033[32m✓\033[0m %s\n' "$*"; }
 ko()  { printf '\033[31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
+[ -z "${SELFRECOVER_OUTILS:-}" ] || [ "$(id -u)" != 0 ] || ko "SELFRECOVER_OUTILS est une variable de banc : refusée en root."
 
 AIDE="Pose ENTETE_SAUVEGARDE et SEL_SAUVEGARDE sur des copies hors de ce volume."
 

@@ -51,6 +51,7 @@ set -uo pipefail
 export PATH="${SELFRECOVER_OUTILS:+$SELFRECOVER_OUTILS:}/usr/sbin:/sbin:$PATH"
 
 refus() { printf '❌ %s\n' "$*" >&2; exit 1; }
+[ -z "${SELFRECOVER_OUTILS:-}" ] || [ "$(id -u)" != 0 ] || refus "SELFRECOVER_OUTILS est une variable de banc : refusée en root."
 injugeable() { printf '❔ %s\n' "$*" >&2; exit 4; }
 usage() {
   echo "usage : $0 inscrire <volume> <hex|raw> [répertoire-selfkeyguard]" >&2
@@ -109,8 +110,13 @@ case "$VERBE" in
     [ -w "$SKG" ] || refus "écriture impossible dans $SKG."
     # Lu, complété puis renommé sous verrou : deux inscriptions simultanées, sans lui,
     # se partageaient un nom d'attente et chacune effaçait la ligne de l'autre.
-    exec 8> "$SKG/.format-slot.verrou" || refus "verrou impossible dans $SKG."
-    flock 8 || refus "verrou du marqueur non obtenu."
+    # À root seul (0600) : lisible par un autre compte, un `flock` posé par lui suffisait
+    # à bloquer l'inscription sans fin. Et l'attente se borne.
+    VERROU="$SKG/.format-slot.verrou"
+    if [ ! -e "$VERROU" ]; then ( umask 077; : > "$VERROU" ) || refus "verrou impossible dans $SKG."; fi
+    chmod 0600 "$VERROU" 2>/dev/null || true
+    exec 8< "$VERROU" || refus "verrou impossible dans $SKG."
+    flock -w 30 8 || refus "le verrou du marqueur ($VERROU) est tenu depuis 30 s : marqueur non écrit."
     # Écrit à côté puis renommé : un marqueur tronqué par une coupure laisserait un
     # format faux, et c'est lui qu'install.sh croirait.
     NOUVEAU="$(mktemp "$SKG/.format-slot.XXXXXX")" || refus "écriture impossible dans $SKG."

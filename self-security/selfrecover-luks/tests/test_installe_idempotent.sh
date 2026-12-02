@@ -157,9 +157,10 @@ mkdir -p "$R/boot/grub"
 ) > "$R/boot/grub/grub.cfg"
 echo update-grub >> "$FAUX_JOURNAL"
 EOF
+# FAUX_DPKG_ABSENT=1 : dropbear-initramfs n'est pas installé (un poste).
 cat > "$BANC/bin/dpkg" <<'EOF'
 #!/bin/sh
-[ "$1" = -s ] && [ "$2" = dropbear-initramfs ]
+[ -z "${FAUX_DPKG_ABSENT:-}" ] && [ "$1" = -s ] && [ "$2" = dropbear-initramfs ]
 EOF
 # Les copies de sauvegarde vivent dans le banc, qui peut être sur un tmpfs : le
 # support se dit disque, et le contrôle de verifie-sauvegardes.sh juge le reste.
@@ -499,13 +500,16 @@ cas "… il dit ce qu'il a repris" dit "repris de la pose précédente"
 cas "… sans un geste, l'arbre identique" test "$(wc -l < "$JOURNAL"):$(photo "$R")" = "0:$APRES"
 cas "… le port et le délai de la pose sont gardés" \
   test "$(grep -c '^DROPBEAR_OPTIONS="-p 4748 ' "$R/etc/dropbear/initramfs/dropbear.conf"):$(awk '$1 == "linux"' "$R/boot/grub/grub.cfg" | grep -c 'rootdelay=120')" = "1:1"
+# Une machine d'avant la 0.7.0 : ni installe.conf, ni copie de la clé.
 mv "$R/etc/selfkeyguard/installe.conf" "$BANC/l3b.conf"
+mv "$R/etc/selfkeyguard/cle-amorcage.pub" "$BANC/l3b-cle.pub"
 AVANT="$(photo "$R")"
 lancer "$R" ROOT_DEV="$BANC/l3b.img" ENTETE_SAUVEGARDE="$BANC/l3b-entete.img" SEL_SAUVEGARDE="$BANC/l3b-sel"
 cas "⭐ sans installe.conf ni SSH_PUBKEY, dropbear posé : refus, code 1, rien d'écrit" \
   test "$CODE:$(photo "$R")" = "1:$AVANT"
 cas "… il dit ce qui manque" dit "SSH_PUBKEY manque"
 mv "$BANC/l3b.conf" "$R/etc/selfkeyguard/installe.conf"
+mv "$BANC/l3b-cle.pub" "$R/etc/selfkeyguard/cle-amorcage.pub"
 # Ce qui suit redonne ses paramètres à chaque relance : chaque cas mesure son défaut,
 # et non la reprise de la pose, déjà jugée au-dessus.
 L3B_TOUT=("${L3B[@]}" SEL_SAUVEGARDE="$BANC/l3b-sel")
@@ -645,7 +649,14 @@ nouvelle_racine "$R" ffffffff-banc-0000-0000-00000000000f
 lancer "$R" ROOT_DEV="$BANC/code.img" DROPBEAR=non J_ACCEPTE_SANS_SAUVEGARDE=oui FAUX_CS_FAUTE=luksAddKey:2
 cas "⭐ luksAddKey refusé (code 2) : install.sh sort en 1, pas en 2" code_est 1
 cas "… et le dit" dit "échec d'une commande (code 2)"
-lancer "//" ROOT_DEV="$BANC/code.img" DROPBEAR=non
+# La garde se joue d'abord SEULE, extraite du script : une copie qui accepterait `//`
+# (une copie d'avant, sous canari) ne se lance jamais contre la vraie racine du poste.
+GARDE_RACINE="$(sed -n '/^RACINE=""$/,/^fi$/p' "$ATELIER/install.sh")"
+if [ -n "$GARDE_RACINE" ] && ! bash -c 'die() { exit 1; }; SELFRECOVER_RACINE=//; '"$GARDE_RACINE"'; exit 0' >/dev/null 2>&1; then
+  lancer "//" ROOT_DEV="$BANC/code.img" DROPBEAR=non
+else
+  CODE=0; SORTIE="la garde extraite accepte // : le script n'est pas lancé contre la vraie racine"
+fi
 cas "SELFRECOVER_RACINE=// : refusée, code 1" test "$CODE" = 1
 cas "⭐ … elle désigne la vraie racine, et c'est dit" dit "désigne la vraie racine"
 
@@ -657,6 +668,7 @@ sed -i 's|^racine_crypt .*|&,keyscript=/lib/cryptsetup/scripts/passdev|' "$R/etc
 lancer "$R" ROOT_DEV="$BANC/pre.img" DROPBEAR=non J_ACCEPTE_SANS_SAUVEGARDE=oui
 cas "⭐ keyscript étranger sur la ligne racine : arrêt AVANT le slot, code 1" test "$CODE:$(journal_n luksAddKey)" = "1:0"
 cas "… il dit qu'aucun geste n'est fait" dit "aucun geste n'est fait"
+cas "⭐ … sans même créer /etc/selfkeyguard (le verrou vit sous /run)" test ! -e "$R/etc/selfkeyguard"
 sed -i 's|,keyscript=/lib/cryptsetup/scripts/passdev|,keyfile-size=32|' "$R/etc/crypttab"
 : > "$JOURNAL"
 REPONSES="o n" lancer "$R" ROOT_DEV="$BANC/pre.img" DROPBEAR=non J_ACCEPTE_SANS_SAUVEGARDE=oui
@@ -676,6 +688,7 @@ sed 's/--format hex$/--format raw/' "$MODULE/selfrecover-keyscript.sh" > "$R/etc
 chmod 0755 "$R/etc/selfkeyguard/selfrecover-keyscript.sh"
 lancer "$R" ROOT_DEV="$BANC/ks.img" DROPBEAR=non J_ACCEPTE_SANS_SAUVEGARDE=oui PIECES_RETOUCHEES=garder
 cas "⭐ keyscript retouché en raw et gardé : arrêt, code 1" code_est 1
+cas "⭐ … AVANT le slot : la question se pose avant le premier geste" test "$(journal_n 'luksAddKey ks')" = 0
 cas "… crypttab n'est pas touchée" test "$(grep -c 'keyscript=' "$R/etc/crypttab")" = 0
 
 mkdir -p "$BANC/piege/argon2"
@@ -699,7 +712,9 @@ PREMIER=$!
 sleep 3
 lancer "$R" ROOT_DEV="$BANC/verrou.img" DROPBEAR=non J_ACCEPTE_SANS_SAUVEGARDE=oui
 cas "⭐ un second passage pendant le premier : refus, code 1" code_est 1
-cas "… il nomme le verrou" dit "verrou"
+# Le message du verrou d'installation lui-même : sans lui, le second passage échoue
+# quand même, plus tard et pour une autre raison (une course sur la borne).
+cas "⭐ … refusé par le verrou d'installation, et c'est dit" dit "le verrou /run/selfrecover-install.verrou est tenu"
 wait "$PREMIER"
 cas "… le premier finit : TERMINÉ, un seul slot ajouté" \
   test "$(grep -c '=== TERMINÉ' "$BANC/verrou-a.out"):$(journal_n 'luksAddKey verrou')" = "1:1"
@@ -730,6 +745,159 @@ enroler "$BANC/enrole3.img" "phrase de banc"
 unset FAUX_CS_FAUTE
 cas "⭐ l'essai refusé pour une autre raison (code 3) : aucun slot ajouté, code 1" \
   test "$CODE:$(journal_n 'luksAddKey enrole3')" = "1:2"
+
+# ======================================================================
+# Chaque cas ⭐ de cette section vient de la passe de confirmation du correctif 3b, et
+# rougit sur l'install.sh de ce correctif.
+echo
+echo "▸ La passe de confirmation : ce que la reprise de la pose ouvrait, et le reste"
+racine_l3c() {  # racine_l3c <nom> <uuid> : une racine neuve et son volume
+  R="$BANC/$1"; mkdir -p "$R"; volume "$BANC/$1.img" "$2"; nouvelle_racine "$R" "$2"
+}
+cas "⭐ le verrou d'inscription du marqueur est à son seul propriétaire (0600)" \
+  test "$(stat -c %a "$SKGX/.format-slot.verrou" 2>/dev/null)" = 600
+volume "$BANC/enrole4.img" 18181818-banc-0000-0000-000000000018
+export FAUX_CS_LENT=4
+( enroler "$BANC/enrole4.img" "phrase de banc" ) &
+DEUX=$!
+sleep 1
+enroler "$BANC/enrole4.img" "phrase de banc"
+wait "$DEUX"
+unset FAUX_CS_LENT
+cas "⭐ deux enrôlements lancés seuls, en même temps : un seul slot ajouté" test "$(slots_de "$BANC/enrole4.img")" = 2
+
+# La clé d'amorçage se reprend de la copie gardée par la pose, jamais de son chemin.
+racine_l3c l3c-cle 20202020-banc-0000-0000-000000000020
+ssh-keygen -q -t ed25519 -N '' -C banc-k1 -f "$BANC/k1" || { echo "❌ ssh-keygen"; exit 1; }
+lancer "$R" ROOT_DEV="$BANC/l3c-cle.img" DROPBEAR=oui SSH_PUBKEY="$BANC/k1.pub" SHELL_AMORCAGE=ferme J_ACCEPTE_SANS_SAUVEGARDE=oui
+cas "pose avec la clé k1 : TERMINÉ" code_est 0
+cas "⭐ … la clé est gardée en copie, à root seul" test "$(stat -c %a "$R/etc/selfkeyguard/cle-amorcage.pub" 2>/dev/null)" = 600
+cas "⭐ … le verrou d'installation est sous /run, à son seul propriétaire" \
+  test "$(stat -c %a "$R/run/selfrecover-install.verrou" 2>/dev/null)" = 600
+cp "$BANC/autre.pub" "$BANC/k1.pub"
+lancer "$R" J_ACCEPTE_SANS_SAUVEGARDE=oui
+cas "⭐ la clé du fichier d'origine remplacée par un tiers : la relance sans paramètre ne la pose pas" \
+  test "$CODE:$(grep -c -- "$(base64_de "$BANC/autre.pub")" "$R/etc/dropbear/initramfs/authorized_keys")" = "0:0"
+cas "… elle dit d'où vient la clé" dit "la copie gardée par la pose"
+: > "$JOURNAL"
+lancer "$R" J_ACCEPTE_SANS_SAUVEGARDE=oui
+cas "⭐ TERMINÉ sans un geste : la procédure de test par redémarrage est affichée" \
+  bash -c '[ "$2" = 0 ] && grep -q "TESTER par redémarrage" <<<"$1"' _ "$SORTIE" "$(wc -l < "$JOURNAL")"
+mkdir -p "$BANC/partage"; chmod 0777 "$BANC/partage"
+cp "$BANC/cle.pub" "$BANC/partage/cle.pub"
+AVANT="$(photo "$R")"
+lancer "$R" SSH_PUBKEY="$BANC/partage/cle.pub" J_ACCEPTE_SANS_SAUVEGARDE=oui
+cas "⭐ SSH_PUBKEY dans un dossier que tout compte peut écrire : refus, code 1, rien d'écrit" \
+  test "$CODE:$(photo "$R")" = "1:$AVANT"
+
+# Le choix « auto » se garde tel quel : un poste devenu serveur se configure.
+racine_l3c l3c-poste 21212121-banc-0000-0000-000000000021
+lancer "$R" ROOT_DEV="$BANC/l3c-poste.img" J_ACCEPTE_SANS_SAUVEGARDE=oui FAUX_DPKG_ABSENT=1
+cas "pose en parcours poste (dropbear-initramfs absent) : TERMINÉ" code_est 0
+lancer "$R" SSH_PUBKEY="$BANC/cle.pub" SHELL_AMORCAGE=ferme J_ACCEPTE_SANS_SAUVEGARDE=oui
+cas "⭐ dropbear-initramfs installé ensuite, relance avec SSH_PUBKEY : le serveur se configure" \
+  grep -q '^command="/etc/selfkeyguard/selfrecover-secours.sh"' "$R/etc/dropbear/initramfs/authorized_keys"
+
+# Une machine posée avant la 0.7.0 : ce qu'elle porte fait défaut.
+racine_l3c l3c-machine 22222222-banc-0000-0000-000000000022
+printf 'DROPBEAR_OPTIONS="-p 4748 -s -j -k -I 300"\n' > "$R/etc/dropbear/initramfs/dropbear.conf"
+sed -i 's/^GRUB_CMDLINE_LINUX_DEFAULT=.*/GRUB_CMDLINE_LINUX_DEFAULT="quiet rootdelay=120"/' "$R/etc/default/grub"
+lancer "$R" ROOT_DEV="$BANC/l3c-machine.img" DROPBEAR=oui SSH_PUBKEY="$BANC/cle.pub" SHELL_AMORCAGE=ferme J_ACCEPTE_SANS_SAUVEGARDE=oui
+cas "⭐ sans installe.conf, port et délai non donnés : ceux de la machine gardés (4748, 120)" \
+  test "$CODE:$(grep -c '^DROPBEAR_OPTIONS="-p 4748 ' "$R/etc/dropbear/initramfs/dropbear.conf"):$(awk '$1 == "linux"' "$R/boot/grub/grub.cfg" | grep -c 'rootdelay=120')" = "0:1:1"
+cas "… et c'est dit" dit "repris de la machine"
+
+# GRUB : une ligne en retrait garde ses paramètres ; un grub.d qui redéfinit arrête avant tout geste.
+racine_l3c l3c-grub 23232323-banc-0000-0000-000000000023
+sed -i 's/^GRUB_CMDLINE_LINUX_DEFAULT=.*/  GRUB_CMDLINE_LINUX_DEFAULT="quiet console=ttyS0"/' "$R/etc/default/grub"
+lancer "$R" ROOT_DEV="$BANC/l3c-grub.img" DROPBEAR=oui SSH_PUBKEY="$BANC/cle.pub" SHELL_AMORCAGE=ferme J_ACCEPTE_SANS_SAUVEGARDE=oui
+cas "⭐ ligne GRUB en retrait : console=ttyS0 garde sa place à côté de rootdelay=60" \
+  test "$CODE:$(awk '$1 == "linux"' "$R/boot/grub/grub.cfg" | grep -c 'console=ttyS0.*rootdelay=60')" = "0:1"
+# Ce que seul le jugement de l'arrivée voit : la source porte le délai, la ligne du
+# noyau de grub.cfg, régénérée depuis, ne le porte pas.
+printf 'menuentry "Debian" {\n\tlinux\t/boot/vmlinuz root=/dev/mapper/racine_crypt ro quiet\n}\n' > "$R/boot/grub/grub.cfg"
+: > "$JOURNAL"
+lancer "$R" J_ACCEPTE_SANS_SAUVEGARDE=oui
+cas "grub.cfg régénéré sans le délai que la source porte : arrêt avant tout geste" test "$CODE:$(wc -l < "$JOURNAL")" = "1:0"
+racine_l3c l3c-grubd 24242424-banc-0000-0000-000000000024
+mkdir -p "$R/etc/default/grub.d"
+printf 'GRUB_CMDLINE_LINUX_DEFAULT="console=ttyS0"\n' > "$R/etc/default/grub.d/50-hebergeur.cfg"
+: > "$JOURNAL"
+lancer "$R" ROOT_DEV="$BANC/l3c-grubd.img" DROPBEAR=oui SSH_PUBKEY="$BANC/cle.pub" SHELL_AMORCAGE=ferme J_ACCEPTE_SANS_SAUVEGARDE=oui
+cas "⭐ grub.d qui redéfinit la ligne, à la première pose : arrêt AVANT le slot" test "$CODE:$(journal_n luksAddKey)" = "1:0"
+
+# Ce qui doit arrêter avant le premier geste, encore.
+racine_l3c l3c-raw 25252525-banc-0000-0000-000000000025
+volume "$BANC/l3c-raw-donnees.img" 26262626-banc-0000-0000-000000000026
+mkdir -p "$R/etc/selfkeyguard"
+printf '25252525-banc-0000-0000-000000000025 raw\n' > "$R/etc/selfkeyguard/format-slot"
+: > "$JOURNAL"
+lancer "$R" ROOT_DEV="$BANC/l3c-raw.img" DATA_DEV="$BANC/l3c-raw-donnees.img" DROPBEAR=non J_ACCEPTE_SANS_SAUVEGARDE=oui
+cas "⭐ racine enrôlée en raw, keyscript hex à poser, secondaire neuf : arrêt AVANT tout slot" \
+  test "$CODE:$(journal_n luksAddKey)" = "1:0"
+racine_l3c l3c-double 27272727-banc-0000-0000-000000000027
+printf 'racine_crypt UUID=99999999-banc-0000-0000-000000000099 none luks\n' >> "$R/etc/crypttab"
+AVANT="$(photo "$R")"
+lancer "$R" ROOT_DEV="$BANC/l3c-double.img" DROPBEAR=non J_ACCEPTE_SANS_SAUVEGARDE=oui
+cas "⭐ le nom de la racine deux fois dans crypttab : refus, code 1, rien d'écrit" test "$CODE:$(photo "$R")" = "1:$AVANT"
+racine_l3c l3c-data 28282828-banc-0000-0000-000000000028
+volume "$BANC/l3c-d1.img" 29292929-banc-0000-0000-000000000029
+volume "$BANC/l3c-d2.img" 30303030-banc-0000-0000-000000000030
+lancer "$R" ROOT_DEV="$BANC/l3c-data.img" DATA_DEV="$BANC/l3c-d1.img" DROPBEAR=non J_ACCEPTE_SANS_SAUVEGARDE=oui
+cas "volume secondaire d1 posé : TERMINÉ" code_est 0
+: > "$JOURNAL"
+lancer "$R" DATA_DEV="$BANC/l3c-d2.img" J_ACCEPTE_SANS_SAUVEGARDE=oui
+cas "⭐ DATA_DEV qui désigne un autre volume que la ligne de crypttab : refus AVANT tout slot" \
+  test "$CODE:$(journal_n luksAddKey)" = "1:0"
+
+# Le réseau : un commentaire de fin de ligne, un .dpkg-old.
+racine_l3c l3c-ip 31313131-banc-0000-0000-000000000031
+mkdir -p "$R/etc/initramfs-tools/conf.d"
+printf 'IP=none\n' > "$R/etc/initramfs-tools/conf.d/10-net"
+printf 'IP=dhcp\n' > "$R/etc/initramfs-tools/conf.d/10-net.dpkg-old"
+lancer "$R" ROOT_DEV="$BANC/l3c-ip.img" DROPBEAR=oui SSH_PUBKEY="$BANC/cle.pub" SHELL_AMORCAGE=ferme J_ACCEPTE_SANS_SAUVEGARDE=oui
+cas "⭐ conf.d/10-net dit none, un .dpkg-old dit dhcp : le démarrage lit none, INCOMPLET" \
+  test "$CODE" = 3
+rm "$R/etc/initramfs-tools/conf.d/10-net"
+printf 'IP=none # coupé pour essai\n' >> "$R/etc/initramfs-tools/initramfs.conf"
+lancer "$R" J_ACCEPTE_SANS_SAUVEGARDE=oui
+cas "⭐ IP=none suivi d'un commentaire : jugé none, INCOMPLET" test "$CODE" = 3
+
+# Le journal du shell, dropbear.conf, les clés bornées ailleurs, sur une pose fermée.
+racine_l3c l3c-shell 32323232-banc-0000-0000-000000000032
+AKS="$R/etc/dropbear/initramfs/authorized_keys"; RENON="$R/etc/selfkeyguard/renoncements.log"
+lancer "$R" ROOT_DEV="$BANC/l3c-shell.img" DROPBEAR=oui SSH_PUBKEY="$BANC/cle.pub" SHELL_AMORCAGE=ferme J_ACCEPTE_SANS_SAUVEGARDE=oui
+cas "pose fermée : TERMINÉ" code_est 0
+printf '2026-09-21T10:00:00+02:00\tshell-amorcage-laisse-ouvert' > "$RENON"
+lancer "$R" SHELL_AMORCAGE=ferme J_ACCEPTE_SANS_SAUVEGARDE=oui
+cas "⭐ renoncements.log sans saut de ligne final : la fermeture s'inscrit sans arrêt" \
+  test "$CODE:$(tail -1 "$RENON" | grep -c 'shell-amorcage-ferme$')" = "0:1"
+# Un état propre pour la suite : chaque cas mesure son défaut, pas ce que le précédent laisse.
+printf '2026-12-01T00:00:00+01:00\tshell-amorcage-ferme\n' > "$RENON"
+printf '  DROPBEAR_OPTIONS="-p 23"\n' >> "$R/etc/dropbear/initramfs/dropbear.conf"
+lancer "$R" J_ACCEPTE_SANS_SAUVEGARDE=oui
+cas "⭐ une ligne DROPBEAR_OPTIONS en retrait plus bas : remplacée, TERMINÉ" \
+  test "$CODE:$(grep -c 'DROPBEAR_OPTIONS=' "$R/etc/dropbear/initramfs/dropbear.conf")" = "0:1"
+sed -i '/^  DROPBEAR_OPTIONS=/d' "$R/etc/dropbear/initramfs/dropbear.conf"
+printf 'command="cryptroot-unlock" %s\n' "$(cat "$BANC/cle-sh.pub")" >> "$AKS"
+lancer "$R" J_ACCEPTE_SANS_SAUVEGARDE=oui
+cas "une clé bornée sur cryptroot-unlock, gardée par la question : TERMINÉ" code_est 0
+sed -i 's|^command="cryptroot-unlock" |command="/bin/sh" |' "$AKS"
+lancer "$R" J_ACCEPTE_SANS_SAUVEGARDE=oui -- --verifier
+cas "⭐ sa commande devenue /bin/sh : le choix inscrit ne vaut plus, --verifier la nomme" \
+  dit "bornée(s) sur une autre commande que le secours : /bin/sh"
+sed -i '/cryptroot-unlock\|"\/bin\/sh"/d' "$AKS"
+printf '%s,command="/bin/sh" %s\n' "$O_BANC" "$(cat "$BANC/cle-pty.pub")" >> "$AKS"
+: > "$JOURNAL"
+lancer "$R" J_ACCEPTE_SANS_SAUVEGARDE=oui
+cas "⭐ une ligne à deux command= : arrêt avant tout geste, code 1" test "$CODE:$(wc -l < "$JOURNAL")" = "1:0"
+sed -i '$d' "$AKS"
+# Une machine 0.6.x : « laissé ouvert » au journal, fermée sans trace, puis une clé nue.
+printf '2026-09-21T10:00:00+02:00\tshell-amorcage-laisse-ouvert\n' > "$RENON"
+cat "$BANC/cle-nue.pub" >> "$AKS"
+lancer "$R" J_ACCEPTE_SANS_SAUVEGARDE=oui
+cas "⭐ journal « ouvert » seul et clés bornées : la question se repose, la clé nue est bornée" \
+  test "$CODE:$(grep -c "^ssh-ed25519 $(base64_de "$BANC/cle-nue.pub")" "$AKS")" = "0:0"
 
 echo
 if [ "$echec" -eq 0 ]; then

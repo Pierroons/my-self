@@ -128,7 +128,7 @@ verifier "⭐ shell fermé : no-pty ôté de la clé qu'on borne" "$O $B" "$(sed
 printf '%s,no-pty %s\n' "$O" "$B" > "$T/notre-no-pty"
 bash "$CLE" fusionner "$T/notre-no-pty" "$T/nue" "$O" > "$T/f9" 2> "$T/f9.bilan"
 verifier "… et de la ligne déjà bornée sur le secours" "$O $B" "$(sed -n 1p "$T/f9")"
-verifier "… le bilan le dit" oui "$(grep -q 'no-pty ôté de 1 ligne' "$T/f9.bilan" && echo oui || echo non)"
+verifier "… le bilan le dit" oui "$(grep -q 'restrict ôté de 1 ligne' "$T/f9.bilan" && echo oui || echo non)"
 printf 'command="/bin/sh" %s\n' "$B" > "$T/sh"
 verifier "⭐ une clé bornée sur une autre commande est listée" \
   "$(printf '%s' "${B% *}" | sha256sum | cut -c1-16)	/bin/sh" "$(bash "$CLE" bornees-ailleurs "$T/sh" "$O" 2>&1)"
@@ -138,6 +138,15 @@ bash "$CLE" fusionner "$T/virgule-062" "$T/nue" "$O" > "$T/f10" 2> "$T/f10.bilan
 verifier "⭐ la ligne à virgule de la 0.6.2 est remplacée par la clé bien formée" "# local|$O $A" \
   "$(sed -n 1p "$T/f10")|$(sed -n 2p "$T/f10")"
 verifier "… le résultat passe la relecture" 0 "$(rc bash "$CLE" verifier "$T/f10" --toutes-bornees)"
+printf 'restrict %s\n' "$B" > "$T/restrict"
+bash "$CLE" fusionner "$T/restrict" "$T/nue" "$O" > "$T/f12" 2>/dev/null
+verifier "⭐ restrict (qui coupe le PTY comme no-pty) ôté de la clé qu'on borne" "$O $B" "$(sed -n 1p "$T/f12")"
+printf '%s,command="/bin/sh" %s\n' "$O" "$B" > "$T/deux-commandes"
+verifier "⭐ deux command= sur une ligne : refusée (le serveur rejette la ligne)" 1 \
+  "$(rc bash "$CLE" verifier "$T/deux-commandes" --toutes-bornees)"
+printf 'command="echo \\"a b\\"" %s\n' "$B" > "$T/echappes"
+verifier "⭐ une command= à guillemets échappés se lit, comme OpenSSH la lit" 0 \
+  "$(rc bash "$CLE" verifier "$T/echappes" --toutes-bornees)"
 printf '%s\n%s,%s\n' "$O $A" "$O" "$B" > "$T/etrangere"
 bash "$CLE" fusionner "$T/etrangere" "$T/nue" "$O" > "$T/f11" 2>/dev/null
 verifier "une ligne illisible d'une AUTRE clé reste telle quelle (refusée ensuite)" 1 \

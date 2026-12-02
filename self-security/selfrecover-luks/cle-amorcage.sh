@@ -58,9 +58,10 @@ usage() {
 TYPES='ssh-ed25519|ssh-rsa|ssh-dss|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com'
 CLE="($TYPES)[[:space:]]+[A-Za-z0-9+/]+={0,3}([[:space:]].*)?$"
 CLE_NUE="^$CLE"
-AVEC_OPTIONS="^([^[:space:]\"]|\"[^\"]*\")+[[:space:]]+$CLE"
+AVEC_OPTIONS="^([^[:space:]\"]|\"([^\"\\\\]|\\\\.)*\")+[[:space:]]+$CLE"
 VIDE_OU_COMMENTAIRE='^[[:space:]]*(#|$)'
-OPTIONS_PUIS_RESTE='^(([^[:space:]"]|"[^"]*")+)[[:space:]]+(.*)$'
+# Une valeur entre guillemets peut porter un guillemet échappé (\"), comme OpenSSH le lit.
+OPTIONS_PUIS_RESTE='^(([^[:space:]"]|"([^"\\]|\\.)*")+)[[:space:]]+(.*)$'
 TYPE_ET_BASE64="^($TYPES)[[:space:]]+([A-Za-z0-9+/]+={0,3})"
 
 # decoupe <ligne> : pose OPTS (vide pour une clé nue), CLE (la ligne à partir du type de
@@ -71,7 +72,7 @@ decoupe() {
   OPTS=""
   if ! [[ "$reste" =~ $CLE_NUE ]]; then
     [[ "$reste" =~ $OPTIONS_PUIS_RESTE ]] || return 1
-    OPTS="${BASH_REMATCH[1]}"; reste="${BASH_REMATCH[3]}"
+    OPTS="${BASH_REMATCH[1]}"; reste="${BASH_REMATCH[4]}"
     [[ "$reste" =~ $CLE_NUE ]] || return 1
   fi
   CLE_PART="$reste"
@@ -79,14 +80,14 @@ decoupe() {
   ID="${BASH_REMATCH[1]} ${BASH_REMATCH[2]}"
 }
 # Les options une par ligne : une virgule entre guillemets ne sépare rien.
-UNE_OPTION='^(([^,"]|"[^"]*")*)(,(.*))?$'
+UNE_OPTION='^(([^,"]|"([^"\\]|\\.)*")*)(,(.*))?$'
 options_une_par_ligne() {  # options_une_par_ligne <options>
   local reste="$1"
   while [ -n "$reste" ]; do
     [[ "$reste" =~ $UNE_OPTION ]] || { printf '%s\n' "$reste"; return 0; }
     printf '%s\n' "${BASH_REMATCH[1]}"
-    [ -n "${BASH_REMATCH[3]}" ] || return 0
-    reste="${BASH_REMATCH[4]}"
+    [ -n "${BASH_REMATCH[4]}" ] || return 0
+    reste="${BASH_REMATCH[5]}"
   done
 }
 # La commande que porte une liste d'options, guillemets ôtés ; rend 1 s'il n'y en a pas.
@@ -101,15 +102,18 @@ commande_de() {  # commande_de <options>
   return 1
 }
 a_commande() { commande_de "$OPTS" >/dev/null; }
-# Un here-string et non un tube : sous pipefail, `grep -q` qui sort au premier motif
-# fait échouer l'écrivain, et l'option présente se lirait absente.
-a_no_pty() { grep -qix 'no-pty' <<<"$(options_une_par_ligne "$OPTS")"; }
-# La ligne sans no-pty : sans PTY, `stty -echo` ne coupe rien au menu du secours, et la
-# passphrase native s'afficherait en clair à la saisie.
+# no-pty, ou restrict, qui l'implique. Un here-string et non un tube : sous pipefail,
+# `grep -q` qui sort au premier motif fait échouer l'écrivain, et l'option présente se
+# lirait absente.
+a_no_pty() { grep -qixE 'no-pty|restrict' <<<"$(options_une_par_ligne "$OPTS")"; }
+# Le nombre de command= d'une ligne : le serveur rejette une ligne qui en porte deux.
+nb_commandes() { grep -ciE '^command=' <<<"$(options_une_par_ligne "$OPTS")" || true; }
+# La ligne sans no-pty ni restrict : sans PTY, `stty -echo` ne coupe rien au menu du
+# secours, et la passphrase native s'afficherait en clair à la saisie.
 sans_no_pty() {  # sans_no_pty : la ligne courante (OPTS, CLE_PART) sans l'option no-pty
   local o garde=""
   while IFS= read -r o; do
-    [[ "${o,,}" == no-pty ]] && continue
+    [[ "${o,,}" == no-pty || "${o,,}" == restrict ]] && continue
     garde="${garde:+$garde,}$o"
   done < <(options_une_par_ligne "$OPTS")
   if [ -n "$garde" ]; then printf '%s %s\n' "$garde" "$CLE_PART"; else printf '%s\n' "$CLE_PART"; fi
@@ -183,7 +187,7 @@ fusionner() {
   done < "$a_poser"
   bilan="$ajoutees clé(s) ajoutée(s), $bornees bornée(s)"
   [ "$reparees" -eq 0 ] || bilan="$bilan, $reparees ligne(s) illisible(s) remplacée(s)"
-  [ "$sans_pty" -eq 0 ] || bilan="$bilan, no-pty ôté de $sans_pty ligne(s)"
+  [ "$sans_pty" -eq 0 ] || bilan="$bilan, no-pty ou restrict ôté de $sans_pty ligne(s)"
   printf '%s\n' "$bilan" >&2
 }
 
@@ -199,7 +203,7 @@ bornees_ailleurs() {
 }
 
 verifier() {
-  local fichier="$1" bornees="${2:-}" ligne n=0 cles=0 fautives="" nues="" keygen="" essai
+  local fichier="$1" bornees="${2:-}" ligne n=0 cles=0 fautives="" nues="" doubles="" keygen="" essai
   [ -r "$fichier" ] || refus "illisible : $fichier"
   command -v ssh-keygen >/dev/null 2>&1 && keygen=oui
   essai="$(mktemp)" || refus "mktemp a échoué."
@@ -212,6 +216,7 @@ verifier() {
       continue
     fi
     if [ -n "$bornees" ] && { ! decoupe "$ligne" || ! a_commande; }; then nues="$nues $n"; fi
+    if decoupe "$ligne" && [ "$(nb_commandes)" -gt 1 ]; then doubles="$doubles $n"; fi
     if [ -n "$keygen" ]; then
       printf '%s\n' "$ligne" > "$essai"
       ssh-keygen -l -f "$essai" >/dev/null 2>&1 || fautives="$fautives $n"
@@ -221,6 +226,7 @@ verifier() {
   [ "$cles" -gt 0 ] || refus "aucune clé dans $fichier : personne n'entrerait au démarrage."
   [ -z "$fautives" ] || refus "ligne(s)$fautives illisible(s) dans $fichier : la clé n'ouvrirait pas, et la machine serait injoignable au démarrage."
   [ -z "$nues" ] || refus "ligne(s)$nues sans command= dans $fichier : la clé rendrait un shell au démarrage."
+  [ -z "$doubles" ] || refus "ligne(s)$doubles à plusieurs command= dans $fichier : le serveur rejette la ligne, la clé n'ouvrirait rien."
   if [ -n "$keygen" ]; then
     printf '✓ %d clé(s) lisible(s) dans %s (forme, et lecture par ssh-keygen)\n' "$cles" "$fichier"
   else
