@@ -14,6 +14,9 @@ $body = json_in();
 
 // Le recours se dépose pour le compte de la session, jamais pour un autre : le compte
 // vient de la session, et la peine nommée doit être la sienne, ce que le moteur vérifie.
-$peine = isset($body['peine']) ? (int) $body['peine'] : null;
-$r = Moderate::deposerRecours($pdo, (int) $acc['id'], (string) ($body['texte'] ?? ''), $peine);
+$peine = $body['peine'] ?? null;
+if (!is_string($body['texte'] ?? null) || ($peine !== null && !is_int($peine))) {
+    json_out(['ok' => false, 'message' => 'Recours invalide : le texte est un texte, la peine un entier.'], 400);
+}
+$r = Moderate::deposerRecours($pdo, (int) $acc['id'], $body['texte'], $peine);
 json_out(['ok' => (bool) $r['ok'], 'message' => (string) $r['message']], $r['ok'] ? 200 : 400);

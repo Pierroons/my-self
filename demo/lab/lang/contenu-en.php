@@ -328,6 +328,8 @@ return [
     'Cette peine a été graciée : il n\'y a plus rien à contester.'
         => 'This penalty was pardoned: there is nothing left to appeal.',
     'Le délai de recours contre cette peine est passé.' => 'The time to appeal this penalty has passed.',
+    'Une grâce a remis ton compte au départ après cette peine : il n\'y a plus rien à contester.'
+        => 'A pardon reset your account to its starting point after this penalty: there is nothing left to appeal.',
     'Un recours contre cette peine attend déjà sa réponse.' => 'An appeal against this penalty is already waiting for its answer.',
     'Un recours a déjà tout accordé pour cette peine.' => 'An appeal has already granted everything for this penalty.',
     'Les deux recours de cette période ont eu leur réponse : un nouveau s\'ouvrira à la suivante, si la peine court encore.'

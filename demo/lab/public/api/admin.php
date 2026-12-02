@@ -18,19 +18,28 @@ $action = (string) ($body['action'] ?? '');
 
 /**
  * Le jeton que la console a rendu (`Moderate::jeton()`), ou null sans jeton. Un jeton
- * incomplet se refuse ici, en 400 : le moteur le lèverait.
+ * incomplet, ou dont une valeur n'est pas un entier, se refuse ici, en 400 : le moteur
+ * le lèverait, et une conversion en ferait un autre jeton.
  */
 function jeton_lu(array $body): ?array
 {
     if (!isset($body['jeton'])) {
         return null;
     }
-    $cles = ['banned_until', 'strikes', 'vote_muted_until'];
-    if (!is_array($body['jeton']) || array_diff($cles, array_keys($body['jeton'])) !== []) {
+    $cles = ['banned_until', 'strikes', 'vote_muted_until', 'gestes'];
+    $j = $body['jeton'];
+    if (!is_array($j) || array_diff($cles, array_keys($j)) !== []
+        || array_filter($cles, static fn (string $c): bool => !is_int($j[$c])) !== []) {
         json_out(['ok' => false, 'message' => 'Jeton incomplet : recharge la page avant d\'agir.'], 400);
     }
 
-    return array_combine($cles, array_map(static fn (string $c): int => (int) $body['jeton'][$c], $cles));
+    return array_combine($cles, array_map(static fn (string $c): int => $j[$c], $cles));
+}
+
+/** Un entier du corps, ou null : `(int)` ferait de « trois », d'un tableau ou de `true` un nombre. */
+function entier_lu(mixed $valeur): ?int
+{
+    return is_int($valeur) ? $valeur : null;
 }
 
 switch ($action) {
@@ -71,14 +80,12 @@ switch ($action) {
         json_out($r, $r['ok'] ? 200 : 400);
 
     case 'recours': // réponse à un recours, signée du compte de la session
-        $r = Moderate::repondreRecours(
-            $pdo,
-            (int) ($body['recours'] ?? 0),
-            (int) $moi['id'],
-            (int) ($body['issue'] ?? -1),
-            (string) ($body['motif'] ?? ''),
-            jeton_lu($body)
-        );
+        $recours = entier_lu($body['recours'] ?? null);
+        $issue   = entier_lu($body['issue'] ?? null);
+        if ($recours === null || $issue === null || !is_string($body['motif'] ?? null)) {
+            json_out(['ok' => false, 'message' => 'Réponse invalide : le recours et l\'issue sont des entiers, le motif un texte.'], 400);
+        }
+        $r = Moderate::repondreRecours($pdo, $recours, (int) $moi['id'], $issue, $body['motif'], jeton_lu($body));
         json_out($r, $r['ok'] ? 200 : 400);
 
     // Les litiges passent par leurs points d'entrée dédiés

@@ -44,6 +44,8 @@ final class Schema
             'vote_retire_par_nom' => 'TEXT',
             'vote_retire_motif'   => 'TEXT',
             'vote_retire_le'      => 'INTEGER NOT NULL DEFAULT 0',
+            'gracie_le'         => 'INTEGER NOT NULL DEFAULT 0',
+            'gestes'            => 'INTEGER NOT NULL DEFAULT 0',
             'chute_soldee_le'   => 'INTEGER NOT NULL DEFAULT 0',
             'chute_soldee_vote' => 'INTEGER NOT NULL DEFAULT 0',
             'soutien_lu_le'     => 'INTEGER NOT NULL DEFAULT 0',
@@ -136,6 +138,17 @@ final class Schema
             'issue'         => 'INTEGER CHECK (issue BETWEEN 0 AND 3)',
             'reponse'       => 'TEXT',
             'clos_cause'    => "TEXT CHECK (clos_cause IN ('reponse', 'sans_objet'))",
+            // Ce que la réponse a réellement appliqué : rien de ce qui était déjà
+            // accordé, ou déjà à zéro, ne s'y compte.
+            'leve'              => 'INTEGER',
+            'strike_rendu'      => 'INTEGER',
+            'reputation_rendue' => 'INTEGER',
+        ],
+        // Chaque arbitre qui a décidé d'une peine — l'a prononcée ou prolongée — : tous
+        // sont récusés au second recours.
+        'mod_peine_decideurs' => [
+            'peine_id'   => 'INTEGER NOT NULL',
+            'arbitre_id' => 'INTEGER NOT NULL',
         ],
     ];
 
@@ -148,13 +161,17 @@ final class Schema
         'mod_recours' => [
             'FOREIGN KEY (peine_id) REFERENCES mod_peines(id) ON DELETE CASCADE',
         ],
+        'mod_peine_decideurs' => [
+            'PRIMARY KEY (peine_id, arbitre_id)',
+            'FOREIGN KEY (peine_id) REFERENCES mod_peines(id) ON DELETE CASCADE',
+        ],
     ];
 
     /** Les colonnes ajoutées depuis la 0.6 : celles qu'une table plus ancienne reçoit. */
     private const AJOUTEES = [
         'member_moderation' => [
             'strikes_admin', 'chute_soldee_le', 'chute_soldee_vote', 'soutien_lu_le',
-            'vote_retire_par_id', 'vote_retire_par_nom', 'vote_retire_motif', 'vote_retire_le',
+            'vote_retire_par_id', 'vote_retire_par_nom', 'vote_retire_motif', 'vote_retire_le', 'gracie_le', 'gestes',
         ],
         'mod_votes'         => ['voter_created_at'],
     ];

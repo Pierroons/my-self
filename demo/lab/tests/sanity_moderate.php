@@ -771,12 +771,12 @@ $voteC && $modC['reputation'] === Moderate::config()->reputationInitiale && $por
 // porté —, sans nombre à régler ; `RAISONS_DU_CROISEMENT` et `CAUSES_DUES` sont
 // des listes de noms, comme `REPRISE_DE` ; `DESACCORDS` porte les requêtes d'une
 // reprise oubliée ; `GARDE` est le nom d'un point de reprise. Les `ISSUE_` sont les
-// quatre degrés nommés de l'échelle d'un recours, et `JETON` la liste des colonnes qu'un
-// jeton porte : des noms, sans nombre à régler.
+// quatre degrés nommés de l'échelle d'un recours, `JETON` la liste des colonnes qu'un
+// jeton porte, `ETATS_DE_REPUTATION` les états que l'issue 3 lève : des noms, sans nombre à régler.
 $jumelles = array_values(array_filter(
     array_keys((new ReflectionClass(Moteur::class))->getConstants()),
     static fn (string $c): bool => !str_starts_with($c, 'REASON_') && !str_starts_with($c, 'ISSUE_')
-        && !in_array($c, ['SANS_FIN', 'DUREE_MAX', 'VOTE_AU_PLAFOND', 'VOTE_RECU', 'RAISONS_DU_CROISEMENT', 'CAUSES_DUES', 'REPRISE_DE', 'DESACCORDS', 'GARDE', 'JETON'], true)
+        && !in_array($c, ['SANS_FIN', 'DUREE_MAX', 'VOTE_AU_PLAFOND', 'VOTE_RECU', 'RAISONS_DU_CROISEMENT', 'CAUSES_DUES', 'REPRISE_DE', 'DESACCORDS', 'GARDE', 'JETON', 'ETATS_DE_REPUTATION'], true)
 ));
 $jumelles === []
     ? ok('le moteur ne garde aucune constante de seuil à côté de la config')
@@ -9996,11 +9996,15 @@ $aFaire272 === [] && $duLab272['colonnes'] === $duModule272['colonnes'] && $duLa
         "mod_votes : target_typein('post','member')", 'mod_votes : valuein(-1,1)',
     ]
     && count($duModule272['colonnes']) > 0
-    && $duModule272['cles'] === ['mod_peine_causes.peine_id → mod_peines(id) CASCADE', 'mod_recours.peine_id → mod_peines(id) CASCADE']
+    && $duModule272['cles'] === [
+        'mod_peine_causes.peine_id → mod_peines(id) CASCADE', 'mod_peine_decideurs.peine_id → mod_peines(id) CASCADE',
+        'mod_recours.peine_id → mod_peines(id) CASCADE',
+    ]
     && $duLab272['cles'] === [
         'member_moderation.account_id → accounts(id) CASCADE',
         'mod_pack_flags.voter_id → accounts(id) CASCADE',
         'mod_peine_causes.peine_id → mod_peines(id) CASCADE',
+        'mod_peine_decideurs.peine_id → mod_peines(id) CASCADE',
         'mod_peines.account_id → accounts(id) CASCADE',
         'mod_recours.account_id → accounts(id) CASCADE',
         'mod_recours.peine_id → mod_peines(id) CASCADE',
@@ -10131,6 +10135,7 @@ $depot274['ok'] && ($depot274['rang'] ?? null) === 1 && Moderate::estBanni($pdo,
     && !$doublon274['ok'] && count($actes274) === 1 && $actes274[0]['arbitre'] === null && $actes274[0]['arbitre_id'] === null
     && $actes274[0]['rang'] === 1 && count($ouverts274) === 1 && $ouverts274[0]['texte'] === $texte274
     && $ouverts274[0]['jeton'] === Moderate::jeton($pdo, $cible274) && count($siens274) === 1 && $siens274[0]['clos_cause'] === null
+    && $siens274[0]['attendu_le'] === $siens274[0]['depose_le'] + Moderate::config()->delaiReponseRecoursSecondes
     ? ok('⭐ un ban se conteste dès son premier jour : le dépôt ne lève rien, ne porte aucun arbitre, et la console le lit avec son texte et le jeton du compte ; un second dépôt attend la réponse du premier')
     : nok('⭐ le dépôt d\'un recours ne tient pas : ' . json_encode([$depot274, $doublon274, $actes274, $ouverts274, $siens274], JSON_UNESCAPED_UNICODE));
 
@@ -10375,6 +10380,216 @@ $grace286 = Moderate::adminPardon($pdo, $c286, idDe($pdo, 'arbitre-un'), motif()
     ? ok('⭐ le jeton porte la suspension du vote : rendue entre l\'affichage et la grâce, la grâce refuse')
     : nok('⭐ le jeton ignore la suspension du vote : ' . json_encode([$vu286, $grace286], JSON_UNESCAPED_UNICODE));
 
+// ── 287. ⭐ L'issue 3 porte la réputation AU MOINS au départ, jamais en dessous ──
+// Une réputation de 25 reste à 25 ; liée en texte, `MAX()` la ramenait à 20.
+$c287 = membre($pdo, 'cible-287');
+poserReputation($pdo, $c287, 25);
+Moderate::adminBan($pdo, $c287, idDe($pdo, 'arbitre-un'), motif(), 3600);
+$d287 = Moderate::deposerRecours($pdo, $c287, motif());
+$r287 = Moderate::repondreRecours($pdo, (int) ($d287['recours'] ?? 0), idDe($pdo, 'arbitre-deux'), Moderate::ISSUE_REPUTATION_RENDUE, motif());
+$rep287 = Moderate::getReputation($pdo, $c287)['reputation'];
+$r287['ok'] && $rep287 === 25
+    ? ok('⭐ l\'issue 3 garde une réputation au-dessus du départ : 25 reste 25')
+    : nok('⭐ l\'issue 3 abaisse une réputation au-dessus du départ : ' . json_encode([$r287, $rep287], JSON_UNESCAPED_UNICODE));
+
+// ── 288. ⭐ Aucun MAX ni MIN du moteur ne prend une valeur liée sans la convertir ─
+// Liée en texte, une valeur l'emporte sur tout nombre dans `max()` et `min()` de
+// SQLite : l'issue 3 abaissait la réputation, le point rendu au croisement passait
+// le plafond. Chaque `?` d'un `MAX(`/`MIN(` est `CAST(? AS INTEGER)`, ou comparé à
+// une colonne (`= ?`), dont l'affinité s'applique.
+// Le SQL du moteur : ses seules chaînes, lues par le tokeniseur de PHP — le `max()` de
+// PHP et son `?` ternaire n'y entrent pas, une requête écrite sur plusieurs lignes oui.
+$source288 = '';
+foreach (token_get_all((string) file_get_contents(__DIR__ . '/../../../bi-self/selfmoderate/src/Moderate.php')) as $jeton288) {
+    if (is_array($jeton288) && in_array($jeton288[0], [T_CONSTANT_ENCAPSED_STRING, T_ENCAPSED_AND_WHITESPACE], true)) {
+        $source288 .= ' ' . $jeton288[1];
+    }
+}
+$fautes288 = [];
+$lus288 = 0;
+for ($ou288 = 0; preg_match('/\b(?:MAX|MIN|max|min)\s*\(/', $source288, $m288, PREG_OFFSET_CAPTURE, $ou288) === 1; ) {
+    $debut288 = $m288[0][1] + strlen($m288[0][0]);
+    $lus288++;
+    [$profondeur288, $i288] = [1, $debut288];
+    while ($i288 < strlen($source288) && $profondeur288 > 0) {
+        $profondeur288 += ['(' => 1, ')' => -1][$source288[$i288]] ?? 0;
+        $i288++;
+    }
+    $corps288 = substr($source288, $debut288, $i288 - $debut288 - 1);
+    foreach (array_keys(array_filter(str_split($corps288), static fn (string $c): bool => $c === '?')) as $q288) {
+        $avant288 = substr($corps288, max(0, $q288 - 5), 5);
+        if (!str_ends_with($avant288, 'CAST(') && !preg_match('/=\s*$/', $avant288)) {
+            $fautes288[] = trim(substr($corps288, 0, 80));
+        }
+    }
+    $ou288 = $debut288;
+}
+$fautes288 === [] && $lus288 >= 4
+    ? ok('⭐ chaque valeur liée dans un MAX ou un MIN du moteur est convertie en entier, ou comparée à une colonne (' . $lus288 . ' lus dans le SQL)')
+    : nok('⭐ un MAX ou un MIN du moteur prend une valeur liée sans la convertir, ou le contrôle ne lit rien : ' . json_encode(['fautes' => array_values(array_unique($fautes288)), 'lus' => $lus288], JSON_UNESCAPED_UNICODE));
+
+// ── 289. ⭐ Une peine d'avant une grâce ne se conteste plus ───────────────────
+// La grâce a tout remis au départ : un recours sur une peine qu'elle suit rendrait
+// le strike d'une peine d'après. Un recours clos sans objet par la grâce ne laisse
+// pas croire à une réponse.
+$c289 = membre($pdo, 'cible-289');
+Moderate::adminBan($pdo, $c289, idDe($pdo, 'arbitre-un'), motif(), 600);
+$hR += 700;
+$d289 = Moderate::deposerRecours($pdo, $c289, motif());
+Moderate::adminPardon($pdo, $c289, idDe($pdo, 'arbitre-deux'), motif());
+$clos289 = $pdo->query('SELECT clos_cause FROM mod_recours WHERE id = ' . (int) ($d289['recours'] ?? 0))->fetchColumn();
+$hR += 10;
+Moderate::adminBan($pdo, $c289, idDe($pdo, 'arbitre-un'), motif(), 3600);
+$peine1289 = (int) $pdo->query("SELECT MIN(id) FROM mod_peines WHERE account_id = $c289")->fetchColumn();
+$redepot289 = Moderate::deposerRecours($pdo, $c289, motif(), $peine1289);
+$strikes289 = Moderate::getReputation($pdo, $c289)['strikes'];
+$d289['ok'] && $clos289 === 'sans_objet' && !$redepot289['ok'] && str_contains($redepot289['message'], 'grâce') && $strikes289 === 1
+    ? ok('⭐ une peine d\'avant une grâce ne se conteste plus, et le refus le dit ; le strike de la peine d\'après reste')
+    : nok('⭐ une peine d\'avant une grâce se conteste encore : ' . json_encode([$d289, $clos289, $redepot289, $strikes289], JSON_UNESCAPED_UNICODE));
+
+// ── 290. ⭐ L'issue 3 lève les états de réputation, et n'efface que les causes ──
+// Les votes qui ont causé la peine perdent leur effet ; un vote reçu après elle le
+// garde. Un état de réputation ouvert tombe, comme à la grâce.
+$c290 = membre($pdo, 'cible-290');
+$avantPeine290 = membre($pdo, 'cause-290');
+Moderate::applyVote($pdo, $avantPeine290, 'member', $c290, -1, motif(), 'agressif');
+Moderate::adminBan($pdo, $c290, idDe($pdo, 'arbitre-un'), motif(), 600);
+$hR += 700;
+$apresPeine290 = membre($pdo, 'apres-290');
+Moderate::applyVote($pdo, $apresPeine290, 'member', $c290, -1, motif(), 'agressif');
+planterSignal($pdo, $c290, 'perte_du_vote_due');
+$d290 = Moderate::deposerRecours($pdo, $c290, motif());
+$r290 = Moderate::repondreRecours($pdo, (int) ($d290['recours'] ?? 0), idDe($pdo, 'arbitre-deux'), Moderate::ISSUE_REPUTATION_RENDUE, motif());
+$effets290 = $pdo->query("SELECT voter_id, effet FROM mod_votes WHERE target_author = $c290 ORDER BY id")->fetchAll(PDO::FETCH_KEY_PAIR);
+$signal290 = (int) $pdo->query("SELECT COUNT(*) FROM mod_signaux WHERE account_id = $c290 AND cause = 'perte_du_vote_due'")->fetchColumn();
+$r290['ok'] && ($effets290[$avantPeine290] ?? null) === 0 && ($effets290[$apresPeine290] ?? null) === -1 && $signal290 === 0
+    ? ok('⭐ l\'issue 3 efface l\'effet des seuls votes qui ont causé la peine, et lève les états de réputation')
+    : nok('⭐ l\'issue 3 efface trop, ou laisse un état de réputation : ' . json_encode([$r290, $effets290, $signal290], JSON_UNESCAPED_UNICODE));
+
+// ── 291. ⭐ Le jeton voit un geste qui ne change ni l'échéance, ni les strikes, ni la suspension ─
+// Une réponse qui maintient, entre l'affichage et le clic : la levée refuse ; une
+// réponse lue deux fois ne passe qu'une fois ; une prolongation et une réponse
+// portées par un jeton périmé refusent.
+$c291 = membre($pdo, 'cible-291');
+Moderate::adminBan($pdo, $c291, idDe($pdo, 'arbitre-un'), motif(), 3600);
+$vu291 = Moderate::jeton($pdo, $c291);
+$d291 = Moderate::deposerRecours($pdo, $c291, motif());
+$vuRecours291 = Moderate::jeton($pdo, $c291);
+$r291 = Moderate::repondreRecours($pdo, (int) ($d291['recours'] ?? 0), idDe($pdo, 'arbitre-deux'), Moderate::ISSUE_RIEN, motif(), $vuRecours291);
+$encore291 = Moderate::repondreRecours($pdo, (int) ($d291['recours'] ?? 0), idDe($pdo, 'arbitre-banc'), Moderate::ISSUE_RESTE_LEVE, motif());
+$lever291 = Moderate::adminLever($pdo, $c291, idDe($pdo, 'arbitre-un'), motif(), $vu291);
+$prolonger291 = Moderate::adminProlonger($pdo, $c291, idDe($pdo, 'arbitre-un'), motif(), 600, false, $vu291);
+$d2291 = Moderate::deposerRecours($pdo, $c291, motif());
+$reponse291 = Moderate::repondreRecours($pdo, (int) ($d2291['recours'] ?? 0), idDe($pdo, 'arbitre-banc'), Moderate::ISSUE_RIEN, motif(), $vuRecours291);
+$r291['ok'] && !$encore291['ok'] && !$lever291['ok'] && str_contains($lever291['message'], 'a changé')
+    && !$prolonger291['ok'] && $d2291['ok'] && !$reponse291['ok'] && Moderate::estBanni($pdo, $c291)
+    ? ok('⭐ le jeton voit une réponse qui maintient, un dépôt : la levée, la prolongation et la réponse portées par un jeton d\'avant refusent ; un recours clos ne se répond plus')
+    : nok('⭐ un jeton d\'avant passe, ou un recours clos se répond encore : ' . json_encode([$r291, $encore291, $lever291, $prolonger291, $reponse291], JSON_UNESCAPED_UNICODE));
+
+// ── 292. ⭐ Au second recours, tous ceux qui ont décidé de la peine sont récusés ; d'une
+//        période à l'autre, seul le premier répondant de la période l'est ─────────
+$c292 = membre($pdo, 'cible-292');
+$quatre292 = [arbitreDuBanc($pdo, 'a-292'), arbitreDuBanc($pdo, 'b-292'), arbitreDuBanc($pdo, 'c-292'), arbitreDuBanc($pdo, 'd-292'), arbitreDuBanc($pdo, 'e-292')];
+[$a292, $b292, $cc292, $dd292, $e292] = $quatre292;
+Moderate::adminBan($pdo, $c292, $a292, motif(), 0, true);
+Moderate::adminPardon($pdo, $c292, $a292, motif());
+Moderate::adminBan($pdo, $c292, $a292, motif(), 3600);
+Moderate::adminProlonger($pdo, $c292, $b292, motif(), 600);
+Moderate::adminProlonger($pdo, $c292, $cc292, motif(), 0, true);
+$p1292 = Moderate::deposerRecours($pdo, $c292, motif());
+Moderate::repondreRecours($pdo, (int) ($p1292['recours'] ?? 0), $dd292, Moderate::ISSUE_RIEN, motif());
+$p2292 = Moderate::deposerRecours($pdo, $c292, motif());
+$s292 = (int) ($p2292['recours'] ?? 0);
+$recuses292 = array_map(static fn (int $qui): bool => Moderate::repondreRecours($pdo, $s292, $qui, Moderate::ISSUE_RIEN, motif())['ok'], [$a292, $b292, $cc292, $dd292]);
+$file292 = array_values(array_filter(Moderate::recoursOuverts($pdo), static fn (array $r): bool => $r['recours'] === $s292))[0]['recuses'] ?? [];
+sort($file292);
+$e2292 = Moderate::repondreRecours($pdo, $s292, $e292, Moderate::ISSUE_RIEN, motif());
+// La période suivante : le premier répondant d'avant n'est plus récusé.
+$hR += Moderate::config()->fenetreRecoursSecondes + 10;
+$q1292 = Moderate::deposerRecours($pdo, $c292, motif());
+Moderate::repondreRecours($pdo, (int) ($q1292['recours'] ?? 0), $e292, Moderate::ISSUE_RIEN, motif());
+$q2292 = Moderate::deposerRecours($pdo, $c292, motif());
+$dPeriode2292 = Moderate::repondreRecours($pdo, (int) ($q2292['recours'] ?? 0), $dd292, Moderate::ISSUE_RIEN, motif());
+$attendus292 = [$a292, $b292, $cc292, $dd292];
+sort($attendus292);
+$recuses292 === [false, false, false, false] && $file292 === $attendus292 && $e2292['ok'] && $q2292['ok'] && $dPeriode2292['ok']
+    ? ok('⭐ au second recours, l\'auteur, chaque prolongateur et le premier répondant sont récusés, et la console le dit ; à la période suivante, le premier répondant d\'avant répond de nouveau')
+    : nok('⭐ un décideur de la peine répond au second recours, ou la récusation déborde sa période : ' . json_encode([$recuses292, $file292, $attendus292, $e2292, $q2292, $dPeriode2292], JSON_UNESCAPED_UNICODE));
+Moderate::adminPardon($pdo, $c292, $e292, motif());
+
+// ── 293. ⭐ Ce qui est déjà accordé se voit, et ce qui est appliqué s'inscrit ────
+// Au second recours, la console lit la réponse du premier et ce qu'il a accordé. Un
+// strike déjà rendu ne se rend pas : `strike_rendu` dit faux, au recours comme à
+// l'acte. Une levée avant le plancher s'inscrit anticipée.
+$c293 = membre($pdo, 'cible-293');
+Moderate::adminBan($pdo, $c293, idDe($pdo, 'arbitre-un'), motif(), 3600);
+$d1293 = Moderate::deposerRecours($pdo, $c293, motif());
+$motif293 = motif();
+Moderate::repondreRecours($pdo, (int) ($d1293['recours'] ?? 0), idDe($pdo, 'arbitre-deux'), Moderate::ISSUE_STRIKE_RENDU, $motif293);
+$leve293 = array_values(array_filter($journal->de($c293, 'ban_leve'), static fn (array $a): bool => $a['cause'] === 'recours'))[0] ?? [];
+$d2293 = Moderate::deposerRecours($pdo, $c293, motif());
+$file293 = array_values(array_filter(Moderate::recoursOuverts($pdo), static fn (array $r): bool => $r['recours'] === ($d2293['recours'] ?? -1)))[0] ?? [];
+Moderate::repondreRecours($pdo, (int) ($d2293['recours'] ?? 0), idDe($pdo, 'arbitre-banc'), Moderate::ISSUE_REPUTATION_RENDUE, motif());
+$applique293 = Moderate::recoursDe($pdo, $c293)[0]['applique'] ?? null;
+$acte293 = array_values(array_filter($journal->de($c293, 'recours_repondu'), static fn (array $a): bool => $a['rang'] === 2))[0] ?? [];
+($leve293['anticipee'] ?? null) === true && is_int($leve293['plancher'] ?? null)
+    && ($file293['deja'] ?? null) === 2 && ($file293['premier']['reponse'] ?? null) === $motif293
+    && $applique293 === ['leve' => false, 'strike_rendu' => false, 'reputation_rendue' => true]
+    && ($acte293['strike_rendu'] ?? null) === false
+    ? ok('⭐ au second recours, la console lit la réponse du premier et ce qu\'il a accordé ; ce qui est appliqué s\'inscrit au recours et à l\'acte ; une levée avant le plancher s\'inscrit anticipée')
+    : nok('⭐ ce qui est accordé se cache, ou ce qui est inscrit ne l\'a pas été : ' . json_encode([$leve293, $file293['deja'] ?? null, $file293['premier'] ?? null, $applique293, $acte293], JSON_UNESCAPED_UNICODE));
+
+// ── 294. ⭐ Un arbitre qu'un pair a banni ne compte pas parmi ceux qui peuvent répondre ─
+$f294 = dirname((string) getenv('LAB_DB_PATH')) . '/recours-294.db';
+@unlink($f294);
+$b294 = new PDO('sqlite:' . $f294);
+$b294->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+$b294->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
+$b294->exec((string) file_get_contents(__DIR__ . '/../schema.sql'));
+[$a294, $bb294] = [arbitreDuBanc($b294, 'a-294'), arbitreDuBanc($b294, 'b-294')];
+$m294 = membre($b294, 'cible-294');
+Moderate::adminBan($b294, $m294, $a294, motif(), 3600);
+$d1294 = Moderate::deposerRecours($b294, $m294, motif());
+Moderate::repondreRecours($b294, (int) ($d1294['recours'] ?? 0), $a294, Moderate::ISSUE_RIEN, motif());
+Moderate::deposerRecours($b294, $m294, motif());
+$avant294 = in_array('arbitres_insuffisants', array_column(Moderate::etatDuSite($b294), 'cause'), true);
+Moderate::adminBan($b294, $bb294, $a294, motif(), 3600);
+$apres294 = in_array('arbitres_insuffisants', array_column(Moderate::etatDuSite($b294), 'cause'), true);
+$b294 = null;
+@unlink($f294);
+!$avant294 && $apres294
+    ? ok('⭐ un arbitre qu\'un pair a banni ne compte pas : le second recours se signale sans arbitre')
+    : nok('⭐ l\'état du site compte un arbitre banni par un pair : ' . json_encode([$avant294, $apres294]));
+
+// ── 295. ⭐ Une peine échue, pas encore inscrite, se lit finie à la page du membre ─
+$c295 = membre($pdo, 'cible-295');
+Moderate::adminBan($pdo, $c295, idDe($pdo, 'arbitre-un'), motif(), 600);
+$hR += Moderate::config()->fenetreRecoursSecondes + 1000;
+$possibles295 = Moderate::recoursPossibles($pdo, $c295)[0] ?? [];
+array_key_exists('rang', $possibles295) && $possibles295['rang'] === null && $possibles295['fin'] !== null
+    ? ok('⭐ une peine échue dont la fin n\'est pas inscrite se lit finie : passé sa période, la page ne propose plus de recours')
+    : nok('⭐ la page du membre offre un recours que le dépôt refusera : ' . json_encode($possibles295, JSON_UNESCAPED_UNICODE));
+
+// ── 296. ⭐ L'état du site répond sur une base qui n'a pas encore monté le recours ─
+$f296 = dirname((string) getenv('LAB_DB_PATH')) . '/recours-296.db';
+@unlink($f296);
+$b296 = new PDO('sqlite:' . $f296);
+$b296->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+$b296->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
+$b296->exec((string) file_get_contents(__DIR__ . '/../schema.sql'));
+$b296->exec('DROP TABLE mod_recours');
+$etat296 = null;
+try {
+    $etat296 = array_column(Moderate::etatDuSite($b296), 'cause');
+} catch (Throwable $e296) {
+    $etat296 = get_class($e296) . ' : ' . $e296->getMessage();
+}
+$b296 = null;
+@unlink($f296);
+is_array($etat296) && array_intersect($etat296, ['recours_en_souffrance', 'arbitres_insuffisants', 'arbitres_non_declares']) === []
+    ? ok('⭐ l\'état du site répond sur une base qui n\'a pas encore monté le recours, sans rien en dire')
+    : nok('⭐ l\'état du site lève sur une base pas encore montée : ' . json_encode($etat296, JSON_UNESCAPED_UNICODE));
+
 horlogeRendue($pdo);
 
 // ── 282. ⭐ Par HTTP : le membre dépose, la console montre la file, l'arbitre répond ─
@@ -10390,17 +10605,30 @@ Moderate::adminBan($pdo, $victime282, idDe($pdo, 'arbitre-un'), motif(), 3600);
 $serveur282 = serveurLab();
 $profil282 = requeteLab($serveur282, '/profile.php', $sessionMembre282);
 $csrfM282 = csrfDeLaPage($profil282['corps']);
+// Un texte qui porte une balise : la console doit l'échapper, pas l'interpréter.
+$texte282 = motif() . ' <i>souligné</i>';
 $depot282 = $csrfM282 !== null
-    ? requeteLab($serveur282, '/api/recours.php', $sessionMembre282, $csrfM282, ['texte' => motif()])
+    ? requeteLab($serveur282, '/api/recours.php', $sessionMembre282, $csrfM282, ['texte' => $texte282])
     : ['code' => 0, 'corps' => ''];
 $recours282 = (int) $pdo->query("SELECT id FROM mod_recours WHERE account_id = $membre282")->fetchColumn();
 $console282 = requeteLab($serveur282, '/admin.php', $sessionArbitre282);
 $csrfA282 = csrfDeLaPage($console282['corps']);
+$echappe282 = str_contains($console282['corps'], '&lt;i&gt;souligné&lt;/i&gt;') && !str_contains($console282['corps'], '<i>souligné</i>');
+// Une issue qui n'est pas un entier se refuse, sans clore le recours ; un jeton périmé aussi.
+$vuAvant282 = Moderate::jeton($pdo, $membre282);
+$issueTexte282 = $csrfA282 !== null
+    ? requeteLab($serveur282, '/api/admin.php', $sessionArbitre282, $csrfA282,
+        ['action' => 'recours', 'recours' => $recours282, 'issue' => 'trois', 'motif' => motif(), 'jeton' => $vuAvant282])
+    : ['code' => 0, 'corps' => ''];
 $reponse282 = $csrfA282 !== null
     ? requeteLab($serveur282, '/api/admin.php', $sessionArbitre282, $csrfA282,
         ['action' => 'recours', 'recours' => $recours282, 'issue' => 1, 'motif' => motif(), 'jeton' => Moderate::jeton($pdo, $membre282)])
     : ['code' => 0, 'corps' => ''];
 $apres282 = requeteLab($serveur282, '/profile.php', $sessionMembre282);
+$perime282 = $csrfA282 !== null
+    ? requeteLab($serveur282, '/api/admin.php', $sessionArbitre282, $csrfA282,
+        ['action' => 'moderate', 'account_id' => $victime282, 'op' => 'lever', 'motif' => motif(), 'jeton' => ['banned_until' => 1, 'strikes' => 0, 'vote_muted_until' => 0, 'gestes' => 0]])
+    : ['code' => 0, 'corps' => ''];
 // Un corps qui nomme un autre compte ne dépose rien pour lui : la route prend celui de la session.
 if ($csrfM282 !== null) {
     requeteLab($serveur282, '/api/recours.php', $sessionMembre282, $csrfM282, ['texte' => motif(), 'compte' => $victime282]);
@@ -10413,6 +10641,8 @@ $profil282['code'] === 200 && str_contains($profil282['corps'], 'id="recours-dep
     && str_contains($console282['corps'], 'data-jeton=')
     && $reponse282['code'] === 200 && str_contains($reponse282['corps'], '"ok":true') && !Moderate::estBanni($pdo, $membre282)
     && $apres282['code'] === 200 && str_contains($apres282['corps'], '@arbitre-282') && $detourne282 === 0
+    && $echappe282 && $issueTexte282['code'] === 400 && $perime282['code'] === 400 && str_contains($perime282['corps'], 'a chang')
+    && Moderate::estBanni($pdo, $victime282)
     ? ok('⭐ par HTTP, le membre dépose son recours depuis son profil, la console le montre avec le jeton du compte, l\'arbitre y répond par sa route, et le profil dit la réponse ; la route ne dépose que pour le compte de la session')
     : nok('⭐ le recours ne passe pas par les pages et les routes du lab : ' . json_encode([
         'profil' => [$profil282['code'], str_contains($profil282['corps'], 'id="recours-deposer"')],
@@ -10420,6 +10650,8 @@ $profil282['code'] === 200 && str_contains($profil282['corps'], 'id="recours-dep
         'console' => [$console282['code'], str_contains($console282['corps'], 'data-recours="' . $recours282 . '"')],
         'reponse' => [$reponse282['code'], substr($reponse282['corps'], 0, 200)],
         'apres' => [$apres282['code'], str_contains($apres282['corps'], '@arbitre-282')], 'detourne' => $detourne282,
+        'echappe' => $echappe282, 'issue_texte' => [$issueTexte282['code'], substr($issueTexte282['corps'], 0, 120)],
+        'perime' => [$perime282['code'], substr($perime282['corps'], 0, 160)],
     ], JSON_UNESCAPED_UNICODE));
 
 // ── Fin 1. ⭐ En fin de banc : un état et son signal vont ensemble, la case dit la table ─

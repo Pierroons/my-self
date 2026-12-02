@@ -222,7 +222,16 @@ table.adm tr:last-child td{border-bottom:none}
     <?php if ($finsEnPanne !== null): ?>
       <span style="color:var(--danger)">⚠ Des peines échues attendent leur clôture : le balayage a échoué (<?= h($finsEnPanne) ?>).</span><br>
     <?php endif; ?>
-    <?php foreach (Moderate::etatDuSite($pdo) as $etatSite): ?>
+    <?php
+      // L'état du site se lit sous garde : une vue `arbitres` illisible, une base pas encore
+      // montée ne font pas tomber la console.
+      try {
+          $etatsSite = Moderate::etatDuSite($pdo);
+      } catch (\Throwable $e) {
+          $etatsSite = [['cause' => 'illisible', 'depuis' => Moderate::maintenant(), 'detail' => $e->getMessage()]];
+      }
+    ?>
+    <?php foreach ($etatsSite as $etatSite): ?>
       <?php if ($etatSite['cause'] === 'liens_muets'): ?>
         <span style="color:var(--warn)">⚠ Aucun message privé en base depuis le <?= h(date('d/m/Y', $etatSite['depuis'])) ?> : le quorum ne lit aucun lien, chaque votant fait sa voix.</span><br>
       <?php elseif ($etatSite['cause'] === 'horloge_en_retard'): ?>
@@ -234,7 +243,9 @@ table.adm tr:last-child td{border-bottom:none}
       <?php elseif ($etatSite['cause'] === 'arbitres_insuffisants'): ?>
         <span style="color:var(--danger)">⚠ <?= (int) $etatSite['recours'] ?> recours qu'aucun arbitre déclaré ne peut prendre : au second recours, ni l'auteur de la peine ni celui qui a répondu au premier ne répondent.</span><br>
       <?php elseif ($etatSite['cause'] === 'arbitres_non_declares'): ?>
-        <span style="color:var(--danger)">⚠ La vue « arbitres » manque : aucun geste d'arbitre ne se signe.</span><br>
+        <span style="color:var(--danger)">⚠ La vue « arbitres » manque ou ne se lit pas<?= isset($etatSite['detail']) ? ' (' . h($etatSite['detail']) . ')' : '' ?> : aucun geste d'arbitre ne se signe.</span><br>
+      <?php elseif ($etatSite['cause'] === 'illisible'): ?>
+        <span style="color:var(--danger)">⚠ L'état du site ne se lit pas : <?= h($etatSite['detail']) ?></span><br>
       <?php endif; ?>
     <?php endforeach; ?>
     <?php if ($erreurJournal !== null): ?>
@@ -282,9 +293,12 @@ table.adm tr:last-child td{border-bottom:none}
             · <?= h($rec['peine']['origine'] === 'auto' ? 'réputation à zéro' : (string) $rec['peine']['motif']) ?>
             <br><span class="muted"><?= $dt($rec['peine']['debut']) ?> → <?= $dt($rec['peine']['echeance']) ?><?= $rec['peine']['fin'] !== null ? ' · finie' : '' ?>
             · <?= (int) $rec['peine']['votes'] ?> vote(s) de <?= (int) $rec['peine']['votants'] ?> votant(s) à son début</span></td>
-          <td style="max-width:320px;white-space:pre-wrap"><?= h($rec['texte']) ?></td>
+          <td style="max-width:320px;white-space:pre-wrap"><?= h($rec['texte']) ?><?php if ($rec['premier'] !== null): ?>
+            <br><span class="muted">Premier recours : issue <?= (int) $rec['premier']['issue'] ?>, @<?= h((string) $rec['premier']['arbitre']) ?> le <?= $dt($rec['premier']['repondu_le']) ?> — « <?= h((string) $rec['premier']['reponse']) ?> »</span><?php endif; ?>
+            <?php if ($rec['deja'] > 0): ?><br><span class="muted">Déjà accordé sur cette peine : jusqu'à l'issue <?= (int) $rec['deja'] ?>.</span><?php endif; ?></td>
           <td style="white-space:nowrap"><?php if ($recuse): ?><span class="muted">un autre arbitre répond</span><?php else: $jetonRec = h((string) json_encode($rec['jeton'])); ?>
             <?php foreach ([0 => '0 maintenir', 1 => '1 lever le reste', 2 => '2 + strike', 3 => '3 + réputation'] as $issue => $libelle): ?>
+              <?php if ($issue === 1 && $rec['peine']['fin'] !== null) { continue; } ?>
               <button class="btn <?= $issue === 0 ? 'btn-ghost ' : '' ?>mini js-recours" data-recours="<?= (int) $rec['recours'] ?>" data-issue="<?= $issue ?>" data-jeton="<?= $jetonRec ?>"><?= h($libelle) ?></button>
             <?php endforeach; ?>
           <?php endif; ?></td></tr>

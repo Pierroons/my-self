@@ -166,6 +166,8 @@ CREATE TABLE IF NOT EXISTS member_moderation (
     vote_retire_par_nom TEXT,
     vote_retire_motif   TEXT,
     vote_retire_le      INTEGER NOT NULL DEFAULT 0,
+    gracie_le      INTEGER NOT NULL DEFAULT 0,  -- la dernière grâce : une peine d'avant elle ne se conteste plus
+    gestes         INTEGER NOT NULL DEFAULT 0,  -- les gestes faits sur le compte, que le jeton d'une console porte
     chute_soldee_le INTEGER NOT NULL DEFAULT 0, -- instant de la dernière chute soldée (fin de ban, grâce, levée)
     chute_soldee_vote INTEGER NOT NULL DEFAULT 0, -- identifiant du dernier vote inscrit à ce solde : le quorum ne
                                                   -- lit que les votes d'après, quelle que soit leur date
@@ -278,7 +280,7 @@ CREATE TABLE IF NOT EXISTS mod_peines (
     decide_par_nom    TEXT,
     prolongations     INTEGER NOT NULL DEFAULT 0,
     fin               INTEGER,           -- NULL tant qu'elle court ; l'échéance quand le temps l'a close
-    fin_cause         TEXT,              -- 'echeance' | 'levee' | 'grace' | 'meute_detectee' (avant la 0.9.0) |
+    fin_cause         TEXT,              -- 'echeance' | 'levee' | 'grace' | 'recours' | 'meute_detectee' (avant la 0.9.0) |
                                          -- 'hors_moteur' : fermée par migrerBans(), sa fin réelle inconnue
     fin_arbitre_id    INTEGER,
     fin_arbitre_nom   TEXT,
@@ -318,6 +320,9 @@ CREATE TABLE IF NOT EXISTS mod_recours (
     issue         INTEGER CHECK (issue BETWEEN 0 AND 3),  -- 0 rien · 1 reste levé · 2 + strike rendu · 3 + réputation
     reponse       TEXT,
     clos_cause    TEXT CHECK (clos_cause IN ('reponse', 'sans_objet')),
+    leve              INTEGER,                   -- ce que la réponse a réellement appliqué
+    strike_rendu      INTEGER,
+    reputation_rendue INTEGER,
     FOREIGN KEY (peine_id) REFERENCES mod_peines(id) ON DELETE CASCADE,
     FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE
 );
@@ -325,6 +330,15 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_recours_ouvert ON mod_recours(peine_id) WH
 CREATE UNIQUE INDEX IF NOT EXISTS idx_recours_parcours ON mod_recours(peine_id, fenetre_debut, rang);
 CREATE INDEX IF NOT EXISTS idx_recours_compte ON mod_recours(account_id, id);
 CREATE INDEX IF NOT EXISTS idx_recours_file ON mod_recours(depose_le) WHERE clos_cause IS NULL;
+
+-- Chaque arbitre qui a décidé d'une peine — l'a prononcée ou prolongée — : tous sont
+-- récusés au second recours.
+CREATE TABLE IF NOT EXISTS mod_peine_decideurs (
+    peine_id   INTEGER NOT NULL,
+    arbitre_id INTEGER NOT NULL,
+    PRIMARY KEY (peine_id, arbitre_id),
+    FOREIGN KEY (peine_id) REFERENCES mod_peines(id) ON DELETE CASCADE
+);
 
 -- Les arbitres de la modération : la vue que le moteur exige pour signer un geste
 -- (`Moderate::arbitres()`), sur la colonne que la console lit pour ouvrir ses pages.

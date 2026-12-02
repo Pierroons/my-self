@@ -242,13 +242,19 @@ render_header(t('prf.title'), $account);
           <?= h(sprintf(t('prf.mod.rec.attente'), date('d/m/Y H:i', $mr['depose_le']), date('d/m/Y H:i', $mr['attendu_le']))) ?>
         <?php elseif ($mr['clos_cause'] === 'sans_objet'): ?>
           <?= h(sprintf(t('prf.mod.rec.sansobjet'), date('d/m/Y H:i', $mr['depose_le']))) ?>
-        <?php else: ?>
-          <?= h(sprintf(t('prf.mod.rec.repondu'), date('d/m/Y H:i', $mr['depose_le']), date('d/m/Y H:i', (int) $mr['repondu_le']), (string) $mr['arbitre'], t('prf.mod.rec.issue' . (int) $mr['issue']), (string) $mr['reponse'])) ?>
+        <?php else:
+          // Ce que la réponse a réellement fait, pas le libellé de l'issue choisie.
+          $fait = array_keys(array_filter($mr['applique'] ?? []));
+          $effet = (int) $mr['issue'] === 0 ? t('prf.mod.rec.maintenue')
+              : ($fait === [] ? t('prf.mod.rec.dejaaccorde') : implode(', ', array_map(static fn (string $f): string => t('prf.mod.rec.fait.' . $f), $fait)));
+        ?>
+          <?= h(sprintf(t('prf.mod.rec.repondu'), date('d/m/Y H:i', $mr['depose_le']), date('d/m/Y', $mr['peine_le']), date('d/m/Y H:i', (int) $mr['repondu_le']), (string) $mr['arbitre'], $effet, (string) $mr['reponse'])) ?>
         <?php endif; ?></p>
       <?php endforeach; ?>
       <?php if ($aContester !== null): ?>
         <p class="muted" style="margin:8px 0 6px;font-size:13px"><?= h(sprintf(
             t('prf.mod.rec.form'),
+            date('d/m/Y', (int) $aContester['debut']),
             t($aContester['rang'] === 2 ? 'prf.mod.rec.rang2' : 'prf.mod.rec.rang1'),
             date('d/m/Y H:i', (int) $aContester['fenetre_fin'])
         )) ?></p>
