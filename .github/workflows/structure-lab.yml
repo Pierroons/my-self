@@ -1541,9 +1541,9 @@ jobs:
         run: |
           # @plante
           # Les gardes des gestes d'arbitre, retirées tour à tour : le refus
-          # quand aucun journal n'est branché — avec l'appel qui tolère un
-          # journal absent, sans quoi le geste échouerait au lieu de passer en
-          # silence ; le ban d'arbitre qui efface la revue ouverte ; la
+          # quand aucun journal n'est branché, à l'entrée et sous le verrou
+          # (`transactionDuGeste()`), puis sous le verrou seul, pour un journal
+          # débranché entre les deux ; le ban d'arbitre qui efface la revue ouverte ; la
           # transaction du balayage ; le verrou pris dans la transaction d'un
           # hôte ; le refus d'une peine qui attend sa fin ; la décision sur l'état
           # relu sous le verrou ; le refus des gestes dans la transaction d'un
@@ -1554,14 +1554,16 @@ jobs:
           # refuse hors d'une écriture du moteur — la garde le rend bruyant par
           # construction, et le canari « écrit sur une lecture » la plante.
           M=bi-self/selfmoderate/src/Moderate.php
-          for cas in journal revue balayage hote attente relecture hote-geste hote-vote inconnu enchaine compteur; do
+          for cas in journal journal_relu revue balayage hote attente relecture hote-geste hote-vote inconnu enchaine compteur; do
             cp "$M" /tmp/moderate.arbitrage.intact
             CAS="$cas" python3 - "$M" <<'PY'
           import os, sys
           p = sys.argv[1]
           s = open(p, encoding='utf-8').read()
           remplacements = {
-              'journal': [('        $sansTrace = self::refusSansJournal();\n', '        $sansTrace = null;\n', 10)],
+              'journal': [('        $sansTrace = self::refusSansJournal();\n', '        $sansTrace = null;\n', 10),
+                          ('self::refusSansJournal() ?? $ecriture()', '$ecriture()', 1)],
+              'journal_relu': [('self::refusSansJournal() ?? $ecriture()', '$ecriture()', 1)],
               'revue':   [("            )->execute([$jusqua, $maintenant, trim($motif), $episode, $maintenant, $accountId]);\n",
                            "            )->execute([$jusqua, $maintenant, trim($motif), $episode, $maintenant, $accountId]);\n            self::retirerDeLaFile($pdo, $accountId, $etat['signaux']);\n", 1)],
               'balayage': [("$close = self::transaction($pdo, static fn (): ?bool => self::rattraper($pdo, (int) $row['account_id'], contenir: true, clore: $refuse === null));",
@@ -1593,6 +1595,7 @@ jobs:
             fi
             case $cas in
               journal) attendu='passe sans journal' ;;
+              journal_relu) attendu='quand le journal se débranche avant sa transaction' ;;
               revue)   attendu="un ban d'arbitre efface la revue" ;;
               balayage) attendu='le balayage inscrit une fin de peine avant de tenir le verrou' ;;
               hote)      attendu="un acte s'inscrit dans la transaction d'un hôte sans le verrou" ;;
@@ -2015,7 +2018,7 @@ jobs:
                      garde_oubliee guillemets filtre_sans_s filtre_espace default_null defaut_zero cle_composee alias_rowid \
                      ligne_tue casse_doubles vue_temp casse_ailleurs casse_colonnes nommer_colonne reprise_brute enveloppe \
                      drapeau_seul commentaires sans_marqueur previous_perdu null_casse ouverture_avalee validation_avalee \
-                     requete_nue garde_absente signal_tu horloge_tue horloge_texte silencieux desc sans_rowid tranche \
+                     requete_nue garde_absente signal_tu horloge_tue horloge_texte desc sans_rowid tranche \
                      migrer_nomme ensure_nomme; do
             PLANTE=$(mktemp -d)
             cp -r bi-self/selfmoderate/src "$PLANTE/src"

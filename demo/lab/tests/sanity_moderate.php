@@ -1365,7 +1365,9 @@ Moderate::setJournal($journal);
 $echu = membre($pdo, 'peine-echue-journal-mort');
 poserReputation($pdo, $echu, 1);
 Moderate::applyVote($pdo, membre($pdo, 'votant-echu'), 'member', $echu, -1, motif(), 'agressif');
-vieillirBan($pdo, $echu, 10_000);
+// Échue depuis une minute : vieillie au-delà de `remiseStrikesSecondes`, la remise
+// inscrite au retour du journal ferait aussi tomber `journal_en_panne`, à la place de la fin.
+finirBan($pdo, $echu);
 Moderate::setJournal(new JournalEnPanne());
 $leveLecture = null;
 $pendantPanne = null;
