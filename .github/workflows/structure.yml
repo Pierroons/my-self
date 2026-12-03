@@ -630,8 +630,8 @@ jobs:
           # @plante
           sortie=$(node demo/bi-self-duo/tests/sanity_sse_relance.js) || { echo "$sortie"; exit 1; }
           echo "$sortie"
-          echo "$sortie" | grep -qE '^OK — 11/11 ' \
-            || { echo "::error::le banc de la relance du flux n'a pas joué ses 11 cas"; exit 1; }
+          echo "$sortie" | grep -qE '^OK — 15/15 ' \
+            || { echo "::error::le banc de la relance du flux n'a pas joué ses 15 cas"; exit 1; }
           canari() {  # canari <fichier> <avant> <après> <ligne rouge attendue>
             F="$1"; cp "$F" /tmp/relance.intact; avant=$(md5sum "$F" | cut -d" " -f1)
             python3 -c 'import sys; f,a,b=sys.argv[1:4]; s=open(f).read(); n=s.count(a); sys.exit("motif trouvé %d fois" % n) if n != 1 else open(f,"w").write(s.replace(a,b))' "$F" "$2" "$3" \
@@ -659,6 +659,10 @@ jobs:
           canari $J '      es.close();' '' 'la fin de session annoncée par le serveur ferme le flux sans relance'
           canari demo/bi-self-duo/frontend/moderate.html '<script src="/js/sse-relance.js"></script>' '' \
             "moderate.html charge sse-relance.js avant son script, et son connectSSE() l'appelle"
+          canari $J "        dire('disconnected — reload the page', false);" "        dire('disconnected — reload the page', true);" \
+            "l'abandon éteint l'indicateur de la page"
+          canari demo/bi-self-duo/frontend/moderate.html ', !actif);' ', false);' \
+            "moderate.html éteint son indicateur quand le flux s'arrête"
 
       - name: Garde-fou — ce que le déploiement de l'arbre emporte
         run: bash deploy/my-self/tests/test_deploy.sh

@@ -33,13 +33,13 @@ class FluxDeBanc {
 // Une page comme celles de la démo : connectSSE() ferme l'ancien flux, ouvre le
 // suivant, le range dans `state`, puis le confie à SseRelance.
 function page() {
-  const p = { etat: {}, statuts: [], minuteries: [], ouvertures: 0 };
+  const p = { etat: {}, statuts: [], actifs: [], minuteries: [], ouvertures: 0 };
   p.connecter = () => {
     if (p.etat.eventSource) p.etat.eventSource.close();
     const es = new FluxDeBanc();
     p.etat.eventSource = es;
     p.ouvertures++;
-    SseRelance.suivre(es, p.etat, p.connecter, (t) => p.statuts.push(t),
+    SseRelance.suivre(es, p.etat, p.connecter, (t, a) => { p.statuts.push(t); p.actifs.push(a); },
       (fn, ms) => p.minuteries.push({ fn, ms }));
     return es;
   };
@@ -55,6 +55,7 @@ console.log('▸ La relance');
   if (m) m.fn();
   verdict('un flux refusé est relancé après 2 s', p.minuteries.length === 1 && m.ms === 2000 && p.ouvertures === 2,
     `minuteries ${JSON.stringify(p.minuteries.map((x) => x.ms))}, ouvertures ${p.ouvertures}`);
+  verdict("pendant les relances, l'indicateur reste allumé", p.actifs[0] === true, `actif ${p.actifs[0]}`);
 }
 {
   const p = page(); refuser(p.connecter());
@@ -65,6 +66,7 @@ console.log('▸ La relance');
   verdict('après cinq essais refusés, la page cesse et dit de recharger',
     p.ouvertures === 6 && dernier(p.statuts) === 'disconnected — reload the page',
     `ouvertures ${p.ouvertures}, statut « ${dernier(p.statuts)} »`);
+  verdict("l'abandon éteint l'indicateur de la page", dernier(p.actifs) === false, `actif ${dernier(p.actifs)}`);
 }
 {
   const p = page(); const es = p.connecter();
@@ -94,7 +96,7 @@ console.log('▸ La relance');
   const p = page(); const es = p.connecter();
   es.emettre('close');
   verdict('la fin de session annoncée par le serveur ferme le flux sans relance',
-    es.readyState === 2 && p.minuteries.length === 0 && dernier(p.statuts) === 'closed',
+    es.readyState === 2 && p.minuteries.length === 0 && dernier(p.statuts) === 'closed' && dernier(p.actifs) === false,
     `readyState ${es.readyState}, minuteries ${p.minuteries.length}`);
 }
 
@@ -109,6 +111,9 @@ for (const nom of ['recover.html', 'moderate.html', 'duo.html']) {
   verdict(`${nom} charge sse-relance.js avant son script, et son connectSSE() l'appelle`,
     charge >= 0 && inline > charge && corps.includes('SseRelance.suivre(es, state, connectSSE'),
     `chargé ${charge >= 0}, avant le script ${inline > charge}, appelé ${corps.includes('SseRelance.suivre(es, state, connectSSE')}`);
+  if (nom !== 'duo.html') { // duo.html n'a pas d'indicateur
+    verdict(`${nom} éteint son indicateur quand le flux s'arrête`, corps.includes("classList.toggle('paused', !actif)"));
+  }
 }
 
 console.log(`\n${echecs === 0 ? 'OK' : 'ÉCHEC'} — ${total - echecs}/${total} — la démo relance un flux refusé, un nombre borné de fois\n`);

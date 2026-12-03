@@ -359,7 +359,10 @@ function connectSSE() {
   es.addEventListener('ping', (e) => {
     try { const d = JSON.parse(e.data); if (typeof d.offset === 'number') state.sseOffset = d.offset; } catch (_) {}
   });
-  SseRelance.suivre(es, state, connectSSE, (texte) => { $('sse-status').textContent = texte; });
+  SseRelance.suivre(es, state, connectSSE, (texte, actif) => {
+    $('sse-status').textContent = texte;
+    $('sse-dot').classList.toggle('paused', !actif);
+  });
 }
 
 function addLog(payload) {

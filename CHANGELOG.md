@@ -22,8 +22,10 @@ rechargement.
 - `frontend/js/sse-relance.js`, chargé par les trois pages, relance un flux refusé après 2, 4, 8, 16 puis
   30 secondes, puis demande de recharger la page. Une ouverture réussie remet le compteur à zéro ; la fin
   de session annoncée par le serveur ferme le flux sans relance.
+- Quand la page renonce, ou que la session se termine, son indicateur de flux s'éteint avec le texte :
+  il restait allumé à côté de « disconnected ».
 - Un banc, `demo/bi-self-duo/tests/sanity_sse_relance.js`, éprouve le vrai fichier avec un flux et une
-  minuterie de banc : 11 cas, et huit canaris en CI.
+  minuterie de banc : 15 cas, et dix canaris en CI.
 
 ### La démo bi-self range tout son état dans son dossier de sessions — 25 novembre 2026
 
