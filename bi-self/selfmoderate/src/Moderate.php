@@ -6242,9 +6242,10 @@ class Moderate
      * `arbitre` est le compte qui a posé le ban, `decide_par` celui de la
      * dernière décision (le ban, ou sa dernière prolongation) ; null pour la
      * machine ou une peine reprise d'avant la 0.9.0 (`migrerBans()`). `peine` est
-     * sa ligne dans l'historique (`peinesDe()`).
+     * sa ligne dans l'historique (`peinesDe()`). `username` est null pour un compte que
+     * l'hôte a supprimé : la ligne reste, l'arbitre voit ce qui demeure.
      *
-     * @return list<array{account_id: int, username: string, origine: ?string, motif: ?string,
+     * @return list<array{account_id: int, username: ?string, origine: ?string, motif: ?string,
      *                    debut: int, jusqu_a: int, reste: int, sans_fin: bool, plancher: ?int, episode: int,
      *                    a_revoir: bool, revue: ?array{signal: int, detections: int},
      *                    chute: ?array{votants: int, ages_jours: list<int>, etalement: int, voix_sans_lien: int,
@@ -6262,7 +6263,7 @@ class Moderate
                     m.strikes, s.id AS revue, s.detections,
                     p.id AS peine, p.arbitre_id, p.arbitre_nom, p.echeance_initiale, p.prolongations,
                     p.decide_par_id, p.decide_par_nom
-               FROM member_moderation m JOIN accounts a ON a.id = m.account_id
+               FROM member_moderation m LEFT JOIN accounts a ON a.id = m.account_id
           LEFT JOIN mod_signaux s ON s.account_id = m.account_id AND s.cause = 'ban_auto' AND s.vu_le IS NULL
           LEFT JOIN mod_peines p ON p.account_id = m.account_id AND p.fin IS NULL
               WHERE m.banned_until > 0 AND m.banned_until > ? ORDER BY m.banned_until ASC LIMIT ?"
@@ -6276,7 +6277,7 @@ class Moderate
             $fin   = (int) $r['banned_until'];
             return [
                 'account_id' => (int) $r['account_id'],
-                'username'   => (string) $r['username'],
+                'username'   => $r['username'] === null ? null : (string) $r['username'],
                 'origine'    => $r['ban_origine'] !== null ? (string) $r['ban_origine'] : null,
                 'motif'      => $r['ban_motif'] !== null ? (string) $r['ban_motif'] : null,
                 'debut'      => $debut,
@@ -6538,7 +6539,8 @@ class Moderate
             $arbitres = self::jouer(
                 $pdo,
                 'SELECT x.account_id AS id, COALESCE(m.banned_until, 0) AS banned_until, m.ban_origine
-                   FROM arbitres x LEFT JOIN member_moderation m ON m.account_id = x.account_id'
+                   FROM arbitres x JOIN accounts a ON a.id = x.account_id
+              LEFT JOIN member_moderation m ON m.account_id = x.account_id'
             )->fetchAll(PDO::FETCH_ASSOC);
         } catch (\Throwable $e) {
             $etats[] = ['cause' => 'arbitres_non_declares', 'depuis' => $t]
@@ -6592,7 +6594,7 @@ class Moderate
      * aurait portée ; `signaux` les rend toutes. Les valeurs sont listées dans le
      * schéma de référence, leurs deux familles dans `famille()`. Un drapeau sans
      * sa cause laisserait l'admin appliquer le même geste à des situations
-     * opposées.
+     * opposées. `username` est null pour un compte que l'hôte a supprimé.
      */
     public static function flaggedForReview(PDO $pdo, int $limit = 50): array
     {
@@ -6602,7 +6604,7 @@ class Moderate
             'SELECT m.account_id, a.username, m.reputation, m.strikes, m.convalescent
                FROM mod_signaux s
                JOIN member_moderation m ON m.account_id = s.account_id
-               JOIN accounts a ON a.id = s.account_id
+          LEFT JOIN accounts a ON a.id = s.account_id
               WHERE s.vu_le IS NULL
            GROUP BY s.account_id ORDER BY MIN(s.ouvert_le), s.account_id LIMIT ?'
         );
@@ -6621,9 +6623,10 @@ class Moderate
      * ancienne en tête de chaque page, au plus `$parCause` lignes par cause, et
      * `total_cause` pour dire ce que la page tait. Un tiers qui provoque cent
      * salves remplit la page des salves, et aucune autre cause ne sort de la vue.
-     * `signal` et `detections` sont ce qu'un geste rend en `$vu`.
+     * `signal` et `detections` sont ce qu'un geste rend en `$vu`. `username` est null
+     * pour un compte que l'hôte a supprimé.
      *
-     * @return list<array{signal: int, account_id: int, username: string, cause: string, famille: string,
+     * @return list<array{signal: int, account_id: int, username: ?string, cause: string, famille: string,
      *                    ouvert_le: int, derniere_le: int, occurrences: int, detections: int, reputation: ?int, total_cause: int}>
      */
     public static function signauxOuverts(PDO $pdo, int $parCause = 50, ?string $cause = null): array
@@ -6638,7 +6641,7 @@ class Moderate
         $page = $pdo->prepare(
             'SELECT s.id, s.account_id, a.username, s.cause, s.ouvert_le, s.derniere_le, s.occurrences, s.detections, m.reputation
                FROM mod_signaux s
-               JOIN accounts a ON a.id = s.account_id
+          LEFT JOIN accounts a ON a.id = s.account_id
           LEFT JOIN member_moderation m ON m.account_id = s.account_id
               WHERE s.cause = ? AND s.vu_le IS NULL
            ORDER BY s.ouvert_le, s.id LIMIT ?'
@@ -6653,7 +6656,7 @@ class Moderate
                 $lignes[] = [
                     'signal'      => (int) $s['id'],
                     'account_id'  => (int) $s['account_id'],
-                    'username'    => (string) $s['username'],
+                    'username'    => $s['username'] === null ? null : (string) $s['username'],
                     'cause'       => (string) $s['cause'],
                     'famille'     => self::famille((string) $s['cause']),
                     'ouvert_le'   => (int) $s['ouvert_le'],

@@ -324,6 +324,21 @@ The engine is a static class; the host passes its `PDO` connection on every call
 
 Two partial indexes serve the arbiter's lists and `bansEnCours()`: `member_moderation(account_id) WHERE needs_review = 1` and `member_moderation(banned_until) WHERE banned_until > 0`; the sweep, which also reads convalescence, scans the table. The module requires the `pdo_sqlite` and `mbstring` extensions.
 
+### When an account is deleted
+
+Version 0.9.0 deletes nothing: your host's schema decides what deleting an account takes with it. The engine's tables
+have no key to `accounts`; a key you add, or a deletion you write, takes what it targets, and nothing else.
+
+- **What the engine keeps** with no action from you: the votes cast and received, their reasons, the penalty history,
+  the appeals and the signals. The journal keeps its acts; it lasts as long as the storage you give it.
+- **What its reads say about it**: the arbiter's lists (`bansEnCours()`, `flaggedForReview()`, `signauxOuverts()`,
+  `recoursOuverts()`, `suspensionsEnCours()`) keep the row of a departed account, with a null name. A departed arbiter
+  no longer arbitrates, neither in `arbitres()` nor in the site state's count. In the quorum, a departed voter casts
+  no voice.
+- **What comes** in a later version: an action the host calls when it deletes an account. The votes cast are detached
+  from the identifier, the reason leaves with the vote, the punished account's history leaves with it, and a dated
+  purge is set by the host.
+
 ### Install and upgrade
 
 `Moderate::monter($pdo)` installs the engine's schema in your database, or completes that of any version since 0.6:

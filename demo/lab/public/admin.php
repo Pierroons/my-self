@@ -134,6 +134,8 @@ $suites = [
 $sevColor = ['info' => '#9aa9b6', 'faible' => '#6cb6ff', 'moyen' => '#d4a056', 'eleve' => '#e0824f', 'critique' => '#d96459'];
 $statutColor = ['nouveau' => '#d4a056', 'valide' => '#3fb98c', 'rejete' => '#d96459'];
 $dt = fn(int $t): string => $t ? date('d/m H:i', $t) : '—';
+// Un compte que l'hôte a supprimé garde ses lignes : la console le dit au lieu d'un nom vide.
+$nom = static fn (?string $u): string => $u === null ? '<span class="muted">compte supprimé</span>' : '@' . h($u);
 
 render_header('Administration', $account);
 ?>
@@ -264,7 +266,7 @@ table.adm tr:last-child td{border-bottom:none}
   <?php if ($repriseManquante !== null): ?><?php elseif (!$bans): ?><p class="muted">Aucun ban en cours.</p><?php else: ?>
   <table class="adm"><tr><th>Compte</th><th>Origine</th><th>Motif</th><th>Chute</th><th>Fin</th><th>Reste</th><th>Plancher</th><th></th></tr>
     <?php foreach ($bans as $b): ?>
-      <tr><td>@<?= h($b['username']) ?><?php if ($b['a_revoir']): ?> <span class="tag-sm" style="color:var(--warn);border-color:var(--warn)">à revoir</span><?php endif; ?></td>
+      <tr><td><?= $nom($b['username']) ?><?php if ($b['a_revoir']): ?> <span class="tag-sm" style="color:var(--warn);border-color:var(--warn)">à revoir</span><?php endif; ?></td>
           <td><?= $b['origine'] === 'auto' ? 'automatique' : ($b['origine'] === 'admin' ? 'arbitre' : '—') ?><?= $b['arbitre'] !== null ? ' @' . h($b['arbitre']['nom']) : '' ?> · épisode <?= (int) $b['episode'] ?></td>
           <td><?= h($b['origine'] === 'auto' ? 'réputation à zéro' : (string) $b['motif']) ?></td>
           <td><?php if ($b['chute'] === null): ?>—<?php else: $ch = $b['chute']; ?>
@@ -289,7 +291,7 @@ table.adm tr:last-child td{border-bottom:none}
   <p class="muted" style="margin-top:0;font-size:12.5px">Issues emboîtées, sans aggravation : 0 maintient · 1 lève le reste · 2 rend aussi le strike · 3 rend aussi la réputation. Pendant un recours, la peine ne se lève ni ne se rallonge par un autre geste ; la grâce reste permise.</p>
   <table class="adm"><tr><th>Compte</th><th>Recours</th><th>Peine</th><th>Ce que dit le membre</th><th></th></tr>
     <?php foreach ($recoursAttente as $rec): $recuse = in_array((int) $account['id'], $rec['recuses'], true); ?>
-      <tr><td>@<?= h((string) $rec['username']) ?><?php if ($rec['en_souffrance']): ?> <span class="tag-sm" style="color:var(--warn);border-color:var(--warn)">en souffrance</span><?php endif; ?></td>
+      <tr><td><?= $nom($rec['username']) ?><?php if ($rec['en_souffrance']): ?> <span class="tag-sm" style="color:var(--warn);border-color:var(--warn)">en souffrance</span><?php endif; ?></td>
           <td><?= (int) $rec['rang'] === 2 ? 'second' : 'premier' ?> · déposé le <?= $dt($rec['depose_le']) ?><br><span class="muted">réponse annoncée avant le <?= $dt($rec['attendu_le']) ?></span></td>
           <td><?= $rec['peine']['origine'] === 'auto' ? 'automatique' : 'arbitre' . ($rec['peine']['arbitre'] !== null ? ' @' . h((string) $rec['peine']['arbitre']) : '') ?>
             · <?= h($rec['peine']['origine'] === 'auto' ? 'réputation à zéro' : (string) $rec['peine']['motif']) ?>
@@ -311,7 +313,7 @@ table.adm tr:last-child td{border-bottom:none}
   <h3 style="margin:16px 0 6px;font-size:14px">🔇 Votes suspendus</h3>
   <table class="adm"><tr><th>Compte</th><th>Jusqu'au</th><th>Par</th><th>Motif</th></tr>
     <?php foreach ($suspensions as $s): ?>
-      <tr><td>@<?= h((string) $s['username']) ?></td><td><?= $dt($s['jusqu_a']) ?></td>
+      <tr><td><?= $nom($s['username']) ?></td><td><?= $dt($s['jusqu_a']) ?></td>
           <td><?= $s['par'] !== null ? '@' . h($s['par']['nom']) . ' · ' . $dt($s['le']) : '—' ?></td><td><?= h((string) $s['motif']) ?></td></tr>
     <?php endforeach; ?>
   </table><?php endif; ?>
@@ -324,7 +326,7 @@ table.adm tr:last-child td{border-bottom:none}
       <tr><th colspan="5" style="text-align:left"><?= h($causes[$f['cause']] ?? $f['cause']) ?>
         <span class="muted">— <?= $affiches ?> <?= $affiches > 1 ? 'signaux' : 'signal' ?><?= $f['total_cause'] > $affiches ? ' affichés sur ' . (int) $f['total_cause'] . ', les plus anciens d\'abord' : '' ?></span></th></tr>
       <?php endif; ?>
-      <tr><td>@<?= h($f['username']) ?><?php if (in_array($f['cause'], ['chute_sans_quorum', 'reputation_zero', 'perte_du_vote_due'], true)): ?>
+      <tr><td><?= $nom($f['username']) ?><?php if (in_array($f['cause'], ['chute_sans_quorum', 'reputation_zero', 'perte_du_vote_due'], true)): ?>
             <br><span class="muted"><?= h($quorumEnClair(Moderate::compositionChute($pdo, (int) $f['account_id'], Moderate::maintenant()))) ?></span><?php endif; ?>
           <?php if ($f['cause'] === 'quorum_tenu'): ?>
             <br><span class="muted">critiques : <?= h($quorumEnClair(Moderate::compositionChute($pdo, (int) $f['account_id'], Moderate::maintenant()))) ?></span>

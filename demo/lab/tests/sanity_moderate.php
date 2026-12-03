@@ -11047,6 +11047,68 @@ is_string($leve313) && str_contains($leve313, 'refus 313') && $rendu313 === null
     ? ok('⭐ sous un PDO silencieux, une fermeture de peine que la base refuse fait échouer la levée en entier, et l\'hôte retrouve son mode')
     : nok('⭐ sous un PDO silencieux, une écriture refusée passe pour un succès, ou l\'hôte perd son mode : ' . json_encode([$leve313, $rendu313, $mode313, $banni313, $ouverte313], JSON_UNESCAPED_UNICODE));
 
+// ── 314. ⭐ Un votant, une cible et un arbitre supprimés par l'hôte : les lectures gardent les lignes ─
+// L'hôte déclare ses arbitres par une table à lui, et supprime des comptes sans clé
+// étrangère. Les listes de l'arbitre gardent les lignes et disent le compte parti (nom
+// nul) ; un arbitre parti n'arbitre plus, ni dans la liste ni au compte de l'état du site.
+$f314 = dirname((string) getenv('LAB_DB_PATH')) . '/t7-314.db';
+@unlink($f314);
+$b314 = new PDO('sqlite:' . $f314);
+$b314->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+$b314->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
+$b314->exec((string) file_get_contents(__DIR__ . '/../schema.sql'));
+$b314->exec('PRAGMA foreign_keys = OFF');
+$b314->exec('CREATE TABLE roles_314 (account_id INTEGER NOT NULL)');
+$b314->exec('DROP VIEW arbitres');
+$b314->exec('CREATE VIEW arbitres AS SELECT account_id FROM roles_314');
+$arbitre314 = static function (string $nom) use ($b314): int {
+    $id = membre($b314, $nom);
+    $b314->prepare('INSERT INTO roles_314 (account_id) VALUES (?)')->execute([$id]);
+    return $id;
+};
+[$a314, $bb314, $e314] = [$arbitre314('a-314'), $arbitre314('b-314'), $arbitre314('e-314')];
+$c314 = membre($b314, 'cible-314');
+$v314 = membre($b314, 'votant-314');
+Moderate::applyVote($b314, $v314, 'member', $c314, -1, motif(), 'agressif');
+Moderate::adminBan($b314, $c314, $a314, motif(), 3600);
+planterSignal($b314, $c314, 'salve_rapide');
+$d1314 = Moderate::deposerRecours($b314, $c314, motif());
+Moderate::repondreRecours($b314, (int) ($d1314['recours'] ?? 0), $bb314, Moderate::ISSUE_RIEN, motif());
+$d2314 = Moderate::deposerRecours($b314, $c314, motif());
+$s314 = membre($b314, 'suspendu-314');
+Moderate::adminSuspendreVote($b314, $s314, $a314, motif());
+$avant314 = in_array('arbitres_insuffisants', array_column(Moderate::etatDuSite($b314), 'cause'), true);
+$b314->exec("DELETE FROM accounts WHERE id IN ($c314, $e314, $v314, $s314)");
+$lu314 = [];
+try {
+    $lu314 = [
+        'arbitres'    => array_column(Moderate::arbitres($b314), 'id'),
+        'insuffisant' => in_array('arbitres_insuffisants', array_column(Moderate::etatDuSite($b314), 'cause'), true),
+        'bans'        => array_column(array_filter(Moderate::bansEnCours($b314), static fn (array $b): bool => $b['account_id'] === $c314), 'username'),
+        'revue'       => array_column(array_filter(Moderate::flaggedForReview($b314), static fn (array $f): bool => (int) $f['account_id'] === $c314), 'username'),
+        'signaux'     => array_column(array_filter(Moderate::signauxOuverts($b314), static fn (array $s): bool => $s['account_id'] === $c314), 'username'),
+        'recours'     => array_column(array_filter(Moderate::recoursOuverts($b314), static fn (array $r): bool => $r['account_id'] === $c314), 'username'),
+        'suspendus'   => array_column(array_filter(Moderate::suspensionsEnCours($b314), static fn (array $s): bool => $s['account_id'] === $s314), 'username'),
+        'peines'      => count(Moderate::peinesDe($b314, $c314)),
+        'siens'       => count(Moderate::recoursDe($b314, $c314)),
+    ];
+} catch (Throwable $e314e) {
+    $lu314 = get_class($e314e) . ' : ' . $e314e->getMessage();
+}
+$b314 = null;
+@unlink($f314);
+$attendus314 = [$a314, $bb314];
+sort($attendus314);
+$arbitres314 = $lu314['arbitres'] ?? null;
+if (is_array($arbitres314)) {
+    sort($arbitres314);
+}
+($d2314['ok'] ?? false) && !$avant314 && is_array($lu314) && $arbitres314 === $attendus314 && $lu314['insuffisant']
+    && $lu314['bans'] === [null] && $lu314['revue'] === [null] && $lu314['signaux'] === [null] && $lu314['recours'] === [null]
+    && $lu314['suspendus'] === [null] && $lu314['peines'] === 1 && $lu314['siens'] === 2
+    ? ok('⭐ un votant, une cible et un arbitre supprimés : les listes gardent leurs lignes et disent le compte parti ; l\'arbitre parti ne compte plus, ni dans la liste ni à l\'état du site')
+    : nok('⭐ une lecture perd la ligne d\'un compte supprimé, ou compte un arbitre parti : ' . json_encode([$d2314, $avant314, $lu314], JSON_UNESCAPED_UNICODE));
+
 horlogeRendue($pdo);
 
 // ── 282. ⭐ Par HTTP : le membre dépose, la console montre la file, l'arbitre répond ─

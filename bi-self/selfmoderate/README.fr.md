@@ -327,6 +327,22 @@ Le moteur est une classe statique ; l'hôte fournit la connexion `PDO` à chaque
 
 Deux index partiels servent les listes de l'arbitre et `bansEnCours()` : `member_moderation(account_id) WHERE needs_review = 1` et `member_moderation(banned_until) WHERE banned_until > 0` ; le balayage, qui lit aussi la convalescence, parcourt la table. Le module exige les extensions `pdo_sqlite` et `mbstring`.
 
+### Quand un compte se supprime
+
+La 0.9.0 ne supprime rien : c'est le schéma de ton hôte qui décide ce que la suppression d'un compte emporte. Les tables
+du moteur n'ont aucune clé vers `accounts` ; une clé que tu poses, ou un effacement que tu écris, emporte ce qu'il vise,
+et rien d'autre.
+
+- **Ce que le moteur garde** sans geste de ta part : les votes émis et reçus, leurs motifs, l'historique des peines, les
+  recours et les signaux. Le journal garde ses actes ; sa durée est celle du stockage que tu lui donnes.
+- **Ce que ses lectures en disent** : les listes de l'arbitre (`bansEnCours()`, `flaggedForReview()`,
+  `signauxOuverts()`, `recoursOuverts()`, `suspensionsEnCours()`) gardent la ligne d'un compte parti, avec un nom nul.
+  Un arbitre parti n'arbitre plus, ni dans `arbitres()` ni au compte de l'état du site. Au quorum, un votant parti ne
+  fait pas de voix.
+- **Ce qui vient** dans une version suivante : un geste que l'hôte appelle quand il supprime un compte. Les votes émis
+  y sont détachés de l'identifiant, le motif part avec le vote, l'historique du compte puni part avec lui, et une purge
+  datée se règle chez l'hôte.
+
 ### Installer et monter
 
 `Moderate::monter($pdo)` pose le schéma du moteur dans ta base, ou complète celui d'une version depuis la 0.6 : les
