@@ -11216,6 +11216,58 @@ $avant317 === 1 && $lu317 === 0
     ? ok('⭐ les strikes reviennent à zéro après le temps sans peine, avec leur acte, strikes_admin gardé ; une issue 2 sur la peine d\'avant la remise ne prend pas le strike du ban suivant ; une peine sans fin ne remet rien')
     : nok('⭐ la remise à zéro des strikes ne tient pas : ' . json_encode([$avant317, $lu317, $ligne317, $actes317, $d317, $apres317, $rendu317, $sansFinLu317], JSON_UNESCAPED_UNICODE));
 
+// ── 318. ⭐ La page des bans montre d'abord les bans sans fin, et dit combien courent ─
+// Une page bornée trie les bans par fin : les bans sans fin, les plus lourds, en
+// sortaient les premiers. Ils passent en tête, et le total se lit à part.
+$f318 = dirname((string) getenv('LAB_DB_PATH')) . '/bans-318.db';
+@unlink($f318);
+$b318 = new PDO('sqlite:' . $f318);
+$b318->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+$b318->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
+$b318->exec((string) file_get_contents(__DIR__ . '/../schema.sql'));
+$a318 = arbitreDuBanc($b318, 'a-318');
+[$court318, $long318, $sansFin318] = [membre($b318, 'court-318'), membre($b318, 'long-318'), membre($b318, 'sans-fin-318')];
+Moderate::adminBan($b318, $court318, $a318, motif(), 600);
+Moderate::adminBan($b318, $long318, $a318, motif(), 7200);
+Moderate::adminBan($b318, $sansFin318, $a318, motif(), 0, true);
+$page318 = array_column(Moderate::bansEnCours($b318, 2), 'account_id');
+$total318 = Moderate::nombreDeBansEnCours($b318);
+$b318 = null;
+@unlink($f318);
+$page318 === [$sansFin318, $court318] && $total318 === 3
+    ? ok('⭐ une page bornée de bans montre d\'abord les bans sans fin, puis les plus proches de leur fin, et le total se lit à part')
+    : nok('⭐ un ban sans fin sort de la page des bans, ou le total manque : ' . json_encode([$page318, [$sansFin318, $court318], $total318]));
+
+// ── 319. ⭐ La reprise d'une case sans date ne perd pas son signal ──────────────
+// Sur une base d'intégrateur où `updated_at` admet NULL, la case ouverte sans date
+// devenait une ligne refusée, sautée sans trace, puis la case se recalait fermée. Le
+// signal prend l'instant de la reprise.
+$f319 = dirname((string) getenv('LAB_DB_PATH')) . '/reprise-319.db';
+@unlink($f319);
+$b319 = new PDO('sqlite:' . $f319);
+$b319->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+$b319->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
+$b319->exec((string) file_get_contents(__DIR__ . '/../schema.sql'));
+$b319->exec('ALTER TABLE member_moderation RENAME TO member_moderation_319');
+$b319->exec('CREATE TABLE member_moderation AS SELECT * FROM member_moderation_319 WHERE 0');
+$c319 = membre($b319, 'cible-319');
+$b319->prepare("INSERT INTO member_moderation (account_id, reputation, strikes, strikes_admin, voting_rights, banned_until, ban_debut,
+                    convalescent, last_regen_at, vote_muted_until, needs_review, review_reason, updated_at)
+                VALUES (?, 20, 0, 0, 1, 0, 0, 0, 0, 0, 1, 'salve_rapide', NULL)")->execute([$c319]);
+$repris319 = null;
+try {
+    $repris319 = Moderate::migrerSignaux($b319);
+} catch (Throwable $e319) {
+    $repris319 = get_class($e319) . ' : ' . $e319->getMessage();
+}
+$signal319 = $b319->query("SELECT cause, ouvert_le FROM mod_signaux WHERE account_id = $c319")->fetch();
+$case319 = (int) $b319->query("SELECT needs_review FROM member_moderation WHERE account_id = $c319")->fetchColumn();
+$b319 = null;
+@unlink($f319);
+$repris319 === 1 && ($signal319['cause'] ?? null) === 'salve_rapide' && ($signal319['ouvert_le'] ?? null) === $hR && $case319 === 1
+    ? ok('⭐ la reprise d\'une case sans date garde son signal, daté de la reprise, et la case reste ouverte')
+    : nok('⭐ la reprise saute un signal sans date : ' . json_encode([$repris319, $signal319, $case319], JSON_UNESCAPED_UNICODE));
+
 horlogeRendue($pdo);
 
 // ── 282. ⭐ Par HTTP : le membre dépose, la console montre la file, l'arbitre répond ─

@@ -3183,7 +3183,8 @@ class Moderate
      * forme y deviendrait un signal sans un mot. Rend le nombre de signaux repris.
      *
      * Une case ouverte devient une ligne ; sans cause, `signal_anterieur`, que seul
-     * un arbitre ferme ; sa date est la dernière écriture de la ligne. Un état ne
+     * un arbitre ferme ; sa date est la dernière écriture de la ligne, ou l'instant de
+     * la reprise quand la ligne n'en porte pas : un signal ne saute pas sans trace. Un état ne
      * passe que si son état tient : la chute reste ouverte sous un ban d'arbitre,
      * que rien ne lève avec elle. Un ban automatique en cours reçoit son signal
      * même quand la case portait autre chose — elle laissait un comportement, ou
@@ -3194,9 +3195,11 @@ class Moderate
     {
         $garde = self::enExceptions($pdo);
         $avant = (int) self::lireOuNommer($pdo, 'SELECT COUNT(*) FROM mod_signaux', [])->fetchColumn();
-        $pdo->exec(
+        $t = self::maintenant();
+        self::jouer(
+            $pdo,
             "INSERT OR IGNORE INTO mod_signaux (account_id, cause, ouvert_le, derniere_le)
-             SELECT account_id, COALESCE(review_reason, 'signal_anterieur'), updated_at, updated_at
+             SELECT account_id, COALESCE(review_reason, 'signal_anterieur'), COALESCE(updated_at, ?), COALESCE(updated_at, ?)
                FROM member_moderation
               WHERE needs_review = 1
                 AND CASE review_reason
@@ -3204,14 +3207,17 @@ class Moderate
                       WHEN 'journal_en_panne' THEN banned_until > 0
                       WHEN 'reputation_zero'  THEN convalescent = 1 AND (banned_until = 0 OR ban_origine IS NOT 'auto')
                       ELSE 1
-                    END"
+                    END",
+            [$t, $t]
         );
-        $pdo->exec(
+        self::jouer(
+            $pdo,
             "INSERT OR IGNORE INTO mod_signaux (account_id, cause, ouvert_le, derniere_le, vu_le)
-             SELECT account_id, 'ban_auto', COALESCE(NULLIF(ban_debut, 0), updated_at), COALESCE(NULLIF(ban_debut, 0), updated_at),
-                    CASE WHEN needs_review = 0 THEN updated_at END
+             SELECT account_id, 'ban_auto', COALESCE(NULLIF(ban_debut, 0), updated_at, ?), COALESCE(NULLIF(ban_debut, 0), updated_at, ?),
+                    CASE WHEN needs_review = 0 THEN COALESCE(updated_at, ?) END
                FROM member_moderation
-              WHERE ban_origine = 'auto' AND banned_until > 0"
+              WHERE ban_origine = 'auto' AND banned_until > 0",
+            [$t, $t, $t]
         );
         $etats = self::causesEtat();
         $pdo->prepare(
@@ -6305,6 +6311,14 @@ class Moderate
         return self::getReputation($pdo, $accountId)['banned'];
     }
 
+    /** Le nombre de bans en cours, que `bansEnCours()` borne à sa page. */
+    public static function nombreDeBansEnCours(PDO $pdo): int
+    {
+        $garde = self::enExceptions($pdo);
+
+        return (int) self::jouer($pdo, 'SELECT COUNT(*) FROM member_moderation WHERE banned_until > 0 AND banned_until > ?', [self::maintenant()])->fetchColumn();
+    }
+
     /**
      * Les bans en cours, avec ce qu'un arbitre doit voir avant de toucher à
      * l'un d'eux : l'origine, le motif, le temps restant, la date du plancher,
@@ -6319,6 +6333,9 @@ class Moderate
      * machine ou une peine reprise d'avant la 0.9.0 (`migrerBans()`). `peine` est
      * sa ligne dans l'historique (`peinesDe()`). `username` est null pour un compte que
      * l'hôte a supprimé : la ligne reste, l'arbitre voit ce qui demeure.
+     *
+     * Au plus `$limite` bans : les bans sans fin d'abord, puis les plus proches de leur
+     * fin. `nombreDeBansEnCours()` dit combien courent en tout.
      *
      * @return list<array{account_id: int, username: ?string, origine: ?string, motif: ?string,
      *                    debut: int, jusqu_a: int, reste: int, sans_fin: bool, plancher: ?int, episode: int,
@@ -6341,10 +6358,11 @@ class Moderate
                FROM member_moderation m LEFT JOIN accounts a ON a.id = m.account_id
           LEFT JOIN mod_signaux s ON s.account_id = m.account_id AND s.cause = 'ban_auto' AND s.vu_le IS NULL
           LEFT JOIN mod_peines p ON p.account_id = m.account_id AND p.fin IS NULL
-              WHERE m.banned_until > 0 AND m.banned_until > ? ORDER BY m.banned_until ASC LIMIT ?"
+              WHERE m.banned_until > 0 AND m.banned_until > ? ORDER BY m.banned_until >= ? DESC, m.banned_until ASC LIMIT ?"
         );
         $stmt->bindValue(1, $maintenant, PDO::PARAM_INT);
-        $stmt->bindValue(2, $limite, PDO::PARAM_INT);
+        $stmt->bindValue(2, self::SANS_FIN, PDO::PARAM_INT);
+        $stmt->bindValue(3, $limite, PDO::PARAM_INT);
         $stmt->execute();
 
         return array_map(static function (array $r) use ($pdo, $maintenant): array {

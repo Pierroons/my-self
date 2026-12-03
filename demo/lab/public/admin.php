@@ -35,21 +35,27 @@ $disputes = \Pierroons\MySelfLab\RecoverL3::adminList($pdo)['disputes'] ?? [];
 // Les peines échues se referment ici : l'arbitre voit l'état réel, et un balayage
 // qui échoue — un journal qui refuse d'écrire, une base verrouillée — se dit au
 // niveau du site, même quand le compte porte déjà un autre signal.
+// Au plus 50 comptes par chargement : le balayage planifié fait le reste. Le détail d'un
+// échec va au journal d'erreurs du serveur ; la page n'affiche pas un message qui peut
+// porter un chemin de fichier.
 try {
-    Moderate::balayerBansEchus($pdo);
-    $finsEnPanne = null;
+    Moderate::balayerBansEchus($pdo, 50);
+    $finsEnPanne = false;
 } catch (\Throwable $e) {
-    $finsEnPanne = $e->getMessage();
+    error_log('lab, console : le balayage a échoué — ' . $e->getMessage());
+    $finsEnPanne = true;
 }
 // Une reprise oubliée (`RepriseManquante`) se dit ici, au niveau du site, plutôt
 // que de se lire « rien à revoir ».
 $repriseManquante = null;
 $gestesSuspendus = false;
+$nombreDeBans = 0;
 try {
     // Banni par un autre arbitre, un administrateur ne signe aucun geste de modération (le
     // moteur les refuse) ; la console reste ouverte, et le lui dit.
     $gestesSuspendus = moderation_suspendue($pdo, $account);
     $bans     = Moderate::bansEnCours($pdo);
+    $nombreDeBans = Moderate::nombreDeBansEnCours($pdo);
     // Une page par cause, la plus ancienne en tête : un flot de salves remplit la sienne
     // sans pousser les autres hors de la vue. Le ban automatique se lit avec les bans.
     $aRevoir  = array_values(array_filter(Moderate::signauxOuverts($pdo), static fn (array $s): bool => $s['cause'] !== 'ban_auto'));
@@ -79,7 +85,8 @@ try {
     $erreurJournal = null;
 } catch (\RuntimeException $e) {
     $etatJournal = null;
-    $erreurJournal = $e->getMessage();
+    error_log('lab, console : le journal de modération ne se lit pas — ' . $e->getMessage());
+    $erreurJournal = true;
 }
 $causes = [
     'reputation_zero' => 'réputation à zéro',
@@ -221,8 +228,8 @@ table.adm tr:last-child td{border-bottom:none}
     <?php if ($repriseManquante !== null): ?>
       <span style="color:var(--danger)">⚠ Les bans et les signalements ne peuvent pas s'afficher : <?= h($repriseManquante) ?></span><br>
     <?php endif; ?>
-    <?php if ($finsEnPanne !== null): ?>
-      <span style="color:var(--danger)">⚠ Des peines échues attendent leur clôture : le balayage a échoué (<?= h($finsEnPanne) ?>).</span><br>
+    <?php if ($finsEnPanne): ?>
+      <span style="color:var(--danger)">⚠ Des peines échues attendent leur clôture : le balayage a échoué. Le détail est au journal d'erreurs du serveur.</span><br>
     <?php endif; ?>
     <?php
       // L'état du site se lit sous garde : une vue `arbitres` illisible, une base pas encore
@@ -230,7 +237,8 @@ table.adm tr:last-child td{border-bottom:none}
       try {
           $etatsSite = Moderate::etatDuSite($pdo);
       } catch (\Throwable $e) {
-          $etatsSite = [['cause' => 'illisible', 'depuis' => Moderate::maintenant(), 'detail' => $e->getMessage()]];
+          error_log('lab, console : l\'état du site ne se lit pas — ' . $e->getMessage());
+          $etatsSite = [['cause' => 'illisible', 'depuis' => Moderate::maintenant()]];
       }
     ?>
     <?php foreach ($etatsSite as $etatSite): ?>
@@ -249,11 +257,11 @@ table.adm tr:last-child td{border-bottom:none}
       <?php elseif ($etatSite['cause'] === 'arbitres_non_declares'): ?>
         <span style="color:var(--danger)">⚠ La vue « arbitres » manque ou ne se lit pas<?= isset($etatSite['detail']) ? ' (' . h($etatSite['detail']) . ')' : '' ?> : aucun geste d'arbitre ne se signe.</span><br>
       <?php elseif ($etatSite['cause'] === 'illisible'): ?>
-        <span style="color:var(--danger)">⚠ L'état du site ne se lit pas : <?= h($etatSite['detail']) ?></span><br>
+        <span style="color:var(--danger)">⚠ L'état du site ne se lit pas. Le détail est au journal d'erreurs du serveur.</span><br>
       <?php endif; ?>
     <?php endforeach; ?>
     <?php if ($erreurJournal !== null): ?>
-      <span style="color:var(--danger)">⚠ Journal de modération illisible : <?= h($erreurJournal) ?></span>
+      <span style="color:var(--danger)">⚠ Journal de modération illisible. Le détail est au journal d'erreurs du serveur.</span>
     <?php elseif ($etatJournal === null): ?>
       <span style="color:var(--warn)">⚠ Aucun journal branché : ni le ban automatique ni les gestes d'arbitre ne passent ; une réputation à zéro est seulement signalée.</span>
     <?php elseif (!$etatJournal['ok']): ?>
@@ -264,6 +272,9 @@ table.adm tr:last-child td{border-bottom:none}
     Lever un ban avant son plancher (<?= (int) round(Moderate::config()->plancherFraction * 100) ?> % de la peine) exige un motif, et s'inscrit comme levée anticipée.
   </p>
   <?php if ($repriseManquante !== null): ?><?php elseif (!$bans): ?><p class="muted">Aucun ban en cours.</p><?php else: ?>
+  <?php if ($nombreDeBans > count($bans)): ?>
+    <p class="muted" id="bans-tronques"><?= count($bans) ?> bans affichés sur <?= (int) $nombreDeBans ?> en cours : les bans sans fin d'abord, puis les plus proches de leur fin.</p>
+  <?php endif; ?>
   <table class="adm"><tr><th>Compte</th><th>Origine</th><th>Motif</th><th>Chute</th><th>Fin</th><th>Reste</th><th>Plancher</th><th></th></tr>
     <?php foreach ($bans as $b): ?>
       <tr><td><?= $nom($b['username']) ?><?php if ($b['a_revoir']): ?> <span class="tag-sm" style="color:var(--warn);border-color:var(--warn)">à revoir</span><?php endif; ?></td>
