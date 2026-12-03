@@ -378,6 +378,9 @@ schema, writes nothing and takes no lock, and returns an empty list.
   following ones, and the engine does not roll it back. Already rolled back — by the database, or by one of your
   shutdown functions —, it leaves alone the transaction you may have opened in its place. The engine is not tested with persistent connections
   (`PDO::ATTR_PERSISTENT`) under PHP 8.1 to 8.3.
+- **Your connection's error mode.** The engine switches it to exception mode for the length of each call, and hands
+  it back in your mode on the way out, exceptions included. Under a silent PDO, a refused query would return `false`,
+  which a read would take for an absence and a write for a success: it raises, and the write in progress is undone.
 
 **What the host sets besides the thresholds**, still in `Config`: its messaging and its use, to be declared (see [The two regimes](#the-two-regimes)); the quorum at the thresholds (`quorumAuxSeuils`, **on** by default, and always in service; off, reputation alone decides), and its two work bounds (`quorumTravailMax`, `quorumRecherchesMax`); the published messages that waive the anti-Sybil age (`messagesPourVoterAvantAge`, **1** by default; 0 waives no one); the number of distinct voters from which `reasonsFor()` returns the reasons received (`motifsVotantsMin`, **1** by default; below it, a reason can point to its author, and nothing is returned). The threshold is counted per direction, among the reasons `reasonsFor()` returns: a lone critic among supporters does not have their reason returned, and older voters do not carry it over. It counts distinct voters whose vote counted: two accomplices whose votes counted, then were crossed, pass it, and the crossing gives the target back the points they had cost it.
 

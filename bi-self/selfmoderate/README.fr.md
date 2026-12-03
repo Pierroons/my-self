@@ -382,6 +382,9 @@ court. Tu peux aussi l'appeler à chaque ouverture : quand rien ne manque, elle 
   `exit()` ou lève, PHP n'appelle plus les suivantes, et le moteur ne la défait pas. Déjà défaite — par la base, ou
   par l'une de tes fonctions d'arrêt —, il ne touche pas à la transaction que tu as pu ouvrir à sa place. Le moteur n'est pas éprouvé
   avec des connexions persistantes (`PDO::ATTR_PERSISTENT`) sous PHP 8.1 à 8.3.
+- **Le mode d'erreur de ta connexion.** Le moteur la passe en mode exception le temps de chaque appel, et te la rend
+  dans ton mode à la sortie, levée comprise. Sous un PDO silencieux, une requête refusée rendrait `false`, qu'une
+  lecture prendrait pour une absence et une écriture pour un succès : elle lève, et l'écriture en cours est défaite.
 
 **Ce que l'hôte règle en plus des seuils**, toujours dans `Config` : sa messagerie et son usage, à déclarer (voir [Les deux régimes](#les-deux-régimes)) ; le quorum aux seuils (`quorumAuxSeuils`, **actif** par défaut, et toujours en service ; éteint, la réputation seule décide), et ses deux bornes de travail (`quorumTravailMax`, `quorumRecherchesMax`) ; les messages publiés qui dispensent de l'ancienneté anti-Sybil (`messagesPourVoterAvantAge`, **1** par défaut ; 0 n'en dispense personne) ; le nombre de votants distincts à partir duquel `reasonsFor()` rend les motifs reçus (`motifsVotantsMin`, **1** par défaut ; sous ce nombre, un motif peut désigner son auteur, et rien n'est rendu). Le seuil se compte par sens, parmi les motifs que `reasonsFor()` rend : un critique seul parmi des soutiens ne voit pas son motif rendu, et des votants anciens ne le font pas franchir. Il compte des votants distincts dont le vote a porté : deux comparses dont les votes ont porté, puis ont été croisés, le franchissent, et le croisement rend à la cible les points qu'ils lui avaient coûtés.
 

@@ -1114,7 +1114,8 @@ try {
 // ── ⭐ 21. Une lecture que la base refuse n'est pas « aucun désaccord » ─────────
 // Une case ouverte sans signal, que la liste de l'arbitre refuse de taire. Sous un
 // PDO silencieux, pendant qu'une autre connexion tient la base : la liste lève,
-// elle ne rend pas « rien à revoir », et dit la cause que la base a rendue.
+// elle ne rend pas « rien à revoir », et dit la cause que la base a rendue. Le moteur
+// passe la connexion en mode exception le temps de l'appel, et rend à l'hôte son mode.
 try {
     Moderate::setConfig(null);
     $chemin21 = $dossier . '/silencieuse.sqlite';
@@ -1128,11 +1129,11 @@ try {
     $tient21->exec('BEGIN EXCLUSIVE');
     $rendu21 = null;
     $sous21 = (string) leve(static function () use ($arbitre21, &$rendu21): void { $rendu21 = Moderate::flaggedForReview($arbitre21); });
+    $mode21 = $arbitre21->getAttribute(PDO::ATTR_ERRMODE);
     $tient21->exec('ROLLBACK');
-    str_contains($vue21, 'migrerSignaux') && $rendu21 === null && str_contains($sous21, 'a refusé de dire si une reprise manque')
-        && str_contains($sous21, 'locked')
+    str_contains($vue21, 'migrerSignaux') && $rendu21 === null && str_contains($sous21, 'locked') && $mode21 === PDO::ERRMODE_SILENT
         ? ok('⭐ sous un PDO silencieux, une liste de l\'arbitre que la base refuse de lire lève : elle ne rend pas « rien à revoir » sur une reprise oubliée')
-        : nok('⭐ une lecture refusée se lit « aucun désaccord » : ' . dit(['lisible' => $vue21, 'refusée' => $sous21, 'rendu' => $rendu21]));
+        : nok('⭐ une lecture refusée se lit « aucun désaccord » : ' . dit(['lisible' => $vue21, 'refusée' => $sous21, 'rendu' => $rendu21, 'mode rendu' => $mode21]));
 } catch (Throwable $t) {
     casse('⭐ une lecture refusée se lit « aucun désaccord »', $t);
 }
@@ -1315,8 +1316,8 @@ try {
     $lecture25->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_SILENT);
     $lecture25->exec('PRAGMA query_only = 1');
     $seule25 = (string) leve(static fn () => Moderate::ensureRow($lecture25, 9));
-    if (!str_contains($seule25, 'a refusé une écriture dans member_moderation') || !str_contains($seule25, 'readonly')) {
-        $mal25['refus silencieux'] = $seule25;
+    if (!str_contains($seule25, 'readonly') || $lecture25->getAttribute(PDO::ATTR_ERRMODE) !== PDO::ERRMODE_SILENT) {
+        $mal25['refus silencieux'] = [$seule25, $lecture25->getAttribute(PDO::ATTR_ERRMODE)];
     }
     $horloge25 = hote();
     $horloge25->exec('CREATE TABLE mod_horloge (id INTEGER PRIMARY KEY CHECK (id = 1), instant INTEGER NOT NULL CHECK (instant < 0))');

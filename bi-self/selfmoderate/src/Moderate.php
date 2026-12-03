@@ -383,6 +383,7 @@ class Moderate
     /** Crée la ligne de modération si absente ; une ligne qui ne se pose pas lève (`inscrite()`). */
     public static function ensureRow(PDO $pdo, int $accountId): void
     {
+        $garde = self::enExceptions($pdo);
         try {
             $pose = $pdo->prepare('INSERT OR IGNORE INTO member_moderation (account_id, reputation, updated_at) VALUES (?, ?, ?)');
             if ($pose === false) {
@@ -445,6 +446,7 @@ class Moderate
      */
     public static function getReputation(PDO $pdo, int $accountId): array
     {
+        $garde = self::enExceptions($pdo);
         if (self::$ecritures > 0) {
             throw new LectureDansUneEcriture('SelfModerate : un écrivain du moteur lit l\'état par etat(), sous son verrou — getReputation() n\'inscrit rien.');
         }
@@ -821,6 +823,7 @@ class Moderate
      */
     public static function balayerBansEchus(PDO $pdo, int $limite = 500): int
     {
+        $garde = self::enExceptions($pdo);
         if (self::dansLaTransactionDeLHote($pdo)) {
             throw new \LogicException('SelfModerate : balayerBansEchus() s\'appelle hors de la transaction de l\'hôte — une fin inscrite au journal y survivrait à son annulation.');
         }
@@ -882,6 +885,7 @@ class Moderate
      */
     public static function regenerate(PDO $pdo, int $accountId): void
     {
+        $garde = self::enExceptions($pdo);
         self::transaction($pdo, static fn (): bool =>
             self::ligne($pdo, $accountId) !== null && self::rattraper($pdo, $accountId, contenir: true, clore: false));
     }
@@ -918,6 +922,7 @@ class Moderate
     /** Anti-Sybil + sanctions : ce membre peut-il voter ? Retourne [bool, raison]. */
     public static function canVote(PDO $pdo, int $accountId): array
     {
+        $garde = self::enExceptions($pdo);
         return self::droitDeVote($pdo, $accountId, self::getReputation($pdo, $accountId));
     }
 
@@ -1207,6 +1212,7 @@ class Moderate
         ?string $reason = null,
         ?string $reasonCode = null
     ): array {
+        $garde = self::enExceptions($pdo);
         $reason = $reason !== null ? trim($reason) : null;
         $refus  = null;
         $author = self::cibleDuVote($pdo, $voterId, $targetType, $targetId, $value, $reason, $reasonCode, $refus);
@@ -1263,6 +1269,34 @@ class Moderate
     private static function enTransaction(PDO $pdo): bool
     {
         return self::$transactionOuverteSur === $pdo || $pdo->inTransaction();
+    }
+
+    /**
+     * La connexion en mode exception le temps d'un appel public du moteur, et rendue à
+     * son mode à la sortie, levée comprise : sous un PDO silencieux, une requête refusée
+     * rendrait `false`, qu'une lecture prendrait pour une absence et une écriture pour
+     * un succès. Rien quand l'hôte est déjà en mode exception. Le garde vit le temps de
+     * la variable qui le tient (`$garde`), et chaque entrée publique qui reçoit une
+     * connexion le prend en premier.
+     */
+    private static function enExceptions(PDO $pdo): ?object
+    {
+        $mode = $pdo->getAttribute(PDO::ATTR_ERRMODE);
+        if ($mode === PDO::ERRMODE_EXCEPTION) {
+            return null;
+        }
+        $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+
+        return new class ($pdo, $mode) {
+            public function __construct(private readonly PDO $pdo, private readonly int $mode)
+            {
+            }
+
+            public function __destruct()
+            {
+                $this->pdo->setAttribute(PDO::ATTR_ERRMODE, $this->mode);
+            }
+        };
     }
 
     /**
@@ -2055,6 +2089,7 @@ class Moderate
      */
     public static function areLinked(PDO $pdo, int $a, int $b): bool
     {
+        $garde = self::enExceptions($pdo);
         if (self::config()->messagerie === Messagerie::HORS_MOTEUR) {
             return false;
         }
@@ -2574,6 +2609,7 @@ class Moderate
      */
     public static function detectPackVoting(PDO $pdo, ?int $seulement = null): array
     {
+        $garde = self::enExceptions($pdo);
         return self::detecter($pdo, $seulement, $seulement);
     }
 
@@ -2745,6 +2781,7 @@ class Moderate
      */
     public static function rangDe(PDO $pdo, int $voterId): int
     {
+        $garde = self::enExceptions($pdo);
         $stmt = $pdo->prepare(
             "SELECT COALESCE(MAX(rang), 0) FROM mod_pack_flags
               WHERE voter_id = ? AND id > (SELECT COALESCE(MAX(id), 0) FROM mod_pack_flags
@@ -3101,6 +3138,7 @@ class Moderate
      */
     public static function migrerSignaux(PDO $pdo): int
     {
+        $garde = self::enExceptions($pdo);
         $avant = (int) self::lireOuNommer($pdo, 'SELECT COUNT(*) FROM mod_signaux', [])->fetchColumn();
         $pdo->exec(
             "INSERT OR IGNORE INTO mod_signaux (account_id, cause, ouvert_le, derniere_le)
@@ -3158,6 +3196,7 @@ class Moderate
      */
     public static function migrerBans(PDO $pdo): int
     {
+        $garde = self::enExceptions($pdo);
         return self::transaction($pdo, static function () use ($pdo): int {
             $t = self::maintenant();
             $fermees = $pdo->prepare(
@@ -3246,6 +3285,7 @@ class Moderate
      */
     public static function monter(PDO $pdo, bool $aBlanc = false): array
     {
+        $garde = self::enExceptions($pdo);
         if (self::dansLaTransactionDeLHote($pdo)) {
             throw new \LogicException(
                 'SelfModerate : monter() ne se joue pas dans la transaction d\'un hôte — elle crée des tables et tient la sienne, tout ou rien : '
@@ -4292,6 +4332,7 @@ class Moderate
     /** Score (somme votes non bloqués) d'un post ou d'un membre. */
     public static function score(PDO $pdo, string $targetType, int $targetId): int
     {
+        $garde = self::enExceptions($pdo);
         $stmt = $pdo->prepare('SELECT COALESCE(SUM(value),0) FROM mod_votes WHERE target_type = ? AND target_id = ? AND blocked = 0');
         $stmt->execute([$targetType, $targetId]);
         return (int) $stmt->fetchColumn();
@@ -4305,6 +4346,7 @@ class Moderate
      */
     public static function userVote(PDO $pdo, int $voterId, string $targetType, int $targetId): ?int
     {
+        $garde = self::enExceptions($pdo);
         $stmt = $pdo->prepare('SELECT value FROM mod_votes WHERE voter_id = ? AND target_type = ? AND target_id = ?');
         $stmt->execute([$voterId, $targetType, $targetId]);
         $v = $stmt->fetchColumn();
@@ -4325,6 +4367,7 @@ class Moderate
      */
     public static function blockedVotes(PDO $pdo, int $limit = 30, array $saufRaisons = []): array
     {
+        $garde = self::enExceptions($pdo);
         $sauf = $saufRaisons === [] ? '' : ' AND v.blocked_reason NOT IN (' . implode(',', array_fill(0, count($saufRaisons), '?')) . ')';
         $stmt = $pdo->prepare("
             SELECT v.id, v.target_type, v.target_id, v.value, v.blocked_reason, v.created_at,
@@ -4347,6 +4390,7 @@ class Moderate
      */
     public static function votesRecus(PDO $pdo, int $accountId): int
     {
+        $garde = self::enExceptions($pdo);
         $stmt = $pdo->prepare('SELECT COUNT(*) FROM mod_votes WHERE target_author = ? AND ' . self::VOTE_RECU);
         $stmt->execute([$accountId]);
         $n = (int) $stmt->fetchColumn();
@@ -4366,6 +4410,7 @@ class Moderate
      */
     public static function comptesAvecVotesRecus(PDO $pdo): array
     {
+        $garde = self::enExceptions($pdo);
         return array_map('intval', $pdo->query(
             'SELECT DISTINCT target_author FROM mod_votes WHERE ' . self::VOTE_RECU . ' ORDER BY target_author'
         )->fetchAll(PDO::FETCH_COLUMN));
@@ -4389,6 +4434,7 @@ class Moderate
      */
     public static function reasonsFor(PDO $pdo, int $accountId, int $limit = 50): array
     {
+        $garde = self::enExceptions($pdo);
         // Un vote qui a porté garde son motif, même croisé ensuite : le retirer
         // dirait à sa cible lequel venait de l'autre. Une riposte ou un vote de
         // trêve n'ont jamais porté, et ne se montrent pas (`VOTE_RECU`).
@@ -4453,6 +4499,7 @@ class Moderate
         ?int $seconds = null,
         bool $sansFin = false
     ): array {
+        $garde = self::enExceptions($pdo);
         $sansTrace = self::refusSansJournal();
         if ($sansTrace !== null) {
             return $sansTrace;
@@ -4575,6 +4622,7 @@ class Moderate
      */
     public static function adminSuspendreVote(PDO $pdo, int $accountId, mixed $arbitre, string $motif, ?int $seconds = null): array
     {
+        $garde = self::enExceptions($pdo);
         $sansTrace = self::refusSansJournal();
         if ($sansTrace !== null) {
             return $sansTrace;
@@ -4659,6 +4707,7 @@ class Moderate
      */
     public static function adminRendreVote(PDO $pdo, int $accountId, mixed $arbitre, ?string $motif = null): array
     {
+        $garde = self::enExceptions($pdo);
         $sansTrace = self::refusSansJournal();
         if ($sansTrace !== null) {
             return $sansTrace;
@@ -4748,6 +4797,7 @@ class Moderate
      */
     public static function adminPardon(PDO $pdo, int $accountId, mixed $arbitre, ?string $motif = null, ?array $vu = null): array
     {
+        $garde = self::enExceptions($pdo);
         $sansTrace = self::refusSansJournal();
         if ($sansTrace !== null) {
             return $sansTrace;
@@ -4898,6 +4948,7 @@ class Moderate
      */
     public static function adminLever(PDO $pdo, int $accountId, mixed $arbitre, ?string $motif = null, ?array $vu = null): array
     {
+        $garde = self::enExceptions($pdo);
         $sansTrace = self::refusSansJournal();
         if ($sansTrace !== null) {
             return $sansTrace;
@@ -5050,6 +5101,7 @@ class Moderate
         bool $sansFin = false,
         ?array $vu = null
     ): array {
+        $garde = self::enExceptions($pdo);
         $sansTrace = self::refusSansJournal();
         if ($sansTrace !== null) {
             return $sansTrace;
@@ -5170,6 +5222,7 @@ class Moderate
      */
     public static function adminMaintenir(PDO $pdo, int $accountId, mixed $arbitre, string $motif, ?array $vu = null): array
     {
+        $garde = self::enExceptions($pdo);
         $sansTrace = self::refusSansJournal();
         if ($sansTrace !== null) {
             return $sansTrace;
@@ -5247,6 +5300,7 @@ class Moderate
      */
     public static function adminClasser(PDO $pdo, int $accountId, mixed $arbitre, string $motif, ?array $vu = null): array
     {
+        $garde = self::enExceptions($pdo);
         $sansTrace = self::refusSansJournal();
         if ($sansTrace !== null) {
             return $sansTrace;
@@ -5346,6 +5400,7 @@ class Moderate
      */
     public static function jeton(PDO $pdo, int $accountId): array
     {
+        $garde = self::enExceptions($pdo);
         $etat = self::getReputation($pdo, $accountId);
 
         return array_map('intval', array_intersect_key([...$etat, 'gestes' => self::gestesDe($pdo, $accountId)], array_flip(self::JETON)));
@@ -5567,6 +5622,7 @@ class Moderate
      */
     public static function recoursPossibles(PDO $pdo, int $accountId, int $limite = 10): array
     {
+        $garde = self::enExceptions($pdo);
         self::exigerRepriseFaite($pdo);
         $t = self::maintenant();
         $peines = self::lireOuNommer(
@@ -5616,6 +5672,7 @@ class Moderate
      */
     public static function deposerRecours(PDO $pdo, int $accountId, string $texte, ?int $peineId = null): array
     {
+        $garde = self::enExceptions($pdo);
         $sansTrace = self::refusSansJournal();
         if ($sansTrace !== null) {
             return $sansTrace;
@@ -5705,6 +5762,7 @@ class Moderate
      */
     public static function repondreRecours(PDO $pdo, int $recoursId, mixed $arbitre, int $issue, string $motif, ?array $vu = null): array
     {
+        $garde = self::enExceptions($pdo);
         $sansTrace = self::refusSansJournal();
         if ($sansTrace !== null) {
             return $sansTrace;
@@ -5986,6 +6044,7 @@ class Moderate
      */
     public static function arbitres(PDO $pdo): array
     {
+        $garde = self::enExceptions($pdo);
         try {
             $lignes = self::jouer(
                 $pdo,
@@ -6018,6 +6077,7 @@ class Moderate
      */
     public static function recoursDe(PDO $pdo, int $accountId, int $limite = 20): array
     {
+        $garde = self::enExceptions($pdo);
         self::exigerRepriseFaite($pdo);
         $delai = self::config()->delaiReponseRecoursSecondes;
 
@@ -6068,6 +6128,7 @@ class Moderate
      */
     public static function recoursOuverts(PDO $pdo, int $limite = 100): array
     {
+        $garde = self::enExceptions($pdo);
         self::exigerRepriseFaite($pdo);
         $t     = self::maintenant();
         $delai = self::config()->delaiReponseRecoursSecondes;
@@ -6140,6 +6201,7 @@ class Moderate
      */
     public static function suspensionsEnCours(PDO $pdo, int $limite = 100): array
     {
+        $garde = self::enExceptions($pdo);
         self::exigerRepriseFaite($pdo);
 
         return array_map(static fn (array $s): array => [
@@ -6164,6 +6226,7 @@ class Moderate
     /** Le compte purge-t-il un ban ? Pour l'hôte qui décide ce qu'un ban bloque au-delà du vote. */
     public static function estBanni(PDO $pdo, int $accountId): bool
     {
+        $garde = self::enExceptions($pdo);
         return self::getReputation($pdo, $accountId)['banned'];
     }
 
@@ -6191,6 +6254,7 @@ class Moderate
      */
     public static function bansEnCours(PDO $pdo, int $limite = 100): array
     {
+        $garde = self::enExceptions($pdo);
         self::exigerRepriseFaite($pdo);
         $maintenant = self::maintenant();
         $stmt = $pdo->prepare(
@@ -6262,6 +6326,7 @@ class Moderate
      */
     public static function peinesDe(PDO $pdo, int $accountId, int $limite = 50, bool $precis = false): array
     {
+        $garde = self::enExceptions($pdo);
         // Un ban en cours sans sa ligne manquerait à la liste sans un mot : la
         // lecture du compte refuse à sa place.
         self::ligne($pdo, $accountId);
@@ -6325,6 +6390,7 @@ class Moderate
      */
     public static function compositionChute(PDO $pdo, int $accountId, int $debut): array
     {
+        $garde = self::enExceptions($pdo);
         $votants = self::votantsDeLaChute($pdo, $accountId, $debut);
         // Une date absente ou nulle se lit à zéro jour, comme une date à venir.
         $ages = array_map(static fn (array $v): int => $v['cree_le'] === null || (int) $v['cree_le'] <= 0
@@ -6362,6 +6428,7 @@ class Moderate
      */
     public static function compositionSoutiens(PDO $pdo, int $accountId, int $t): array
     {
+        $garde = self::enExceptions($pdo);
         $votants = count(self::votantsDeLaChute($pdo, $accountId, $t, 1));
         $voix = self::voixDeLaChute($pdo, $accountId, $t, max(1, $votants), 1);
 
@@ -6421,6 +6488,7 @@ class Moderate
      */
     public static function etatDuSite(PDO $pdo): array
     {
+        $garde = self::enExceptions($pdo);
         $etats = [];
         $inscrit = self::instantInscrit($pdo);
         if ($inscrit > self::maintenant()) {
@@ -6528,6 +6596,7 @@ class Moderate
      */
     public static function flaggedForReview(PDO $pdo, int $limit = 50): array
     {
+        $garde = self::enExceptions($pdo);
         self::exigerRepriseFaite($pdo);
         $stmt = $pdo->prepare(
             'SELECT m.account_id, a.username, m.reputation, m.strikes, m.convalescent
@@ -6559,6 +6628,7 @@ class Moderate
      */
     public static function signauxOuverts(PDO $pdo, int $parCause = 50, ?string $cause = null): array
     {
+        $garde = self::enExceptions($pdo);
         self::exigerRepriseFaite($pdo);
         $causes = $pdo->prepare(
             'SELECT cause, COUNT(*) AS total FROM mod_signaux WHERE vu_le IS NULL' . ($cause === null ? '' : ' AND cause = ?')

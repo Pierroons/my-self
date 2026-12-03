@@ -11014,6 +11014,39 @@ $lisible312 === null && ($illisible312['messages'] ?? null) === 3
     ? ok('⭐ l\'état du site compte les messages privés à la date illisible, et rien quand toutes se lisent')
     : nok('⭐ l\'état du site tait les dates de dm illisibles, ou compte une date lisible : ' . json_encode([$lisible312, $illisible312]));
 
+// ── 313. ⭐ Sous un PDO silencieux, une écriture refusée lève, et l'hôte retrouve son mode ─
+// La fermeture d'une peine que la base refuse rendait `false`, que la levée prenait pour
+// un succès : le ban tombait, la peine restait ouverte. Le moteur passe la connexion en
+// mode exception le temps de l'appel : la levée échoue en entier, et l'hôte retrouve son
+// mode silencieux.
+$f313 = dirname((string) getenv('LAB_DB_PATH')) . '/silencieux-313.db';
+@unlink($f313);
+$b313 = new PDO('sqlite:' . $f313);
+$b313->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+$b313->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
+$b313->exec((string) file_get_contents(__DIR__ . '/../schema.sql'));
+[$a313, $c313] = [arbitreDuBanc($b313, 'a-313'), membre($b313, 'cible-313')];
+Moderate::adminBan($b313, $c313, $a313, motif(), 3600);
+$b313->exec("CREATE TRIGGER refus_313 BEFORE UPDATE OF fin ON mod_peines BEGIN SELECT RAISE(ABORT, 'refus 313'); END");
+$b313->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_SILENT);
+$leve313 = null;
+$rendu313 = null;
+try {
+    $rendu313 = Moderate::adminLever($b313, $c313, $a313, motif());
+} catch (Throwable $e313) {
+    $leve313 = $e313->getMessage();
+}
+$mode313 = $b313->getAttribute(PDO::ATTR_ERRMODE);
+$b313->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+$banni313 = Moderate::estBanni($b313, $c313);
+$ouverte313 = (int) $b313->query("SELECT COUNT(*) FROM mod_peines WHERE account_id = $c313 AND fin IS NULL")->fetchColumn();
+$b313 = null;
+@unlink($f313);
+is_string($leve313) && str_contains($leve313, 'refus 313') && $rendu313 === null && $mode313 === PDO::ERRMODE_SILENT
+    && $banni313 && $ouverte313 === 1
+    ? ok('⭐ sous un PDO silencieux, une fermeture de peine que la base refuse fait échouer la levée en entier, et l\'hôte retrouve son mode')
+    : nok('⭐ sous un PDO silencieux, une écriture refusée passe pour un succès, ou l\'hôte perd son mode : ' . json_encode([$leve313, $rendu313, $mode313, $banni313, $ouverte313], JSON_UNESCAPED_UNICODE));
+
 horlogeRendue($pdo);
 
 // ── 282. ⭐ Par HTTP : le membre dépose, la console montre la file, l'arbitre répond ─
