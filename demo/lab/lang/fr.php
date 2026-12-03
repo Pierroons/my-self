@@ -340,6 +340,7 @@ return [
     'mod.col.target'  => 'Cible',
     'mod.col.type'    => 'Type',
     'mod.col.reason'  => 'Raison',
+    'mod.compte_supprime' => 'compte supprimé',
     'mod.js.salves'    => 'salve(s) signalée(s) :',
     'mod.js.target'    => 'cible',
     'mod.js.none'      => 'Aucune salve sur la période récente.',

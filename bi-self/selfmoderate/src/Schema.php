@@ -46,6 +46,7 @@ final class Schema
             'vote_retire_le'      => 'INTEGER NOT NULL DEFAULT 0',
             'gracie_peine'      => 'INTEGER NOT NULL DEFAULT 0',
             'strikes_remis_peine' => 'INTEGER NOT NULL DEFAULT 0',
+            'strikes_repris_le' => 'INTEGER NOT NULL DEFAULT 0',
             'gestes'            => 'INTEGER NOT NULL DEFAULT 0',
             'chute_soldee_le'   => 'INTEGER NOT NULL DEFAULT 0',
             'chute_soldee_vote' => 'INTEGER NOT NULL DEFAULT 0',
@@ -172,7 +173,8 @@ final class Schema
     private const AJOUTEES = [
         'member_moderation' => [
             'strikes_admin', 'chute_soldee_le', 'chute_soldee_vote', 'soutien_lu_le',
-            'vote_retire_par_id', 'vote_retire_par_nom', 'vote_retire_motif', 'vote_retire_le', 'gracie_peine', 'strikes_remis_peine', 'gestes',
+            'vote_retire_par_id', 'vote_retire_par_nom', 'vote_retire_motif', 'vote_retire_le', 'gracie_peine', 'strikes_remis_peine',
+            'strikes_repris_le', 'gestes',
         ],
         'mod_votes'         => ['voter_created_at'],
     ];

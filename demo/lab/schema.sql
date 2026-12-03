@@ -168,6 +168,7 @@ CREATE TABLE IF NOT EXISTS member_moderation (
     vote_retire_le      INTEGER NOT NULL DEFAULT 0,
     gracie_peine   INTEGER NOT NULL DEFAULT 0,  -- la dernière peine que la grâce a trouvée : elle et celles d'avant ne se contestent plus
     strikes_remis_peine INTEGER NOT NULL DEFAULT 0,  -- la dernière peine qu'a trouvée la remise à zéro des strikes : une issue 2 n'y rend plus de strike
+    strikes_repris_le INTEGER NOT NULL DEFAULT 0,  -- l'instant de la montée, pour des strikes d'avant la 0.9.0 sans peine en base : leur remise se compte de là
     gestes         INTEGER NOT NULL DEFAULT 0,  -- les gestes faits sur le compte, que le jeton d'une console porte
     chute_soldee_le INTEGER NOT NULL DEFAULT 0, -- instant de la dernière chute soldée (fin de ban, grâce, levée)
     chute_soldee_vote INTEGER NOT NULL DEFAULT 0, -- identifiant du dernier vote inscrit à ce solde : le quorum ne

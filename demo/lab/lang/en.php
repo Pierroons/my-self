@@ -341,6 +341,7 @@ return [
     'mod.col.target'  => 'Target',
     'mod.col.type'    => 'Type',
     'mod.col.reason'  => 'Reason',
+    'mod.compte_supprime' => 'deleted account',
     'mod.js.salves'    => 'burst(s) flagged:',
     'mod.js.target'    => 'target',
     'mod.js.none'      => 'No burst over the recent period.',

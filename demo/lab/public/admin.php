@@ -35,9 +35,10 @@ $disputes = \Pierroons\MySelfLab\RecoverL3::adminList($pdo)['disputes'] ?? [];
 // Les peines échues se referment ici : l'arbitre voit l'état réel, et un balayage
 // qui échoue — un journal qui refuse d'écrire, une base verrouillée — se dit au
 // niveau du site, même quand le compte porte déjà un autre signal.
-// Au plus 50 comptes par chargement : le balayage planifié fait le reste. Le détail d'un
-// échec va au journal d'erreurs du serveur ; la page n'affiche pas un message qui peut
-// porter un chemin de fichier.
+// Au plus 50 comptes par chargement : les suivants passent aux chargements suivants, ou par
+// la détection des salves (`api/detect_abuse.php`), qui balaie aussi — le lab n'a pas de
+// planificateur. Le détail d'un échec va au journal d'erreurs du serveur ; la page n'affiche
+// pas un message qui peut porter un chemin de fichier.
 try {
     Moderate::balayerBansEchus($pdo, 50);
     $finsEnPanne = false;
@@ -197,7 +198,7 @@ table.adm tr:last-child td{border-bottom:none}
     <?php if (!$blocked): ?><p class="muted">Aucun vote bloqué.</p><?php else: ?>
     <table class="adm"><tr><th>Votant</th><th>Cible</th><th>Raison</th><th>Quand</th></tr>
       <?php foreach ($blocked as $b): ?>
-        <tr><td><?= h($b['voter']) ?></td><td><?= h($b['target_type']) ?> #<?= (int) $b['target_id'] ?></td>
+        <tr><td><?= $nom($b['voter']) ?></td><td><?= h($b['target_type']) ?> #<?= (int) $b['target_id'] ?></td>
             <td><?= h((string) $b['blocked_reason']) ?></td><td><?= $dt((int) $b['created_at']) ?></td></tr>
       <?php endforeach; ?>
     </table><?php endif; ?>
@@ -210,7 +211,7 @@ table.adm tr:last-child td{border-bottom:none}
   <?php if (!$episodes): ?><p class="muted">Aucun épisode enregistré.</p><?php else: ?>
   <table class="adm"><tr><th>Votant</th><th>Cible</th><th>Rang</th><th>Suite donnée</th><th>Quand</th></tr>
     <?php foreach ($episodes as $e): ?>
-      <tr><td><?= h((string) $e['votant']) ?></td><td><?= h($e['action'] === 'grace' ? '—' : (string) $e['cible']) ?></td>
+      <tr><td><?= $nom($e['votant']) ?></td><td><?= $e['action'] === 'grace' ? '—' : $nom($e['cible']) ?></td>
           <td><?= (int) $e['rang'] ?></td>
           <td><?= h($suites[$e['action']] ?? (string) $e['action']) ?></td>
           <td><?= $dt((int) $e['detected_at']) ?></td></tr>
@@ -229,7 +230,7 @@ table.adm tr:last-child td{border-bottom:none}
       <span style="color:var(--danger)">⚠ Les bans et les signalements ne peuvent pas s'afficher : <?= h($repriseManquante) ?></span><br>
     <?php endif; ?>
     <?php if ($finsEnPanne): ?>
-      <span style="color:var(--danger)">⚠ Des peines échues attendent leur clôture : le balayage a échoué. Le détail est au journal d'erreurs du serveur.</span><br>
+      <span style="color:var(--danger)">⚠ Le balayage a échoué : des peines échues ou des remises à zéro des strikes attendent la passe suivante. Le détail est au journal d'erreurs du serveur.</span><br>
     <?php endif; ?>
     <?php
       // L'état du site se lit sous garde : une vue `arbitres` illisible, une base pas encore
@@ -249,13 +250,14 @@ table.adm tr:last-child td{border-bottom:none}
       <?php elseif ($etatSite['cause'] === 'dates_aberrantes'): ?>
         <span style="color:var(--warn)">⚠ <?= (int) $etatSite['comptes'] ?> compte(s) à la date de création illisible (nulle, négative, à venir, en millisecondes, en clair ou flottante) : ils ne votent pas tant que l'hôte ne la corrige pas.</span><br>
       <?php elseif ($etatSite['cause'] === 'dates_dm_illisibles'): ?>
-        <span style="color:var(--warn)">⚠ <?= (int) $etatSite['messages'] >= 1000 ? 'Au moins 1 000' : (int) $etatSite['messages'] ?> message(s) privé(s) à la date illisible (millisecondes, jour julien, date en clair ou absente) : une paire qui s'est écrit ainsi ne se lit pas, et une chute qui la croise reste indécise.</span><br>
+        <span style="color:var(--warn)">⚠ <?= (int) $etatSite['messages'] >= 1000 ? 'Au moins 1 000' : (int) $etatSite['messages'] ?> message(s) privé(s) à la date illisible (millisecondes, jour julien, date en clair, absente ou à venir) : une paire qui s'est écrit ainsi ne se lit pas, et une chute qui la croise reste indécise.</span><br>
       <?php elseif ($etatSite['cause'] === 'recours_en_souffrance'): ?>
         <span style="color:var(--warn)">⚠ <?= (int) $etatSite['recours'] ?> recours attend(ent) une réponse au-delà du délai annoncé, le plus ancien depuis le <?= h(date('d/m/Y H:i', $etatSite['depuis'])) ?>.</span><br>
       <?php elseif ($etatSite['cause'] === 'arbitres_insuffisants'): ?>
         <span style="color:var(--danger)">⚠ <?= (int) $etatSite['recours'] ?> recours qu'aucun arbitre déclaré ne peut prendre : au second recours, ni ceux qui ont prononcé ou prolongé la peine, ni celui qui a répondu au premier de la même période ne répondent, et un arbitre banni par un pair ne compte pas.</span><br>
       <?php elseif ($etatSite['cause'] === 'arbitres_non_declares'): ?>
-        <span style="color:var(--danger)">⚠ La vue « arbitres » manque ou ne se lit pas<?= isset($etatSite['detail']) ? ' (' . h($etatSite['detail']) . ')' : '' ?> : aucun geste d'arbitre ne se signe.</span><br>
+        <?php if (isset($etatSite['detail'])) { error_log('lab, console : la vue « arbitres » ne se lit pas — ' . $etatSite['detail']); } ?>
+        <span style="color:var(--danger)">⚠ La vue « arbitres » manque ou ne se lit pas : aucun geste d'arbitre ne se signe. Le détail est au journal d'erreurs du serveur.</span><br>
       <?php elseif ($etatSite['cause'] === 'illisible'): ?>
         <span style="color:var(--danger)">⚠ L'état du site ne se lit pas. Le détail est au journal d'erreurs du serveur.</span><br>
       <?php endif; ?>
