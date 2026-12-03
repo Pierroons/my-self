@@ -126,12 +126,103 @@ else
   echo "  ⏭️  support volatil : NON ÉPROUVÉ ici (/dev/shm indisponible)"
 fi
 
+# ---------------------------------------------------------------------------
+# Chaque cas ⭐ de la suite rougit sur le contrôle du lot 4 : il comptait les slots
+# (LUKS2 seul), et un outil muet y valait « support utilisable ».
+K=(--pbkdf pbkdf2 --pbkdf-force-iterations 1000)
+refaire() { cryptsetup luksHeaderBackup "$DISQUE" --header-backup-file "$1" >/dev/null 2>&1 \
+  || echo "  ⚠️  luksHeaderBackup a échoué : les cas qui suivent ne mesurent rien"; }
+echo
+echo "▸ Une copie périmée sans que le compte des slots change (mesuré au banc de l'Epoch, 03/12)"
+refaire "$BANC/b1.img"
+printf '%s' 'troisieme-phrase-de-banc' > "$BANC/cle.troisieme"
+cryptsetup luksChangeKey "${K[@]}" --key-slot 0 --key-file "$BANC/cle.actuelle" "$DISQUE" "$BANC/cle.troisieme" >/dev/null 2>&1 \
+  || echo "  ⚠️  luksChangeKey a échoué — le cas suivant n'est PAS éprouvé"
+verdict "⭐ phrase du slot 0 changée depuis la copie" REFUSE "phrase changée depuis la copie : 0" -- "ENTETE_SAUVEGARDE=$BANC/b1.img" "$S"
+refaire "$BANC/b2.img"
+printf '%s' 'phrase-de-passage' > "$BANC/cle.passage"
+cryptsetup luksAddKey "${K[@]}" "$DISQUE" "$BANC/cle.passage" --key-file "$BANC/cle.troisieme" >/dev/null 2>&1 \
+  && cryptsetup luksRemoveKey "$DISQUE" "$BANC/cle.passage" >/dev/null 2>&1 \
+  || echo "  ⚠️  ajout puis retrait : échec — le cas suivant n'est PAS éprouvé"
+verdict "un slot ajouté puis retiré : la copie reste bonne" ACCEPTE "copie utilisable" -- "ENTETE_SAUVEGARDE=$BANC/b2.img" "$S"
+printf '%s' 'phrase-remplacante' > "$BANC/cle.remplacante"
+cryptsetup luksKillSlot --batch-mode --key-file "$BANC/cle.troisieme" "$DISQUE" 1 >/dev/null 2>&1 \
+  && cryptsetup luksAddKey "${K[@]}" --key-slot 1 "$DISQUE" "$BANC/cle.remplacante" --key-file "$BANC/cle.troisieme" >/dev/null 2>&1 \
+  || echo "  ⚠️  retrait puis remplacement : échec — le cas suivant n'est PAS éprouvé"
+verdict "⭐ slot 1 retiré puis remplacé au même numéro" REFUSE "phrase changée depuis la copie : 1" -- "ENTETE_SAUVEGARDE=$BANC/b2.img" "$S"
+refaire "$BANC/b3.img"
+cryptsetup config --label banc-neuf "$DISQUE" >/dev/null 2>&1 || echo "  ⚠️  label : échec — le cas suivant n'est PAS éprouvé"
+verdict "un label changé : la copie reste bonne" ACCEPTE "copie utilisable" -- "ENTETE_SAUVEGARDE=$BANC/b3.img" "$S"
+refaire "$BANC/b4.img"
+E="ENTETE_SAUVEGARDE=$BANC/b4.img"
+verdict "le volume secondaire : l'en-tête seul (SANS_SEL=oui)" ACCEPTE "l'en-tête de .* a une copie utilisable" -- "$E" "SEL_SAUVEGARDE=" SANS_SEL=oui
+
+echo
+echo "▸ Un volume LUKS1 : le contrôle qui comptait « N: luks2 » y voyait 0 = 0"
+RACINE2="$DISQUE"; DISQUE="$BANC/disque1.img"
+truncate -s 32M "$DISQUE"
+printf '%s' "$PHRASE" | cryptsetup luksFormat --type luks1 "${K[@]}" "$DISQUE" - >/dev/null 2>&1 \
+  || echo "  ⚠️  luksFormat luks1 a échoué — les deux cas suivants ne sont PAS éprouvés"
+refaire "$BANC/l1.img"
+verdict "LUKS1, copie à jour" ACCEPTE "copie utilisable" -- "ENTETE_SAUVEGARDE=$BANC/l1.img" "$S"
+cryptsetup luksAddKey "${K[@]}" "$DISQUE" "$BANC/cle.nouvelle" --key-file "$BANC/cle.actuelle" >/dev/null 2>&1 \
+  || echo "  ⚠️  luksAddKey luks1 a échoué — le cas suivant n'est PAS éprouvé"
+verdict "⭐ LUKS1, un slot ajouté depuis la copie" REFUSE "ajouté(s) depuis la copie" -- "ENTETE_SAUVEGARDE=$BANC/l1.img" "$S"
+DISQUE="$RACINE2"
+
+# Le support, par des doublures de findmnt et lsblk : leur forme est celle mesurée sur
+# un poste Debian 13 le 03/12 (`lsblk -nsr -o NAME,TYPE` : « nom type » par ascendant,
+# jusqu'au disque ; un nom à crochet → « n'est pas un périphérique bloc », code 32).
+# FAUX_FINDMNT="SOURCE|FSTYPE|TARGET", ou « echec ». La table de lsblk : « chemin|nom type|… ».
+mkdir -p "$BANC/outils"
+cat > "$BANC/outils/findmnt" <<'DOUBLURE'
+#!/bin/sh
+[ "${FAUX_FINDMNT:-}" = echec ] && exit 1
+champs=""
+while [ $# -gt 0 ]; do case "$1" in -no|-o|-n) [ "$1" = -n ] || { champs="$2"; shift; } ;; esac; shift; done
+src="$(printf '%s' "$FAUX_FINDMNT" | cut -d'|' -f1)"; fs="$(printf '%s' "$FAUX_FINDMNT" | cut -d'|' -f2)"
+cible="$(printf '%s' "$FAUX_FINDMNT" | cut -d'|' -f3)"; out=""
+for c in $(printf '%s' "$champs" | tr ',' ' '); do
+  case "$c" in SOURCE) v="$src" ;; FSTYPE) v="$fs" ;; TARGET) v="$cible" ;; *) v="" ;; esac
+  out="${out:+$out }$v"
+done
+printf '%s\n' "$out"
+DOUBLURE
+cat > "$BANC/outils/lsblk" <<'DOUBLURE'
+#!/bin/sh
+dev=""; noms_seuls=oui
+for a in "$@"; do case "$a" in NAME,TYPE) noms_seuls=non ;; -*|NAME) ;; *) dev="$a" ;; esac; done
+ligne="$(grep -F -- "$dev|" "$FAUX_LSBLK_TABLE" | head -1)"
+[ -n "$ligne" ] || { echo "lsblk: $dev : n'est pas un périphérique bloc" >&2; exit 32; }
+printf '%s\n' "$ligne" | cut -d'|' -f2- | tr '|' '\n' | if [ "$noms_seuls" = oui ]; then cut -d' ' -f1; else cat; fi
+DOUBLURE
+chmod 0755 "$BANC/outils/findmnt" "$BANC/outils/lsblk"
+cat > "$BANC/lsblk.table" <<TABLE
+$DISQUE|disque.img part|nvme0n1 disk
+/dev/sdb1|sdb1 part|sdb disk
+/dev/sdc1|sdc1 part|sdc disk
+/dev/nvme0n1p4|nvme0n1p4 part|nvme0n1 disk
+/dev/mapper/racine|racine crypt|disque.img part|nvme0n1 disk
+/dev/mapper/donnees|donnees crypt|donnees.img part|sda disk
+TABLE
+O=(SELFRECOVER_OUTILS="$BANC/outils" FAUX_LSBLK_TABLE="$BANC/lsblk.table")
+echo
+echo "▸ Le support de la copie (doublures de findmnt et lsblk)"
+verdict "une clé USB, autre disque : utilisable" ACCEPTE "copie utilisable" -- "$E" "$S" "${O[@]}" "FAUX_FINDMNT=/dev/sdb1|ext4|/media/cle"
+verdict "le support descend du volume racine" REFUSE "descend de" -- "$E" "$S" "${O[@]}" "FAUX_FINDMNT=/dev/mapper/racine|ext4|/"
+verdict "⭐ findmnt ne répond pas : injugeable, refusé" REFUSE "injugeable" -- "$E" "$S" "${O[@]}" "FAUX_FINDMNT=echec"
+verdict "⭐ lsblk ne connaît pas le support : refusé" REFUSE "injugeable" -- "$E" "$S" "${O[@]}" "FAUX_FINDMNT=/dev/sdz9|ext4|/mnt"
+verdict "⭐ sous-volume btrfs du volume racine" REFUSE "descend de" -- "$E" "$S" "${O[@]}" "FAUX_FINDMNT=/dev/mapper/racine[/@home]|btrfs|/home"
+verdict "⭐ la partition d'amorçage (/boot/efi)" REFUSE "amorçage" -- "$E" "$S" "${O[@]}" "FAUX_FINDMNT=/dev/sdc1|vfat|/boot/efi"
+verdict "⭐ une autre partition du disque du volume" REFUSE "disque physique" -- "$E" "$S" "${O[@]}" "FAUX_FINDMNT=/dev/nvme0n1p4|ext4|/srv"
+verdict "⭐ le support descend du volume de données" REFUSE "descend de" -- "$E" "$S" "${O[@]}" \
+  "VOLUMES_LOCAUX=$BANC/donnees.img" "FAUX_FINDMNT=/dev/mapper/donnees|ext4|/srv"
+
 echo
 echo "▸ Ce que ce banc N'ÉPROUVE PAS, et qui doit se savoir"
-echo "  La branche « le support descend du volume racine » demande un vrai"
-echo "  périphérique et un mapper : sur un conteneur LUKS en fichier, lsblk ne rend"
-echo "  aucune ascendance. Elle reste donc à éprouver sur une machine réelle —"
-echo "  c'est la branche que le défaut du 15/09/2026 aurait déclenchée."
+echo "  Les branches du support passent par des doublures de findmnt et lsblk, à la forme"
+echo "  mesurée sur un poste : l'ascendance d'un vrai mapper reste à voir sur une machine"
+echo "  réelle — c'est la branche que le défaut du 15/09/2026 aurait déclenchée."
 
 echo
 if [ "$echec" -eq 0 ]; then

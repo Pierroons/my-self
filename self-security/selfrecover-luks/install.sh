@@ -27,7 +27,7 @@ SELFRECOVER_LUKS_VERSION=0.7.0
 # SSH_PUBKEY n'en est pas : un chemin relu à chaque relance donnerait la clé d'amorçage
 # à qui peut écrire ce fichier. La pose en garde une COPIE (étape 6).
 PARAMS=(ROOT_DEV ROOT_NAME DATA_DEV DATA_NAME DATA_MOUNT NET_MODULE DROPBEAR
-        DROPBEAR_PORT ROOTDELAY ENTETE_SAUVEGARDE SEL_SAUVEGARDE)
+        DROPBEAR_PORT ROOTDELAY ENTETE_SAUVEGARDE SEL_SAUVEGARDE ENTETE_SAUVEGARDE_DONNEES)
 DONNES=" "
 for _p in "${PARAMS[@]}"; do
   if [ -n "${!_p+x}" ]; then DONNES="$DONNES$_p "; fi
@@ -80,6 +80,7 @@ SKG="${SKG:-/etc/selfkeyguard}"
 # copie posée sur le volume chiffré, ce qui est exactement le défaut à fermer.
 ENTETE_SAUVEGARDE="${ENTETE_SAUVEGARDE:-}"   # sauvegarde de l'en-tête LUKS (§4)
 SEL_SAUVEGARDE="${SEL_SAUVEGARDE:-}"         # copie de selfrecover_salt (§13)
+ENTETE_SAUVEGARDE_DONNEES="${ENTETE_SAUVEGARDE_DONNEES:-}"  # en-tête de DATA_DEV, quand il y en a un
 # ===================================================================
 
 # Pour les bancs : une racine factice préfixe chaque chemin ÉCRIT, jamais un chemin
@@ -665,7 +666,7 @@ etat_sauvegardes() {
   if [ "${J_ACCEPTE_SANS_SAUVEGARDE:-non}" = oui ]; then
     RAISON="contrôle DÉSARMÉ par J_ACCEPTE_SANS_SAUVEGARDE=oui"; return 0
   fi
-  ENTETE_SAUVEGARDE="$ENTETE_SAUVEGARDE" SEL_SAUVEGARDE="$SEL_SAUVEGARDE" \
+  ENTETE_SAUVEGARDE="$ENTETE_SAUVEGARDE" SEL_SAUVEGARDE="$SEL_SAUVEGARDE" VOLUMES_LOCAUX="$DATA_DEV" \
     bash "$HERE/verifie-sauvegardes.sh" "$ROOT_DEV" "$S" > "$TMP/sauvegardes.txt" 2>&1 \
     && return 0
   RAISON="$(grep -m1 '✗' "$TMP/sauvegardes.txt" | sans_couleur)"
@@ -681,6 +682,33 @@ faire_sauvegardes() {
      Corrige, ou assume le risque par J_ACCEPTE_SANS_SAUVEGARDE=oui (le choix est journalisé)."
   fi
   LAISSE="$raison — le slot est en place : refais la copie (INSTALL.md §4), puis relance pour le constater"
+}
+# Le volume secondaire a son propre en-tête : le perdre perd les données, quelle que
+# soit la phrase. Ses deux slots (recover à l'étape 4, fichier-clé à l'étape 7)
+# s'ajoutent sous le même contrôle que celui de la racine, jugé avant le premier geste
+# irréversible ; une fois son slot recover en place, une copie périmée laisse
+# l'installation INCOMPLÈTE sans rien arrêter.
+etat_sauvegardes_donnees() {
+  if [ "${J_ACCEPTE_SANS_SAUVEGARDE:-non}" = oui ]; then
+    RAISON="contrôle DÉSARMÉ par J_ACCEPTE_SANS_SAUVEGARDE=oui"; return 0
+  fi
+  ENTETE_SAUVEGARDE="$ENTETE_SAUVEGARDE_DONNEES" NOM_ENTETE=ENTETE_SAUVEGARDE_DONNEES SANS_SEL=oui \
+    VOLUMES_LOCAUX="$ROOT_DEV" \
+    bash "$HERE/verifie-sauvegardes.sh" "$DATA_DEV" "$S" > "$TMP/sauvegardes-donnees.txt" 2>&1 \
+    && return 0
+  RAISON="$(grep -m1 '✗' "$TMP/sauvegardes-donnees.txt" | sans_couleur)"
+  [ -n "$RAISON" ] || RAISON="voir verifie-sauvegardes.sh"
+  return 1
+}
+faire_sauvegardes_donnees() {
+  local raison="$RAISON" e=0
+  etat_slot "$DATA_DEV" || e=$?
+  sans_couleur < "$TMP/sauvegardes-donnees.txt" | sed 's/^/    /' >&2
+  if [ "$e" != 0 ]; then
+    die "sauvegarde de l'en-tête de $DATA_DEV : voir ci-dessus. Aucun slot n'est ajouté : rien d'irréversible n'est fait.
+     Corrige, ou assume le risque par J_ACCEPTE_SANS_SAUVEGARDE=oui (le choix est journalisé)."
+  fi
+  LAISSE="$raison — le slot de $DATA_DEV est en place : refais la copie de son en-tête (INSTALL.md §4), puis relance pour le constater"
 }
 
 # ---------- 4. Slots recover ----------
@@ -1378,6 +1406,9 @@ ETAPES=(
   "sel|2. Sel de déploiement"
   "pieces|3. Pièces livrées : garde-fou, format-slot, secours, hook initramfs, cle-amorcage"
   "sauvegardes|3 bis. Sauvegardes des secrets irréversibles"
+)
+[ -n "$DATA_DEV" ] && ETAPES+=("sauvegardes_donnees|3 bis. Sauvegarde de l'en-tête de $DATA_DEV")
+ETAPES+=(
   "slot_racine|4. Slot recover sur la racine $ROOT_DEV"
 )
 [ -n "$DATA_DEV" ] && ETAPES+=("slot_donnees|4. Slot recover sur $DATA_DEV")

@@ -15,7 +15,7 @@
 # de setup-add-selfrecover-slot.sh.
 #
 # Usage  : bash tests/test_installe_idempotent.sh
-#          INSTALL=, FMT=, SETUP=, CLE=, GARDE_FOU=<copie plantée> bash tests/test_installe_idempotent.sh  (canari)
+#          INSTALL=, FMT=, SETUP=, CLE=, GARDE_FOU=, SAUVEGARDES=<copie plantée> bash tests/test_installe_idempotent.sh  (canari)
 # Sortie : 0 si chaque cas rend le verdict attendu, 1 sinon.
 set -uo pipefail
 
@@ -26,6 +26,7 @@ FMT="${FMT:-$MODULE/format-slot.sh}"
 SETUP="${SETUP:-$MODULE/setup-add-selfrecover-slot.sh}"
 CLE="${CLE:-$MODULE/cle-amorcage.sh}"
 GARDE_FOU="${GARDE_FOU:-$MODULE/initramfs-post-update-verifie-selfrecover}"
+SAUVEGARDES="${SAUVEGARDES:-$MODULE/verifie-sauvegardes.sh}"
 sans_home() { printf '%s' "${1//$HOME/\~}"; }
 
 [ "$(id -u)" != 0 ] || { echo "❌ ce banc ne se lance pas en root : une racine factice ratée écrirait dans /etc"; exit 1; }
@@ -47,6 +48,7 @@ cp "$FMT" "$ATELIER/format-slot.sh" || { echo "❌ copie de format-slot.sh"; exi
 cp "$SETUP" "$ATELIER/setup-add-selfrecover-slot.sh" || { echo "❌ copie de setup-add-selfrecover-slot.sh"; exit 1; }
 cp "$CLE" "$ATELIER/cle-amorcage.sh" || { echo "❌ copie de cle-amorcage.sh"; exit 1; }
 cp "$GARDE_FOU" "$ATELIER/initramfs-post-update-verifie-selfrecover" || { echo "❌ copie du garde-fou"; exit 1; }
+cp "$SAUVEGARDES" "$ATELIER/verifie-sauvegardes.sh" || { echo "❌ copie de verifie-sauvegardes.sh"; exit 1; }
 
 KR="$(uname -r)"
 JOURNAL="$BANC/journal"; : > "$JOURNAL"
@@ -73,8 +75,10 @@ case "$cmd" in
   luksUUID) est_luks "$1" || exit 1; head -1 "$1" | cut -d' ' -f2 ;;
   luksDump)
     est_luks "$1" || exit 1
+    # Le sel d'un slot : l'empreinte de sa clé, sur 64 hexa. Une phrase changée change
+    # le sel, comme un vrai luksChangeKey.
     echo "LUKS header information"; echo "Keyslots:"
-    n=0; while read -r _; do echo "  $n: luks2"; n=$((n + 1)); done < <(tail -n +2 "$1") ;;
+    n=0; while read -r e; do printf '  %s: luks2\n\tSalt:       %s\n' "$n" "$e"; n=$((n + 1)); done < <(tail -n +2 "$1") ;;
   luksAddKey)
     dev="$1"; nouvelle="$2"; shift 2; existante=""
     while [ $# -gt 0 ]; do
@@ -199,7 +203,25 @@ EOF
 # support se dit disque, et le contrôle de verifie-sauvegardes.sh juge le reste.
 cat > "$BANC/bin/findmnt" <<'EOF'
 #!/bin/sh
-echo "/dev/banc-sauvegardes ext4"
+champs=""
+while [ $# -gt 0 ]; do case "$1" in -no|-o) champs="$2"; shift ;; esac; shift; done
+out=""
+for c in $(printf '%s' "$champs" | tr ',' ' '); do
+  case "$c" in SOURCE) v=/dev/banc-sauvegardes ;; FSTYPE) v=ext4 ;; TARGET) v=/srv/banc ;; *) v="" ;; esac
+  out="${out:+$out }$v"
+done
+printf '%s\n' "$out"
+EOF
+# Le support des copies est un disque à lui ; un volume simulé (un fichier) n'est pas
+# un périphérique bloc, comme le vrai lsblk le dit.
+cat > "$BANC/bin/lsblk" <<'EOF'
+#!/bin/sh
+for a in "$@"; do dev="$a"; done
+[ "$dev" = /dev/banc-sauvegardes ] || { echo "lsblk: $dev : n'est pas un périphérique bloc" >&2; exit 32; }
+# FAUX_LSBLK_PARENT=<nom> : le support des copies descend de ce volume.
+printf 'banc-sauvegardes part\n'
+[ -z "${FAUX_LSBLK_PARENT:-}" ] || printf '%s crypt\n' "$FAUX_LSBLK_PARENT"
+printf 'banc disk\n'
 EOF
 # FAUX_MV_REFUSE=<fin de chemin> : le renommage vers cette destination échoue.
 VRAI_MV="$(command -v mv)"
@@ -282,8 +304,10 @@ nouvelle_racine "$R" 11111111-banc-0000-0000-000000000001
 printf 'IP=10.0.0.5::10.0.0.1:255.255.255.0::eth0:off\n' >> "$R/etc/initramfs-tools/initramfs.conf"
 printf '# réglage local\nDROPBEAR_OPTIONS="-p 22"\n' > "$R/etc/dropbear/initramfs/dropbear.conf"
 cp "$BANC/racine.img" "$BANC/entete.img"
+cp "$BANC/donnees.img" "$BANC/entete-donnees.img"
 SERVEUR=(ROOT_DEV="$BANC/racine.img" DATA_DEV="$BANC/donnees.img" DROPBEAR=oui SSH_PUBKEY="$BANC/cle.pub"
-         SHELL_AMORCAGE=ferme NET_MODULE=r8169 ENTETE_SAUVEGARDE="$BANC/entete.img")
+         SHELL_AMORCAGE=ferme NET_MODULE=r8169 ENTETE_SAUVEGARDE="$BANC/entete.img"
+         ENTETE_SAUVEGARDE_DONNEES="$BANC/entete-donnees.img")
 
 AVANT="$(photo "$R")"
 lancer "$R" "${SERVEUR[@]}" -- --verifier
@@ -301,6 +325,7 @@ SERVEUR+=(SEL_SAUVEGARDE="$BANC/sel.copie")
 lancer "$R" "${SERVEUR[@]}"
 cas "copie du sel donnée : le slot s'ajoute, puis INCOMPLET, code 3" code_est 3
 cas "… la copie d'en-tête est dite périmée par l'ajout" dit "PÉRIMÉE"
+cas "… celle du volume secondaire aussi" dit "Sauvegarde de l'en-tête de $BANC/donnees.img — .*PÉRIMÉE"
 cas "… un slot sur la racine, un slot et un fichier-clé sur le secondaire" \
   test "$(journal_n 'luksAddKey racine.img'):$(journal_n 'luksAddKey donnees.img')" = "1:2"
 cas "… l'image est régénérée pour le noyau en marche" test "$(journal_n "update-initramfs $KR")" = 1
@@ -316,7 +341,7 @@ cas "… le manifeste porte la version et les sept pièces" \
   test "$(grep -c '^0\.7\.0	' "$R/etc/selfkeyguard/installe.sha256")" = 7
 cas "… le vrai garde-fou a tourné à la régénération, et dit l'image complète" dit "initramfs $KR complet"
 
-cp "$BANC/racine.img" "$BANC/entete.img"
+cp "$BANC/racine.img" "$BANC/entete.img"; cp "$BANC/donnees.img" "$BANC/entete-donnees.img"
 APRES="$(photo "$R")"; : > "$JOURNAL"
 lancer "$R" "${SERVEUR[@]}"
 cas "la copie d'en-tête refaite, la relance : TERMINÉ, code 0" code_est 0
@@ -1028,6 +1053,50 @@ SORTIE="$(env PATH="$BANC/bin:$PATH" SELFRECOVER_RACINE="$R" FAUX_JOURNAL="$JOUR
   timeout 60 "$BANC/bin/update-initramfs" -u -k "$KR" 2>&1)"; CODE=$?
 cas "⭐ un keyscript embarqué à deux formats : le garde-fou refuse la régénération" test "$CODE" = 1
 cas "… et dit pourquoi" dit "deux formats"
+
+# ======================================================================
+# Chaque cas ⭐ de cette section rougit sur l'install.sh du lot 4 : 3 bis n'y jugeait
+# que la racine, et le volume secondaire recevait ses slots sans copie de son en-tête.
+echo
+echo "▸ Les sauvegardes d'en-tête, racine et volume secondaire"
+racine_l3c l5 51515151-banc-0000-0000-000000000051
+volume "$BANC/l5-donnees.img" 52525252-banc-0000-0000-000000000052
+cp "$BANC/l5.img" "$BANC/l5-entete.img"; cp "$R/etc/selfkeyguard/selfrecover_salt" "$BANC/l5-sel" 2>/dev/null
+L5=(ROOT_DEV="$BANC/l5.img" DROPBEAR=non ENTETE_SAUVEGARDE="$BANC/l5-entete.img" SEL_SAUVEGARDE="$BANC/l5-sel")
+# Le sel n'existe qu'après la première pose : une passe sans copie du sel le crée.
+lancer "$R" "${L5[@]}"
+cp "$R/etc/selfkeyguard/selfrecover_salt" "$BANC/l5-sel"
+lancer "$R" "${L5[@]}"
+cas "racine seule : le slot s'ajoute, la copie d'en-tête périmée laisse INCOMPLET" code_est 3
+cp "$BANC/l5.img" "$BANC/l5-entete.img"
+lancer "$R" "${L5[@]}"
+cas "copie de la racine refaite : TERMINÉ" code_est 0
+# Le scénario R2 de l'audit : le volume secondaire nommé ensuite, sans copie de son en-tête.
+: > "$JOURNAL"
+lancer "$R" "${L5[@]}" DATA_DEV="$BANC/l5-donnees.img"
+cas "⭐ volume secondaire sans copie de son en-tête : arrêt avant son slot, code 1" code_est 1
+cas "… il nomme la copie qui manque" dit "ENTETE_SAUVEGARDE_DONNEES non défini"
+cas "⭐ … aucun slot ajouté sur le volume secondaire" test "$(journal_n 'luksAddKey l5-donnees.img')" = 0
+cp "$BANC/l5-donnees.img" "$BANC/l5-entete-donnees.img"
+lancer "$R" "${L5[@]}" DATA_DEV="$BANC/l5-donnees.img" ENTETE_SAUVEGARDE_DONNEES="$BANC/l5-entete-donnees.img"
+cas "copie donnée : ses slots s'ajoutent, puis INCOMPLET (copie du secondaire périmée), code 3" \
+  test "$CODE:$(journal_n 'luksAddKey l5-donnees.img')" = "3:2"
+cas "… le verdict nomme la copie du secondaire" dit "Sauvegarde de l'en-tête de $BANC/l5-donnees.img — .*PÉRIMÉE"
+cp "$BANC/l5-donnees.img" "$BANC/l5-entete-donnees.img"
+lancer "$R" "${L5[@]}"
+cas "copie du secondaire refaite, paramètres repris d'installe.conf : TERMINÉ" code_est 0
+lancer "$R" "${L5[@]}" FAUX_LSBLK_PARENT=l5-donnees.img -- --verifier
+cas "copies posées sur le volume secondaire : INCOMPLET (code 3)" code_est 3
+# Le code seul ne dit rien de la racine : la copie du secondaire, sur lui-même, suffit à
+# le donner. C'est la ligne de la racine qui prouve qu'elle connaît le secondaire.
+cas "⭐ la copie de la racine posée sur le volume secondaire : refusée, et dite" \
+  dit "Sauvegardes des secrets irréversibles — .*descend de $BANC/l5-donnees.img"
+# Une phrase changée sur la racine : même nombre de slots, la copie d'avant la rendrait.
+printf 'autre phrase' | sha256sum | cut -c1-64 > "$BANC/l5-autre"
+sed -i "2s/.*/$(cat "$BANC/l5-autre")/" "$BANC/l5.img"
+lancer "$R" "${L5[@]}" -- --verifier
+cas "⭐ phrase changée sur la racine, même compte de slots : la copie est dite périmée (code 3)" code_est 3
+cas "… et le slot nommé dans le verdict" dit "phrase changée depuis la copie : 0"
 
 echo
 if [ "$echec" -eq 0 ]; then
