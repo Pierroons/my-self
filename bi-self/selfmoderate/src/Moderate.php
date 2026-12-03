@@ -743,16 +743,7 @@ class Moderate
                     'ferme'     => self::fermesEnTexte(self::deCause($signaux, ...$avance['tombent_fin'])),
                 ]);
             } catch (\Throwable $e) {
-                if (!$contenir || $e instanceof LectureDansUneEcriture) {
-                    throw $e;
-                }
-                error_log(sprintf('SelfModerate : fin de peine du compte %d non inscrite au journal — %s', $accountId, $e->getMessage()));
-                self::signaler($pdo, $accountId, 'journal_en_panne');
-                // Un signal d'état ne bouge plus une fois posé (`poserSignal()`) : ici,
-                // sa date dit le dernier refus, et le balayage passe d'abord le compte
-                // refusé depuis le plus longtemps.
-                $pdo->prepare("UPDATE mod_signaux SET derniere_le = ? WHERE account_id = ? AND cause = 'journal_en_panne'")
-                    ->execute([$t, $accountId]);
+                self::contenirLeRefus($pdo, $accountId, $e, $contenir, $t, 'fin de peine');
                 $avance = self::avancer($row, $t, clore: false);
                 $refusee = true;
             }
@@ -771,11 +762,7 @@ class Moderate
                     'ferme'      => self::fermesEnTexte([]),
                 ]);
             } catch (\Throwable $e) {
-                if (!$contenir || $e instanceof LectureDansUneEcriture) {
-                    throw $e;
-                }
-                error_log(sprintf('SelfModerate : remise à zéro des strikes du compte %d non inscrite au journal — %s', $accountId, $e->getMessage()));
-                self::signaler($pdo, $accountId, 'journal_en_panne');
+                self::contenirLeRefus($pdo, $accountId, $e, $contenir, $t, 'remise à zéro des strikes');
                 $avance['ligne']['strikes'] = (int) $row['strikes'];
                 $avance['remise'] = null;
                 $refusee = true;
@@ -806,6 +793,25 @@ class Moderate
         self::designaler($pdo, $accountId, ...$avance['tombent']);
 
         return $refusee ? null : $avance['fin'] !== null;
+    }
+
+    /**
+     * Un refus du journal pendant un rattrapage : il remonte sans `$contenir`, ou quand
+     * c'est une `LectureDansUneEcriture` ; sinon il se consigne et se signale
+     * (`journal_en_panne`).
+     */
+    private static function contenirLeRefus(PDO $pdo, int $accountId, \Throwable $e, bool $contenir, int $t, string $quoi): void
+    {
+        if (!$contenir || $e instanceof LectureDansUneEcriture) {
+            throw $e;
+        }
+        error_log(sprintf('SelfModerate : %s du compte %d non inscrite au journal — %s', $quoi, $accountId, $e->getMessage()));
+        self::signaler($pdo, $accountId, 'journal_en_panne');
+        // Un signal d'état ne bouge plus une fois posé (`poserSignal()`) : ici,
+        // sa date dit le dernier refus, et le balayage passe d'abord le compte
+        // refusé depuis le plus longtemps.
+        $pdo->prepare("UPDATE mod_signaux SET derniere_le = ? WHERE account_id = ? AND cause = 'journal_en_panne'")
+            ->execute([$t, $accountId]);
     }
 
     /** Les colonnes de la ligne lue que l'état avancé change. */

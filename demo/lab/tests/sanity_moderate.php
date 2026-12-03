@@ -11186,7 +11186,7 @@ count($peines316) === 2 && $peines316[0]['fin_cause'] === 'grace' && $peines316[
     : nok('⭐ la reprise rouvre une peine graciée, que le membre ne peut plus contester : ' . json_encode([$peines316, $depot316], JSON_UNESCAPED_UNICODE));
 
 // ── 317. ⭐ Les strikes reviennent à zéro après le temps sans peine ; la remise retient la dernière peine ─
-// Avant le délai, rien ; après, la lecture montre zéro et le balayage l'inscrit, avec son
+// Avant le délai, rien ; après, la lecture montre zéro et le rattrapage l'inscrit, avec son
 // acte ; `strikes_admin` reste. Un ban suivant porte son strike, qu'une issue 2 sur la peine
 // d'avant la remise ne prend pas. Une peine sans fin ne finit pas, et ne remet rien.
 $c317 = membre($pdo, 'cible-317');
@@ -11197,7 +11197,8 @@ $hR += 600 + $remise317 - 100;
 $avant317 = Moderate::getReputation($pdo, $c317)['strikes'];
 $hR += 200;
 $lu317 = Moderate::getReputation($pdo, $c317)['strikes'];
-Moderate::balayerBansEchus($pdo);
+// Le compte seul : un balayage de la base partagée du banc lirait les comptes des autres cas.
+rattraper($pdo, $c317);
 $ligne317 = $pdo->query("SELECT strikes, strikes_admin, strikes_remis_peine FROM member_moderation WHERE account_id = $c317")->fetch(PDO::FETCH_ASSOC);
 $actes317 = $journal->de($c317, 'strikes_remis');
 Moderate::adminBan($pdo, $c317, idDe($pdo, 'arbitre-un'), motif(), 3600);

@@ -1273,8 +1273,8 @@ jobs:
           p = sys.argv[1]
           s = open(p, encoding='utf-8').read()
           avant, apres = {
-              'lecture': ("                if (!$contenir || $e instanceof LectureDansUneEcriture) {\n                    throw $e;\n                }\n",
-                          "                throw $e;\n"),
+              'lecture': ("        if (!$contenir || $e instanceof LectureDansUneEcriture) {\n            throw $e;\n        }\n",
+                          "        throw $e;\n"),
               'profil':  ("        if ($etat['banned']) {\n", "        if (false) {\n"),
           }[os.environ['CAS']]
           assert s.count(avant) == 1, 'plantation impossible'
@@ -1860,7 +1860,7 @@ jobs:
               'relu':    (M, "            } catch (RepriseManquante $e) {\n                $sansReprise ??= $e;\n            }\n", "            } catch (\\DomainException $e) {\n                $sansReprise ??= $e;\n            }\n", 1),
               'relit':   (M, "        $sansReprise = self::relireQuorumsTenus($pdo, $limite, $sansReprise);\n", "        $sansReprise ??= self::relireQuorumsTenus($pdo, $limite, null);\n", 1),
               'tour':    (M, "                    (SELECT s.derniere_le FROM mod_signaux s WHERE s.account_id = m.account_id AND s.cause = 'journal_en_panne'),\n", "", 1),
-              'date':    (M, "                $pdo->prepare(\"UPDATE mod_signaux SET derniere_le = ? WHERE account_id = ? AND cause = 'journal_en_panne'\")\n                    ->execute([$t, $accountId]);\n", "", 1),
+              'date':    (M, "        $pdo->prepare(\"UPDATE mod_signaux SET derniere_le = ? WHERE account_id = ? AND cause = 'journal_en_panne'\")\n            ->execute([$t, $accountId]);\n", "", 1),
               'lisible': (M, "            if (is_string($valeur) && preg_match('//u', $valeur) !== 1) {\n", "            if (false) {\n", 1),
               'utf8':    (M, "        if (preg_match('//u', $texte) !== 1) {\n", "        if (false) {\n", 1),
               'ligne':   (M, "contenir: true, creer: false));", "contenir: true));", 1),
@@ -2047,8 +2047,11 @@ jobs:
               'marque':       [(M, "            if (!$schemaAcquis) {\n                foreach ([self::$schemaVerifie, self::$indexVerifie] as $marques) {\n",
                                    "            if (false) {\n                foreach ([self::$schemaVerifie, self::$indexVerifie] as $marques) {\n")],
               'errmode':      [(M, "        $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);\n        try {\n            $lu      = Schema::lire($pdo);\n",
-                                   "        try {\n            $lu      = Schema::lire($pdo);\n")],
-              'mode_rendu':   [(M, "        } finally {\n            $pdo->setAttribute(PDO::ATTR_ERRMODE, $mode);\n        }\n", "        } finally {\n        }\n")],
+                                   "        try {\n            $lu      = Schema::lire($pdo);\n"),
+                               (M, "        $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);\n\n        return new class ($pdo, $mode) {",
+                                   "        return new class ($pdo, $mode) {")],
+              'mode_rendu':   [(M, "        } finally {\n            $pdo->setAttribute(PDO::ATTR_ERRMODE, $mode);\n        }\n", "        } finally {\n        }\n"),
+                               (M, "                $this->pdo->setAttribute(PDO::ATTR_ERRMODE, $this->mode);\n", "")],
               'exige_index':  [(S, "            if ($etape['etape'] === 'index' && !self::INDEX[$etape['objet']][2]) {\n", "            if ($etape['etape'] === 'index') {\n")],
               'exige_schema': [(M, "        if ($incomplet !== null) {\n            throw $incomplet;\n        }\n", "")],
               'constat':      [(M, "            'orpheline'  => 'des peines ouvertes n\\'ont plus de ban en cours, fermé hors du moteur : Moderate::migrerBans()',\n", "")],
