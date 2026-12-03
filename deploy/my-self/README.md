@@ -167,10 +167,15 @@ lecture du code — il ferme l'accès à l'**état**.
    l'accès ; les précédents ne font que préparer.
 
    ```
-   sudo install -d -o php-biself -g php-biself -m 700 /var/lib/selfrecover-demo/demo-sessions
+   sudo install -d -o php-biself -g php-biself -m 700 /var/lib/selfrecover-demo /var/lib/selfrecover-demo/demo-sessions
    sudo chown -R php-dataguard:php-dataguard /var/lib/selfdataguard
    sudo chmod 700 /var/lib/selfdataguard
    ```
+
+   🔑 **Le parent se nomme aussi.** `install -d` crée les dossiers intermédiaires à `root`, en `755` :
+   sans `/var/lib/selfrecover-demo` dans la commande, chaque compte de la machine pourrait lister et
+   traverser ce dossier, où vit le jeton de contournement. Le README de la démo (§4.2) veut un parent
+   à elle seule.
 
    ⚠️ **`/var/lib/selfjustice` ne se reprend PAS par un `chown -R`.**
    Cinq de ses dix-sept entrées de premier
