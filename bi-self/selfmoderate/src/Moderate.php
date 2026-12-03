@@ -904,9 +904,15 @@ class Moderate
         $pdo->prepare('UPDATE mod_votes SET effet = 0 WHERE target_author = ? AND (effet IS NULL OR effet <> 0)')
             ->execute([$accountId]);
         if ($solder) {
-            $pdo->prepare('UPDATE member_moderation SET chute_soldee_le = ?, chute_soldee_vote = (SELECT COALESCE(MAX(id), 0) FROM mod_votes) WHERE account_id = ?')
-                ->execute([self::maintenant(), $accountId]);
+            self::solderLaChute($pdo, $accountId, self::maintenant());
         }
+    }
+
+    /** La chute est soldée à l'instant `$t`, jusqu'au dernier vote inscrit (voir `effacerEffets()`). */
+    private static function solderLaChute(PDO $pdo, int $accountId, int $t): void
+    {
+        $pdo->prepare('UPDATE member_moderation SET chute_soldee_le = ?, chute_soldee_vote = (SELECT COALESCE(MAX(id), 0) FROM mod_votes) WHERE account_id = ?')
+            ->execute([$t, $accountId]);
     }
 
     /** Anti-Sybil + sanctions : ce membre peut-il voter ? Retourne [bool, raison]. */
@@ -5663,8 +5669,9 @@ class Moderate
      * peine a déjà accordé ne se reprend pas et ne se donne pas deux fois ; un
      * strike déjà à zéro ne se rend pas. L'issue 3 rend ce que les causes figées de
      * la peine ont retiré et efface leur effet, puis porte la réputation au départ
-     * en n'effaçant que l'effet des votes que cette remontée compense ; elle lève les
-     * états de réputation comme la grâce. Ce qui a été réellement appliqué s'inscrit
+     * en n'effaçant que l'effet des votes que cette remontée compense — un compte en
+     * convalescence y revient, et tout s'efface ; elle lève les états de réputation
+     * comme la grâce. Ce qui a été réellement appliqué s'inscrit
      * au recours et à l'acte : `reputation_rendue` dit ce que l'issue 3 ajoute à la
      * levée.
      *
@@ -5748,8 +5755,8 @@ class Moderate
             // le départ en plancher. Le plancher ne comble que l'écart : l'effet des votes
             // que la remontée compense s'efface, des plus anciens aux plus récents, et la
             // chute est soldée ; les autres gardent le leur, que leur croisement rend. Un
-            // compte en convalescence revient au départ et tout s'efface, comme à la sortie
-            // de convalescence : ses points regagnés ne tiennent à aucun vote.
+            // compte en convalescence revient au départ : ses points regagnés ne tiennent à
+            // aucun vote, l'effet de tous s'efface et la chute est soldée.
             $laissee = ['reputation' => $etat['reputation'], 'convalescent' => $etat['convalescent'], 'voting_rights' => $etat['voting_rights']];
             $effaceeParLaLevee = false;
             if ($lever) {
@@ -5856,7 +5863,7 @@ class Moderate
                 } else {
                     self::jouer(
                         $pdo,
-                        'UPDATE mod_votes SET effet = 0 WHERE target_author = ? AND blocked = 0 AND (effet IS NULL OR effet <> 0)
+                        'UPDATE mod_votes SET effet = 0 WHERE target_author = ? AND (effet IS NULL OR effet <> 0)
                             AND id IN (SELECT vote_id FROM mod_peine_causes WHERE peine_id = ?)',
                         [$accountId, (int) $peine['id']]
                     );
@@ -5864,11 +5871,7 @@ class Moderate
                         self::jouer($pdo, 'UPDATE mod_votes SET effet = ? WHERE id = ?', [$effet, $voteId]);
                     }
                     if ($auDepart) {
-                        self::jouer(
-                            $pdo,
-                            'UPDATE member_moderation SET chute_soldee_le = ?, chute_soldee_vote = (SELECT COALESCE(MAX(id), 0) FROM mod_votes) WHERE account_id = ?',
-                            [$t, $accountId]
-                        );
+                        self::solderLaChute($pdo, $accountId, $t);
                     }
                 }
                 self::designaler($pdo, $accountId, ...array_column($etatsLeves, 'cause'));

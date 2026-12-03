@@ -10907,7 +10907,8 @@ $ok307 && reputation($pdo, $c307) === $depart303 && $soldeDe($c307) === $solde30
 
 // ── 308. ⭐ Le plancher ne comble que l'écart, des votes les plus anciens aux plus récents ─
 // 22, un ban d'arbitre sans cause, puis quatre votes : 18. L'issue 3 remonte à 20 et
-// n'efface que deux points, les plus anciens ; un vote de deux points se réduit d'autant.
+// n'efface que deux points, les plus anciens : le premier vote, puis un des deux points
+// du deuxième, qui se réduit d'autant.
 // Les autres se croisent encore : le compte retrouve 22, comme par l'issue 2.
 $c308 = membre($pdo, 'cible-308');
 poserReputation($pdo, $c308, $depart303 + 2);
@@ -10918,8 +10919,8 @@ foreach (['a', 'b', 'c'] as $n308) {
     $votants308[$n308] = membre($pdo, "apres-308-$n308");
     Moderate::applyVote($pdo, $votants308[$n308], 'member', $c308, -1, motif(), 'agressif');
 }
-// Le premier vote a retiré deux points : 22 - 2 - 1 - 1 = 18.
-$pdo->prepare('UPDATE mod_votes SET effet = -2 WHERE id = ?')->execute([$voteDe($votants308['a'], $c308)]);
+// Le deuxième vote a retiré deux points : 22 - 1 - 2 - 1 = 18.
+$pdo->prepare('UPDATE mod_votes SET effet = -2 WHERE id = ?')->execute([$voteDe($votants308['b'], $c308)]);
 poserReputation($pdo, $c308, $depart303 - 2);
 $solde308 = $soldeDe($c308);
 [$ok308] = $issue3De($c308);
@@ -10945,6 +10946,38 @@ $depots309 = array_map(static fn ($p): bool => Moderate::deposerRecours($pdo, $c
 count($peines309) === 2 && $depots309 === [false, false]
     ? ok('⭐ deux peines avant une grâce : ni l\'une ni l\'autre ne se conteste plus')
     : nok('⭐ une peine d\'avant la grâce se conteste encore : ' . json_encode([$peines309, $depots309]));
+
+// ── 310. ⭐ Un vote croisé hors des causes ne comble pas l'écart ────────────────
+// Son point est déjà rendu : le compter dans l'écart laisserait à un vote non croisé un
+// effet que son croisement rendrait encore.
+$c310 = membre($pdo, 'cible-310');
+Moderate::adminBan($pdo, $c310, idDe($pdo, 'arbitre-un'), motif(), 600);
+$hR += 700;
+$x310 = membre($pdo, 'croise-310');
+Moderate::applyVote($pdo, $x310, 'member', $c310, -1, motif(), 'agressif');
+$croiserAuBanc($c310, $voteDe($x310, $c310));
+$y310 = membre($pdo, 'apres-310');
+Moderate::applyVote($pdo, $y310, 'member', $c310, -1, motif(), 'agressif');
+[$ok310] = $issue3De($c310);
+$rep310 = reputation($pdo, $c310);
+$croiserAuBanc($c310, $voteDe($y310, $c310));
+$ok310 && $rep310 === $depart303 && reputation($pdo, $c310) === $depart303
+    ? ok('⭐ un vote croisé hors des causes ne comble pas l\'écart : le vote suivant, effacé par la remontée, ne se rend plus')
+    : nok('⭐ un vote déjà croisé comble l\'écart, et un point se rend deux fois : ' . json_encode([$ok310, $rep310, reputation($pdo, $c310)]));
+
+// ── 311. ⭐ Le plancher solde la chute même quand aucun vote ne reste à effacer ───
+// Les causes rendues ne ramènent pas au départ, et aucun autre vote ne porte d'effet : le
+// plancher comble l'écart seul, et la chute est soldée.
+$c311 = membre($pdo, 'cible-311');
+poserReputation($pdo, $c311, $depart303 - 5);
+Moderate::applyVote($pdo, membre($pdo, 'cause-311'), 'member', $c311, -1, motif(), 'agressif');
+Moderate::adminBan($pdo, $c311, idDe($pdo, 'arbitre-un'), motif(), 600);
+$hR += 700;
+$solde311 = $soldeDe($c311);
+[$ok311] = $issue3De($c311);
+$ok311 && reputation($pdo, $c311) === $depart303 && $soldeDe($c311) > $solde311
+    ? ok('⭐ le plancher solde la chute même quand aucun vote ne reste à effacer')
+    : nok('⭐ le plancher remonte sans solder la chute : ' . json_encode([$ok311, reputation($pdo, $c311), $solde311, $soldeDe($c311)]));
 
 horlogeRendue($pdo);
 
