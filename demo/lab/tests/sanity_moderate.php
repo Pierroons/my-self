@@ -10805,6 +10805,147 @@ $longD302 && $courtD302 && $long302['ok'] && ($long302['rang'] ?? null) === 2 &&
     ? ok('⭐ une peine reprise sans début ouvre le second recours quand ce qui lui reste passe le seuil, et pas en deçà')
     : nok('⭐ une peine reprise sans début se lit mal au second recours : ' . json_encode([$longD302, $long302, $courtD302, $court302], JSON_UNESCAPED_UNICODE));
 
+// Un croisement au banc, comme `croiser()` le fait : le vote de face tombe, et son point est rendu.
+$croiserAuBanc = static function (int $cible, int $vote) use ($pdo): void {
+    $pdo->prepare("UPDATE mod_votes SET blocked = 1, blocked_reason = 'vote_croise' WHERE id = ?")->execute([$vote]);
+    $rendre = new ReflectionMethod(Moteur::class, 'rendreLePoint');
+    (new ReflectionMethod(Moteur::class, 'transaction'))->invoke(null, $pdo, static fn () => $rendre->invoke(null, $pdo, $cible, $vote));
+};
+$voteDe = static fn (int $votant, int $cible): int => (int) $pdo->query("SELECT MAX(id) FROM mod_votes WHERE voter_id = $votant AND target_author = $cible")->fetchColumn();
+$soldeDe = static fn (int $c): int => (int) $pdo->query("SELECT chute_soldee_vote FROM member_moderation WHERE account_id = $c")->fetchColumn();
+$depart303 = Moderate::config()->reputationInitiale;
+
+// ── 303. ⭐ Une cause croisée avant la réponse ne rend pas son point une seconde fois ─
+// Le croisement a rendu le point et gardé l'effet du vote : l'issue 3 ne le compte pas.
+// Au-dessus du départ, rien ne change ; au départ, le point fantôme ne fait plus écarter
+// le plancher, et le vote reçu ensuite ne se rend qu'une fois.
+$issue3De = static function (int $c) use ($pdo): array {
+    $d = Moderate::deposerRecours($pdo, $c, motif());
+    $r = Moderate::repondreRecours($pdo, (int) ($d['recours'] ?? 0), idDe($pdo, 'arbitre-deux'), Moderate::ISSUE_REPUTATION_RENDUE, motif());
+    return [$r['ok'], Moderate::recoursDe($pdo, $c)[0]['applique']['reputation_rendue'] ?? null];
+};
+$haut303 = membre($pdo, 'cible-303-haut');
+poserReputation($pdo, $haut303, $depart303 + 5);
+$causeH303 = membre($pdo, 'cause-303-haut');
+Moderate::applyVote($pdo, $causeH303, 'member', $haut303, -1, motif(), 'agressif');
+Moderate::adminBan($pdo, $haut303, idDe($pdo, 'arbitre-un'), motif(), 600);
+$hR += 700;
+$croiserAuBanc($haut303, $voteDe($causeH303, $haut303));
+[$okH303, $rendueH303] = $issue3De($haut303);
+$repH303 = reputation($pdo, $haut303);
+$bas303 = membre($pdo, 'cible-303-bas');
+$causeB303 = membre($pdo, 'cause-303-bas');
+Moderate::applyVote($pdo, $causeB303, 'member', $bas303, -1, motif(), 'agressif');
+Moderate::adminBan($pdo, $bas303, idDe($pdo, 'arbitre-un'), motif(), 600);
+$hR += 700;
+$croiserAuBanc($bas303, $voteDe($causeB303, $bas303));
+$apresB303 = membre($pdo, 'apres-303-bas');
+Moderate::applyVote($pdo, $apresB303, 'member', $bas303, -1, motif(), 'agressif');
+[$okB303] = $issue3De($bas303);
+$repB303 = reputation($pdo, $bas303);
+$croiserAuBanc($bas303, $voteDe($apresB303, $bas303));
+$croiseB303 = reputation($pdo, $bas303);
+$okH303 && $repH303 === $depart303 + 5 && $rendueH303 === false && $okB303 && $repB303 === $depart303 && $croiseB303 === $depart303
+    ? ok('⭐ une cause croisée avant la réponse ne rend pas son point une seconde fois, au-dessus du départ comme au départ, et rien ne se dit rendu')
+    : nok('⭐ une cause déjà croisée rend son point une seconde fois : ' . json_encode([$okH303, $repH303, $rendueH303, $okB303, $repB303, $croiseB303], JSON_UNESCAPED_UNICODE));
+
+// ── 304. ⭐ Un compte en convalescence revient au départ, et tout s'efface ────────
+// Ses points regagnés ne tiennent à aucun vote : rendre les causes par-dessus les compterait
+// deux fois. Ici les causes ont retiré 18 points, la convalescence en a rendu une partie.
+$c304 = membre($pdo, 'cible-304');
+poserReputation($pdo, $c304, 4);
+$cause304 = membre($pdo, 'cause-304');
+Moderate::applyVote($pdo, $cause304, 'member', $c304, -1, motif(), 'agressif');
+$pdo->prepare('UPDATE mod_votes SET effet = -18 WHERE id = ?')->execute([$voteDe($cause304, $c304)]);
+$pdo->prepare('UPDATE member_moderation SET convalescent = 1, last_regen_at = ? WHERE account_id = ?')->execute([$hR, $c304]);
+Moderate::adminBan($pdo, $c304, idDe($pdo, 'arbitre-un'), motif(), 3600);
+$solde304 = $soldeDe($c304);
+[$ok304] = $issue3De($c304);
+$rep304 = reputation($pdo, $c304);
+$effet304 = (int) $pdo->query('SELECT effet FROM mod_votes WHERE id = ' . $voteDe($cause304, $c304))->fetchColumn();
+$ok304 && $rep304 === $depart303 && $effet304 === 0 && $soldeDe($c304) > $solde304
+    ? ok('⭐ un compte en convalescence revient au départ par l\'issue 3, l\'effet de ses votes s\'efface et la chute est soldée : sa remontée ne compte pas deux fois')
+    : nok('⭐ l\'issue 3 compte deux fois la convalescence : ' . json_encode([$ok304, $rep304, $effet304, $solde304, $soldeDe($c304)], JSON_UNESCAPED_UNICODE));
+
+// ── 305. ⭐ Ce que les causes rendent s'arrête au plafond ─────────────────────────
+$c305 = membre($pdo, 'cible-305');
+$max305 = Moderate::config()->reputationMax;
+poserReputation($pdo, $c305, $max305);
+Moderate::applyVote($pdo, membre($pdo, 'cause-305-a'), 'member', $c305, -1, motif(), 'agressif');
+Moderate::applyVote($pdo, membre($pdo, 'cause-305-b'), 'member', $c305, -1, motif(), 'agressif');
+poserReputation($pdo, $c305, $max305);
+Moderate::adminBan($pdo, $c305, idDe($pdo, 'arbitre-un'), motif(), 3600);
+[$ok305] = $issue3De($c305);
+$ok305 && reputation($pdo, $c305) === $max305
+    ? ok('⭐ ce que les causes rendent s\'arrête au plafond')
+    : nok('⭐ l\'issue 3 passe le plafond : ' . json_encode([$ok305, reputation($pdo, $c305), $max305]));
+
+// ── 306. ⭐ Un ban automatique levé par l'issue 3 : la levée rend, l'issue 3 n'ajoute rien ─
+// La fin d'un ban automatique remet au départ et efface les effets ; l'issue 3 se compte
+// sur cet état, et l'acte ne dit pas rendu ce que la levée a rendu.
+$c306 = membre($pdo, 'cible-306');
+poserReputation($pdo, $c306, 1);
+Moderate::applyVote($pdo, membre($pdo, 'cause-306'), 'member', $c306, -1, motif(), 'agressif');
+$auto306 = Moderate::getReputation($pdo, $c306);
+[$ok306, $rendue306] = $issue3De($c306);
+$rep306 = reputation($pdo, $c306);
+$auto306['banned'] && $auto306['ban_origine'] === 'auto' && $ok306 && $rep306 === $depart303 && $rendue306 === false
+    ? ok('⭐ un ban automatique levé par l\'issue 3 revient au départ, sans un point de plus, et l\'acte ne dit pas rendu ce que la levée a rendu')
+    : nok('⭐ un ban automatique levé par l\'issue 3 se compte mal : ' . json_encode([$auto306['ban_origine'] ?? null, $ok306, $rep306, $rendue306], JSON_UNESCAPED_UNICODE));
+
+// ── 307. ⭐ À égalité exacte avec le départ, le plancher ne joue pas ─────────────
+// Les causes rendues ramènent juste au départ : rien d'autre ne s'efface, la chute n'est pas soldée.
+$c307 = membre($pdo, 'cible-307');
+Moderate::applyVote($pdo, membre($pdo, 'cause-307'), 'member', $c307, -1, motif(), 'agressif');
+Moderate::adminBan($pdo, $c307, idDe($pdo, 'arbitre-un'), motif(), 600);
+$hR += 700;
+$solde307 = $soldeDe($c307);
+[$ok307] = $issue3De($c307);
+$ok307 && reputation($pdo, $c307) === $depart303 && $soldeDe($c307) === $solde307
+    ? ok('⭐ à égalité exacte avec le départ, l\'issue 3 rend les causes et ne solde pas la chute')
+    : nok('⭐ l\'issue 3 joue le plancher à égalité avec le départ : ' . json_encode([$ok307, reputation($pdo, $c307), $solde307, $soldeDe($c307)]));
+
+// ── 308. ⭐ Le plancher ne comble que l'écart, des votes les plus anciens aux plus récents ─
+// 22, un ban d'arbitre sans cause, puis quatre votes : 18. L'issue 3 remonte à 20 et
+// n'efface que deux points, les plus anciens ; un vote de deux points se réduit d'autant.
+// Les autres se croisent encore : le compte retrouve 22, comme par l'issue 2.
+$c308 = membre($pdo, 'cible-308');
+poserReputation($pdo, $c308, $depart303 + 2);
+Moderate::adminBan($pdo, $c308, idDe($pdo, 'arbitre-un'), motif(), 600);
+$hR += 700;
+$votants308 = [];
+foreach (['a', 'b', 'c'] as $n308) {
+    $votants308[$n308] = membre($pdo, "apres-308-$n308");
+    Moderate::applyVote($pdo, $votants308[$n308], 'member', $c308, -1, motif(), 'agressif');
+}
+// Le premier vote a retiré deux points : 22 - 2 - 1 - 1 = 18.
+$pdo->prepare('UPDATE mod_votes SET effet = -2 WHERE id = ?')->execute([$voteDe($votants308['a'], $c308)]);
+poserReputation($pdo, $c308, $depart303 - 2);
+$solde308 = $soldeDe($c308);
+[$ok308] = $issue3De($c308);
+$effets308 = array_map(static fn (int $v): int => (int) $pdo->query('SELECT effet FROM mod_votes WHERE id = ' . $voteDe($v, $c308))->fetchColumn(), $votants308);
+$rep308 = reputation($pdo, $c308);
+foreach ($votants308 as $v308) {
+    $croiserAuBanc($c308, $voteDe($v308, $c308));
+}
+$ok308 && $rep308 === $depart303 && $effets308 === ['a' => 0, 'b' => -1, 'c' => -1] && $soldeDe($c308) > $solde308
+    && reputation($pdo, $c308) === $depart303 + 2
+    ? ok('⭐ le plancher ne comble que l\'écart : il efface les deux points les plus anciens, solde la chute, et les votes d\'après se croisent encore jusqu\'à la réputation d\'avant')
+    : nok('⭐ le plancher efface trop ou trop peu : ' . json_encode([$ok308, $rep308, $effets308, reputation($pdo, $c308), $solde308, $soldeDe($c308)], JSON_UNESCAPED_UNICODE));
+
+// ── 309. ⭐ La grâce retient la dernière peine, pas la première ───────────────────
+$c309 = membre($pdo, 'cible-309');
+Moderate::adminBan($pdo, $c309, idDe($pdo, 'arbitre-un'), motif(), 600);
+$hR += 700;
+Moderate::adminBan($pdo, $c309, idDe($pdo, 'arbitre-un'), motif(), 600);
+$hR += 700;
+Moderate::adminPardon($pdo, $c309, idDe($pdo, 'arbitre-deux'), motif());
+$peines309 = $pdo->query("SELECT id FROM mod_peines WHERE account_id = $c309 ORDER BY id")->fetchAll(PDO::FETCH_COLUMN);
+$depots309 = array_map(static fn ($p): bool => Moderate::deposerRecours($pdo, $c309, motif(), (int) $p)['ok'], $peines309);
+count($peines309) === 2 && $depots309 === [false, false]
+    ? ok('⭐ deux peines avant une grâce : ni l\'une ni l\'autre ne se conteste plus')
+    : nok('⭐ une peine d\'avant la grâce se conteste encore : ' . json_encode([$peines309, $depots309]));
+
 horlogeRendue($pdo);
 
 // ── 282. ⭐ Par HTTP : le membre dépose, la console montre la file, l'arbitre répond ─
@@ -10812,6 +10953,9 @@ horlogeRendue($pdo);
 // la route du dépôt, la file de la console avec le jeton, la route de la réponse, et la
 // réponse lue sur le profil. Le lab tourne à l'heure réelle.
 $sessionMembre282 = sessionMembre($pdo, 'membre-282');
+// Le membre du cas 297, dont la réponse n'avait rien à rendre : sa session, sur son compte.
+$session297 = bin2hex(random_bytes(24));
+$pdo->prepare('INSERT INTO app_sessions (account_id, token, created_at) VALUES (?, ?, ?)')->execute([$c297, Db::empreinteJeton($session297), time()]);
 $membre282 = idDe($pdo, 'membre-282');
 $sessionArbitre282 = sessionArbitre($pdo, 'arbitre-282');
 Moderate::adminBan($pdo, $membre282, idDe($pdo, 'arbitre-un'), motif(), 3600);
@@ -10849,6 +10993,7 @@ $reponse282 = $csrfA282 !== null
         ['action' => 'recours', 'recours' => $recours282, 'issue' => 1, 'motif' => motif(), 'jeton' => Moderate::jeton($pdo, $membre282)])
     : ['code' => 0, 'corps' => ''];
 $apres282 = requeteLab($serveur282, '/profile.php', $sessionMembre282);
+$rien282 = requeteLab($serveur282, '/profile.php', $session297);
 $perime282 = $csrfA282 !== null
     ? requeteLab($serveur282, '/api/admin.php', $sessionArbitre282, $csrfA282,
         ['action' => 'moderate', 'account_id' => $victime282, 'op' => 'lever', 'motif' => motif(), 'jeton' => ['banned_until' => 1, 'strikes' => 0, 'vote_muted_until' => 0, 'gestes' => 0]])
@@ -10871,6 +11016,7 @@ $profil282['code'] === 200 && str_contains($profil282['corps'], 'id="recours-dep
     && $echappe282 && $issueTexte282['code'] === 400 && $perime282['code'] === 400 && str_contains($perime282['corps'], 'a chang')
     && Moderate::estBanni($pdo, $victime282) && $texteListe282['code'] === 400 && $jetonPerime282['code'] === 400 && str_contains($jetonPerime282['corps'], 'a chang')
     && str_contains($apres282['corps'], 'contre ta peine du ' . $heure282)
+    && str_contains($rien282['corps'], 'il n&#039;y avait rien à rendre')
     ? ok('⭐ par HTTP, le membre dépose son recours depuis son profil, la console le montre avec le jeton du compte, l\'arbitre y répond par sa route, et le profil dit la réponse ; la route ne dépose que pour le compte de la session')
     : nok('⭐ le recours ne passe pas par les pages et les routes du lab : ' . json_encode([
         'profil' => [$profil282['code'], str_contains($profil282['corps'], 'id="recours-deposer"')],
@@ -10882,6 +11028,7 @@ $profil282['code'] === 200 && str_contains($profil282['corps'], 'id="recours-dep
         'perime' => [$perime282['code'], substr($perime282['corps'], 0, 160)],
         'texte_liste' => $texteListe282['code'], 'jeton_perime' => $jetonPerime282['code'],
         'heure' => [$heure282, str_contains($apres282['corps'], 'contre ta peine du ' . $heure282)],
+        'rien' => [$rien282['code'], str_contains($rien282['corps'], 'il n&#039;y avait rien à rendre')],
     ], JSON_UNESCAPED_UNICODE));
 
 // ── Fin 1. ⭐ En fin de banc : un état et son signal vont ensemble, la case dit la table ─

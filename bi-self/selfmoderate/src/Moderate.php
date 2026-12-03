@@ -5661,10 +5661,12 @@ class Moderate
      * `ISSUE_REPUTATION_RENDUE` — chacune contient la précédente. Le motif est
      * exigé : le membre lit pourquoi. Ce qu'un recours précédent sur la même
      * peine a déjà accordé ne se reprend pas et ne se donne pas deux fois ; un
-     * strike déjà à zéro ne se rend pas. L'issue 3 porte la réputation au moins au
-     * départ, lève les états de réputation comme la grâce, et retire leur effet aux
-     * seuls votes qui ont causé cette peine (ses causes figées). Ce qui a été
-     * réellement appliqué s'inscrit au recours et à l'acte.
+     * strike déjà à zéro ne se rend pas. L'issue 3 rend ce que les causes figées de
+     * la peine ont retiré et efface leur effet, puis porte la réputation au départ
+     * en n'effaçant que l'effet des votes que cette remontée compense ; elle lève les
+     * états de réputation comme la grâce. Ce qui a été réellement appliqué s'inscrit
+     * au recours et à l'acte : `reputation_rendue` dit ce que l'issue 3 ajoute à la
+     * levée.
      *
      * Au second recours, répond un arbitre qui n'est pas récusé (`recuses()`) : ni
      * qui a prononcé ou prolongé la peine, ni qui a répondu au premier recours de la
@@ -5742,9 +5744,12 @@ class Moderate
             $sousLeSeuil = $strike && $admin && $etat['strikes_admin'] - 1 < self::config()->bansArbitreSignal
                 ? self::deCause($etat['signaux'], 'bans_arbitre') : [];
             // L'issue 3 se compte sur l'état que la levée laisse : elle rend d'abord ce que
-            // les causes de la peine ont retiré, puis le départ en plancher. Quand le plancher
-            // l'emporte, l'effet de tous les votes reçus s'efface et la chute est soldée, comme
-            // à la grâce : un croisement ne rend ensuite aucun point une seconde fois.
+            // les causes de la peine ont retiré — un vote croisé a déjà rendu le sien —, puis
+            // le départ en plancher. Le plancher ne comble que l'écart : l'effet des votes
+            // que la remontée compense s'efface, des plus anciens aux plus récents, et la
+            // chute est soldée ; les autres gardent le leur, que leur croisement rend. Un
+            // compte en convalescence revient au départ et tout s'efface, comme à la sortie
+            // de convalescence : ses points regagnés ne tiennent à aucun vote.
             $laissee = ['reputation' => $etat['reputation'], 'convalescent' => $etat['convalescent'], 'voting_rights' => $etat['voting_rights']];
             $effaceeParLaLevee = false;
             if ($lever) {
@@ -5758,24 +5763,49 @@ class Moderate
                 ];
                 $effaceeParLaLevee = $avance['effacer'];
             }
-            $rendu    = 0;
-            $auDepart = false;
-            $effaces  = 0;
+            $rendu      = 0;
+            $ecart      = 0;
+            $toutEfface = false;
+            $comble     = [];
+            $effaces    = 0;
             if ($reputee) {
                 $causes = $effaceeParLaLevee ? ['rendu' => 0, 'effaces' => 0] : self::jouer(
                     $pdo,
-                    'SELECT COALESCE(SUM(CASE WHEN effet < 0 THEN -effet ELSE 0 END), 0) AS rendu,
-                            COUNT(CASE WHEN effet IS NULL OR effet <> 0 THEN 1 END) AS effaces
+                    'SELECT COALESCE(SUM(CASE WHEN effet < 0 AND blocked = 0 THEN -effet ELSE 0 END), 0) AS rendu,
+                            COUNT(CASE WHEN blocked = 0 AND (effet IS NULL OR effet <> 0) THEN 1 END) AS effaces
                        FROM mod_votes WHERE target_author = ? AND id IN (SELECT vote_id FROM mod_peine_causes WHERE peine_id = ?)',
                     [$accountId, (int) $peine['id']]
                 )->fetch(PDO::FETCH_ASSOC);
-                $rendu    = (int) $causes['rendu'];
-                $auDepart = min($laissee['reputation'] + $rendu, self::config()->reputationMax) < self::config()->reputationInitiale;
-                $effaces  = $auDepart
-                    ? (int) self::jouer($pdo, 'SELECT COUNT(*) FROM mod_votes WHERE target_author = ? AND (effet IS NULL OR effet <> 0)', [$accountId])->fetchColumn()
-                    : (int) $causes['effaces'];
+                $rendu   = (int) $causes['rendu'];
+                $effaces = (int) $causes['effaces'];
+                $ecart   = self::config()->reputationInitiale - min($laissee['reputation'] + $rendu, self::config()->reputationMax);
+                if ($laissee['convalescent']) {
+                    $toutEfface = true;
+                    $rendu   = 0;
+                    $effaces = (int) self::jouer($pdo, 'SELECT COUNT(*) FROM mod_votes WHERE target_author = ? AND (effet IS NULL OR effet <> 0)', [$accountId])->fetchColumn();
+                } elseif ($ecart > 0 && !$effaceeParLaLevee) {
+                    // Les votes que la remontée compense : les plus anciens d'abord, jusqu'à l'écart.
+                    $reste = $ecart;
+                    foreach (self::jouer(
+                        $pdo,
+                        'SELECT id, effet FROM mod_votes
+                          WHERE target_author = ? AND blocked = 0 AND effet < 0
+                            AND id NOT IN (SELECT vote_id FROM mod_peine_causes WHERE peine_id = ?)
+                          ORDER BY id LIMIT ?',
+                        [$accountId, (int) $peine['id'], $ecart]
+                    )->fetchAll(PDO::FETCH_ASSOC) as $v) {
+                        $pris = min($reste, -(int) $v['effet']);
+                        $comble[(int) $v['id']] = (int) $v['effet'] + $pris;
+                        $reste -= $pris;
+                        if ($reste === 0) {
+                            break;
+                        }
+                    }
+                    $effaces += count($comble);
+                }
             }
-            // Ce que l'issue 3 a changé : la réputation, un effet, un état, la convalescence, le vote.
+            $auDepart = $reputee && ($toutEfface || $ecart > 0);
+            // Ce que l'issue 3 ajoute à la levée : la réputation, un effet, un état, la convalescence, le vote.
             $reputationRendue = $reputee && ($rendu > 0 || $auDepart || $effaces > 0 || $etatsLeves !== []
                 || $laissee['convalescent'] || !$laissee['voting_rights']);
 
@@ -5821,15 +5851,25 @@ class Moderate
                       WHERE account_id = ?',
                     [$rendu, self::config()->reputationMax, self::config()->reputationInitiale, $t, $accountId]
                 );
-                if ($auDepart) {
+                if ($toutEfface) {
                     self::effacerEffets($pdo, $accountId, solder: true);
                 } else {
                     self::jouer(
                         $pdo,
-                        'UPDATE mod_votes SET effet = 0 WHERE target_author = ? AND (effet IS NULL OR effet <> 0)
+                        'UPDATE mod_votes SET effet = 0 WHERE target_author = ? AND blocked = 0 AND (effet IS NULL OR effet <> 0)
                             AND id IN (SELECT vote_id FROM mod_peine_causes WHERE peine_id = ?)',
                         [$accountId, (int) $peine['id']]
                     );
+                    foreach ($comble as $voteId => $effet) {
+                        self::jouer($pdo, 'UPDATE mod_votes SET effet = ? WHERE id = ?', [$effet, $voteId]);
+                    }
+                    if ($auDepart) {
+                        self::jouer(
+                            $pdo,
+                            'UPDATE member_moderation SET chute_soldee_le = ?, chute_soldee_vote = (SELECT COALESCE(MAX(id), 0) FROM mod_votes) WHERE account_id = ?',
+                            [$t, $accountId]
+                        );
+                    }
                 }
                 self::designaler($pdo, $accountId, ...array_column($etatsLeves, 'cause'));
             }
