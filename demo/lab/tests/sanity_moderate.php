@@ -11128,13 +11128,26 @@ try {
 } catch (Throwable $e315) {
     $leve315 = $e315->getMessage();
 }
-Moderate::setJournal($journal);
 Moderate::setHorloge(static function () use (&$hR): int { return $hR; });
+// Sans journal dès l'ouverture, une peine échue se referme quand même, sans acte.
+$sans315 = membre($pdo, 'sans-journal-315');
+Moderate::setJournal($journal);
+Moderate::adminBan($pdo, $sans315, idDe($pdo, 'arbitre-un'), motif(), 600);
+Moderate::setJournal(null);
+$hR += 700;
+$fermee315 = null;
+try {
+    Moderate::balayerBansEchus($pdo);
+    $fermee315 = $pdo->query("SELECT fin_cause FROM mod_peines WHERE account_id = $sans315")->fetchColumn();
+} catch (Throwable $e315b) {
+    $fermee315 = get_class($e315b) . ' : ' . $e315b->getMessage();
+}
+Moderate::setJournal($journal);
 $peines315 = (int) $pdo->query("SELECT COUNT(*) FROM mod_peines WHERE account_id = $c315")->fetchColumn();
 !$arme315 && is_string($leve315) && str_contains($leve315, 'débranché') && !Moderate::estBanni($pdo, $c315) && $peines315 === 0
-    && $journal->de($c315, 'ban_debut') === []
-    ? ok('⭐ un journal débranché pendant un geste fait lever le geste : aucun ban ne se pose sans sa trace')
-    : nok('⭐ un geste pose sa sanction sans trace quand le journal se débranche en cours : ' . json_encode([$arme315, $leve315, Moderate::estBanni($pdo, $c315), $peines315], JSON_UNESCAPED_UNICODE));
+    && $journal->de($c315, 'ban_debut') === [] && $fermee315 === 'echeance'
+    ? ok('⭐ un journal débranché pendant un geste fait lever le geste : aucun ban ne se pose sans sa trace ; sans journal dès l\'ouverture, une peine échue se referme encore, sans acte')
+    : nok('⭐ un geste pose sa sanction sans trace quand le journal se débranche en cours, ou une peine échue ne se referme plus sans journal : ' . json_encode([$arme315, $leve315, Moderate::estBanni($pdo, $c315), $peines315, $fermee315], JSON_UNESCAPED_UNICODE));
 
 // ── 316. ⭐ Un ban gracié que l'hôte repose hors du moteur ne rouvre pas la peine graciée ─
 // Sur une base à part : l'hôte repose le ban au même début, puis la reprise passe. La

@@ -466,6 +466,12 @@ class Moderate
     private static int $ecritures = 0;
 
     /**
+     * Un journal était branché quand l'écriture en cours s'est ouverte : s'il a disparu
+     * depuis, `inscrireAuJournal()` lève. Null hors de toute écriture du moteur.
+     */
+    private static ?bool $journalALOuverture = null;
+
+    /**
      * L'état d'un compte pour qui va écrire : ce que le temps a fait, inscrit sous
      * le verrou, puis la ligne telle que la base la porte. `fin_en_attente` y dit
      * qu'une fin de peine n'a pas pu s'inscrire — le journal l'a refusée.
@@ -1439,6 +1445,8 @@ class Moderate
             }
         }
         self::$ecritures++;
+        $journalAvant = self::$journalALOuverture;
+        self::$journalALOuverture = ($journalAvant ?? false) || self::$journal !== null;
         try {
             if ($schemaAcquis) {
                 if (!$propre) {
@@ -1489,6 +1497,7 @@ class Moderate
             throw $e;
         } finally {
             self::$ecritures--;
+            self::$journalALOuverture = $journalAvant;
             self::fermee($propre);
         }
     }
@@ -3577,10 +3586,15 @@ class Moderate
      *
      * Un journal débranché pendant que l'écriture court lève, comme un journal qui
      * refuse : l'acte précède les écritures, et un geste ne pose rien sans sa trace.
+     * Sans journal dès l'ouverture, rien ne s'inscrit, comme avant (une fin de peine
+     * se referme alors sans acte, `balayerBansEchus()`).
      */
     private static function inscrireAuJournal(array $acte): void
     {
         if (self::$journal === null) {
+            if (self::$journalALOuverture !== true) {
+                return;
+            }
             throw new \RuntimeException(sprintf(
                 'SelfModerate : le journal a été débranché pendant l\'écriture (acte « %s ») ; rien n\'est inscrit.',
                 (string) ($acte['acte'] ?? '?')
