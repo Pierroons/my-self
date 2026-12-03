@@ -16,6 +16,8 @@
 # device-mapper. Même forme que test_format_slot.sh.
 #
 # Usage  : bash tests/test_preuve_binaire_boot.sh
+#          SOURCE_C=<copie plantée de selfrecover_derive.c> ou DERIVE_PY=<copie plantée
+#          de selfrecover_derive.py> : le canari du profil Argon2id de SelfRecover-LUKS
 # Sortie : 0 si chaque cas rend le verdict attendu, 1 sinon.
 
 set -uo pipefail
@@ -24,6 +26,8 @@ export PATH="/usr/sbin:/sbin:$PATH"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 MODULE="$(cd "$HERE/.." && pwd)"
 SETUP="${SETUP:-$MODULE/setup-add-selfrecover-slot.sh}"   # surchargeable : canari de CI
+SOURCE_C="${SOURCE_C:-$MODULE/selfrecover_derive.c}"
+DERIVE_PY="${DERIVE_PY:-$MODULE/selfrecover_derive.py}"
 
 # Le répertoire de travail sort du poste de qui lance : une sortie de banc finit
 # parfois collée dans une issue, et un chemin absolu y nomme un compte. Défini
@@ -37,22 +41,21 @@ python3 -c 'import argon2' 2>/dev/null || { echo "❌ python3-argon2 absent"; ex
 BANC="$(mktemp -d "${TMPDIR:-/tmp}/banc-preuve-boot.XXXXXX")" || { echo "❌ mktemp"; exit 1; }
 trap 'rm -rf "$BANC"' EXIT
 
-# Le dérivateur du démarrage. Compilé par la CI dans le module ; sinon compilé ici.
-# Pas de repli silencieux sur le Python : c'est précisément le chemin que ce banc
-# éprouve, et le sauter rendrait un vert qui ne mesure rien.
-DERIVE_C="$MODULE/selfrecover_derive"
-if [ ! -x "$DERIVE_C" ]; then
-  DERIVE_C="$BANC/selfrecover_derive"
-  cc -O2 -Wall -o "$DERIVE_C" "$MODULE/selfrecover_derive.c" -l:libargon2.so.1 2>/dev/null \
-    || { echo "❌ selfrecover_derive.c ne compile pas (libargon2-dev absent ?) — banc non exécutable"; exit 1; }
-fi
+# Le dérivateur du démarrage, compilé ici depuis la source, à chaque fois : un binaire
+# déjà posé dans le module peut dater d'une autre source, et le vecteur publié jugerait
+# alors un profil que le code ne porte plus. Pas de repli silencieux sur le Python :
+# c'est précisément le chemin que ce banc éprouve, et le sauter rendrait un vert qui ne
+# mesure rien.
+DERIVE_C="$BANC/selfrecover_derive"
+cc -O2 -Wall -o "$DERIVE_C" "$SOURCE_C" -l:libargon2.so.1 2>/dev/null \
+  || { echo "❌ $(sans_home "$SOURCE_C") ne compile pas (libargon2-dev absent ?) — banc non exécutable"; exit 1; }
 
 # Le script sous banc est recopié à l'écart : ses deux chemins de recherche du binaire
 # ($SKG puis son propre répertoire) doivent être VIDES pour que le cas « binaire
 # absent » mesure ce qu'il prétend. Un binaire compilé dans le module le ferait passer
 # sans rien refuser.
 ATELIER="$BANC/atelier"; mkdir -p "$ATELIER"
-cp "$MODULE/selfrecover_derive.py" "$MODULE/format-slot.sh" "$ATELIER/" \
+cp "$DERIVE_PY" "$ATELIER/selfrecover_derive.py" && cp "$MODULE/format-slot.sh" "$ATELIER/" \
   || { echo "❌ copie de l'atelier"; exit 1; }
 SCRIPT="$ATELIER/setup-add-selfrecover-slot.sh"
 cp "$SETUP" "$SCRIPT" || { echo "❌ script introuvable : $(sans_home "$SETUP")"; exit 1; }
@@ -129,7 +132,7 @@ if [ -n "$VECTEUR" ] && [ -n "$SEL_DOC" ] && [ -n "$MOT_DOC" ]; then
     # Un tableau par implémentation, chaque argument cité : un chemin à espace (le
     # dossier d'une conv) cassait l'appel découpé.
     if [ "$impl" = c ]; then appel=("$DERIVE_C" --salt-file "$BANC/sel-vecteur")
-    else appel=(python3 "$MODULE/selfrecover_derive.py" --stdin --salt-file "$BANC/sel-vecteur"); fi
+    else appel=(python3 "$DERIVE_PY" --stdin --salt-file "$BANC/sel-vecteur"); fi
     nom="$(basename "${appel[0]}")"; [ "$impl" = py ] && nom=selfrecover_derive.py
     obtenu="$(printf '%s' "$MOT_DOC" | "${appel[@]}" --label disk --format hex 2>&1)"
     if [ "$obtenu" = "$VECTEUR" ]; then
