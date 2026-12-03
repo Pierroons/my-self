@@ -11109,6 +11109,58 @@ if (is_array($arbitres314)) {
     ? ok('⭐ un votant, une cible et un arbitre supprimés : les listes gardent leurs lignes et disent le compte parti ; l\'arbitre parti ne compte plus, ni dans la liste ni à l\'état du site')
     : nok('⭐ une lecture perd la ligne d\'un compte supprimé, ou compte un arbitre parti : ' . json_encode([$d2314, $avant314, $lu314], JSON_UNESCAPED_UNICODE));
 
+// ── 315. ⭐ Un journal débranché pendant un geste : le geste ne pose rien ────────
+// Le geste trouve son journal à l'entrée ; l'hôte le débranche pendant que le geste
+// court (ici par son horloge, au premier instant que le moteur lit). L'acte ne
+// s'inscrit pas : le geste lève, et aucun ban ne se pose sans sa trace.
+$c315 = membre($pdo, 'cible-315');
+$arme315 = true;
+Moderate::setHorloge(static function () use (&$arme315, &$hR): int {
+    if ($arme315) {
+        $arme315 = false;
+        Moderate::setJournal(null);
+    }
+    return $hR;
+});
+$leve315 = null;
+try {
+    Moderate::adminBan($pdo, $c315, idDe($pdo, 'arbitre-un'), motif(), 3600);
+} catch (Throwable $e315) {
+    $leve315 = $e315->getMessage();
+}
+Moderate::setJournal($journal);
+Moderate::setHorloge(static function () use (&$hR): int { return $hR; });
+$peines315 = (int) $pdo->query("SELECT COUNT(*) FROM mod_peines WHERE account_id = $c315")->fetchColumn();
+!$arme315 && is_string($leve315) && str_contains($leve315, 'débranché') && !Moderate::estBanni($pdo, $c315) && $peines315 === 0
+    && $journal->de($c315, 'ban_debut') === []
+    ? ok('⭐ un journal débranché pendant un geste fait lever le geste : aucun ban ne se pose sans sa trace')
+    : nok('⭐ un geste pose sa sanction sans trace quand le journal se débranche en cours : ' . json_encode([$arme315, $leve315, Moderate::estBanni($pdo, $c315), $peines315], JSON_UNESCAPED_UNICODE));
+
+// ── 316. ⭐ Un ban gracié que l'hôte repose hors du moteur ne rouvre pas la peine graciée ─
+// Sur une base à part : l'hôte repose le ban au même début, puis la reprise passe. La
+// peine graciée reste close ; une ligne neuve s'ouvre en reprise, et le membre la conteste.
+$f316 = dirname((string) getenv('LAB_DB_PATH')) . '/r8-316.db';
+@unlink($f316);
+$b316 = new PDO('sqlite:' . $f316);
+$b316->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+$b316->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
+$b316->exec((string) file_get_contents(__DIR__ . '/../schema.sql'));
+[$a316, $c316] = [arbitreDuBanc($b316, 'a-316'), membre($b316, 'cible-316')];
+Moderate::adminBan($b316, $c316, $a316, motif(), 3600);
+$ban316 = $b316->query("SELECT ban_debut, banned_until FROM member_moderation WHERE account_id = $c316")->fetch();
+Moderate::adminPardon($b316, $c316, $a316, motif());
+$b316->prepare("UPDATE member_moderation SET banned_until = ?, ban_debut = ?, ban_origine = 'admin', strikes = 1 WHERE account_id = ?")
+    ->execute([(int) $ban316['banned_until'], (int) $ban316['ban_debut'], $c316]);
+Moderate::migrerBans($b316);
+$peines316 = $b316->query("SELECT id, fin_cause, reprise FROM mod_peines WHERE account_id = $c316 ORDER BY id")->fetchAll();
+$depot316 = Moderate::deposerRecours($b316, $c316, motif());
+$b316 = null;
+@unlink($f316);
+count($peines316) === 2 && $peines316[0]['fin_cause'] === 'grace' && $peines316[1]['fin_cause'] === null && (int) $peines316[1]['reprise'] === 1
+    && $depot316['ok']
+    ? ok('⭐ un ban gracié reposé hors du moteur ne rouvre pas la peine graciée : une ligne neuve s\'ouvre en reprise, et se conteste')
+    : nok('⭐ la reprise rouvre une peine graciée, que le membre ne peut plus contester : ' . json_encode([$peines316, $depot316], JSON_UNESCAPED_UNICODE));
+
 horlogeRendue($pdo);
 
 // ── 282. ⭐ Par HTTP : le membre dépose, la console montre la file, l'arbitre répond ─

@@ -881,8 +881,8 @@ jobs:
         run: |
           sortie=$(php demo/lab/tests/sanity_moderate.php 2>&1) || { echo "$sortie"; exit 1; }
           echo "$sortie"
-          grep -qx '✅ 358/358 contrôles passés' <<< "$sortie" \
-            || { echo "::error::le banc de modération n'a pas joué ses 358 contrôles"; exit 1; }
+          grep -qx '✅ 360/360 contrôles passés' <<< "$sortie" \
+            || { echo "::error::le banc de modération n'a pas joué ses 360 contrôles"; exit 1; }
 
       - name: Canari — SelfModerate prolonge une peine en cours
         run: |
@@ -2224,9 +2224,9 @@ jobs:
           S=bi-self/selfmoderate/src/Schema.php
           L=demo/lab/schema.sql
           sortie=$(php demo/lab/tests/sanity_moderate.php 2>&1) && rc=0 || rc=$?
-          grep -qx '✅ 358/358 contrôles passés' <<< "$sortie" \
+          grep -qx '✅ 360/360 contrôles passés' <<< "$sortie" \
             || { grep -m 5 -e '✗' <<< "$sortie" || true; tail -2 <<< "$sortie"
-                 echo "::error::le banc de modération intact ne joue pas ses 358 contrôles (rc=$rc) : ce canari ne prouverait rien"; exit 1; }
+                 echo "::error::le banc de modération intact ne joue pas ses 360 contrôles (rc=$rc) : ce canari ne prouverait rien"; exit 1; }
           cp "$S" /tmp/schemas.module.intact
           cp "$L" /tmp/schemas.lab.intact
           restaurer() { cp /tmp/schemas.module.intact "$S"; cp /tmp/schemas.lab.intact "$L"; }
@@ -2404,8 +2404,8 @@ jobs:
       - name: Garde-fou — SelfModerate sous une version d'avant la 8.4, le banc du lab
         run: |
           sortie=$(php demo/lab/tests/sanity_moderate.php 2>&1) || { tail -n 30 <<< "$sortie"; exit 1; }
-          grep -qx '✅ 358/358 contrôles passés' <<< "$sortie" \
-            || { tail -n 30 <<< "$sortie"; echo "::error::le banc de modération n'a pas joué ses 358 contrôles sous cette version"; exit 1; }
+          grep -qx '✅ 360/360 contrôles passés' <<< "$sortie" \
+            || { tail -n 30 <<< "$sortie"; echo "::error::le banc de modération n'a pas joué ses 360 contrôles sous cette version"; exit 1; }
 
   # Les quatre canaris les plus lourds de SelfModerate 0.9.0, tenus à part. Dans
   # `lab-3`, ils portaient le job à environ 120 minutes pour un plafond de 90 :
@@ -2438,9 +2438,9 @@ jobs:
           sortie=$(php demo/lab/tests/sanity_moderate.php 2>&1) && rc=0 || rc=$?
           # Recherches par here-string : sous `pipefail`, un `grep -q` qui sort tôt tue
           # l'`echo` d'une sortie de plus de 64 Ko, et le tube dirait « absent ».
-          grep -qx '✅ 358/358 contrôles passés' <<< "$sortie" \
+          grep -qx '✅ 360/360 contrôles passés' <<< "$sortie" \
             || { grep -m 5 -e '✗' <<< "$sortie" || true; tail -2 <<< "$sortie"
-                 echo "::error::le banc de modération intact ne joue pas ses 358 contrôles (rc=$rc) : ce canari ne prouverait rien"; exit 1; }
+                 echo "::error::le banc de modération intact ne joue pas ses 360 contrôles (rc=$rc) : ce canari ne prouverait rien"; exit 1; }
           # Des défauts plantés un à un — le moteur, la console, la route de balayage, la
           # règle du lab et sa migration —,
           # chaque fichier restauré avant le suivant ; chaque plantation est jugée, même
@@ -2598,9 +2598,9 @@ jobs:
           # @plante
           # Témoin d'abord : le banc intact doit jouer tous ses contrôles.
           sortie=$(php demo/lab/tests/sanity_moderate.php 2>&1) && rc=0 || rc=$?
-          grep -qx '✅ 358/358 contrôles passés' <<< "$sortie" \
+          grep -qx '✅ 360/360 contrôles passés' <<< "$sortie" \
             || { grep -m 5 -e '✗' <<< "$sortie" || true; tail -2 <<< "$sortie"
-                 echo "::error::le banc de modération intact ne joue pas ses 358 contrôles (rc=$rc) : ce canari ne prouverait rien"; exit 1; }
+                 echo "::error::le banc de modération intact ne joue pas ses 360 contrôles (rc=$rc) : ce canari ne prouverait rien"; exit 1; }
           # Le croisement, sa trêve, ses plafonds, la convalescence, les motifs, la salve, les raisons qu'une page publique tait et la fin réelle
           # d'un ban dans le moteur ; la route de vote, la page
           # publique, les votes reçus, les fins de ban et le blocage dans le lab. Qu'un
@@ -2729,9 +2729,9 @@ jobs:
           # @plante
           # Témoin d'abord : le banc intact doit jouer tous ses contrôles.
           sortie=$(php demo/lab/tests/sanity_moderate.php 2>&1) && rc=0 || rc=$?
-          grep -qx '✅ 358/358 contrôles passés' <<< "$sortie" \
+          grep -qx '✅ 360/360 contrôles passés' <<< "$sortie" \
             || { grep -m 5 -e '✗' <<< "$sortie" || true; tail -2 <<< "$sortie"
-                 echo "::error::le banc de modération intact ne joue pas ses 358 contrôles (rc=$rc) : ce canari ne prouverait rien"; exit 1; }
+                 echo "::error::le banc de modération intact ne joue pas ses 360 contrôles (rc=$rc) : ce canari ne prouverait rien"; exit 1; }
           # La part elle-même, son solde net, les votes tombés qu'elle ne compte pas,
           # l'âge au moment du vote, sa fenêtre en jours, le signal qu'elle laisse voir et
           # la salve qu'elle ne relance pas ; ce qu'elle compte (l'effet des votes, et un
@@ -2976,9 +2976,9 @@ jobs:
           # @plante
           # Témoin d'abord : le banc intact doit jouer tous ses contrôles.
           sortie=$(php demo/lab/tests/sanity_moderate.php 2>&1) && rc=0 || rc=$?
-          grep -qx '✅ 358/358 contrôles passés' <<< "$sortie" \
+          grep -qx '✅ 360/360 contrôles passés' <<< "$sortie" \
             || { grep -m 5 -e '✗' <<< "$sortie" || true; tail -2 <<< "$sortie"
-                 echo "::error::le banc de modération intact ne joue pas ses 358 contrôles (rc=$rc) : ce canari ne prouverait rien"; exit 1; }
+                 echo "::error::le banc de modération intact ne joue pas ses 360 contrôles (rc=$rc) : ce canari ne prouverait rien"; exit 1; }
           # Ce que rend un vote que les votes des autres font tomber, la lecture des
           # comptes votés, le seuil des motifs par sens et sur les motifs rendus ; le droit
           # de vote relu sous le verrou, le motif jugé avant lui, l'auteur qui doit être un
@@ -3126,9 +3126,9 @@ jobs:
           # @plante
           # Témoin d'abord : le banc intact doit jouer tous ses contrôles.
           sortie=$(php demo/lab/tests/sanity_moderate.php 2>&1) && rc=0 || rc=$?
-          grep -qx '✅ 358/358 contrôles passés' <<< "$sortie" \
+          grep -qx '✅ 360/360 contrôles passés' <<< "$sortie" \
             || { grep -m 5 -e '✗' <<< "$sortie" || true; tail -2 <<< "$sortie"
-                 echo "::error::le banc de modération intact ne joue pas ses 358 contrôles (rc=$rc) : ce canari ne prouverait rien"; exit 1; }
+                 echo "::error::le banc de modération intact ne joue pas ses 360 contrôles (rc=$rc) : ce canari ne prouverait rien"; exit 1; }
           # La déclaration de l'hôte et ce qu'elle décide : le repli sur la démonstration,
           # le ban et le retrait du vote en service, les bornes du service et de la
           # démonstration, `dm` sous HORS_MOTEUR ; la sanction due et la réponse de

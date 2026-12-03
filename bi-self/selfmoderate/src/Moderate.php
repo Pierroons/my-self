@@ -3182,7 +3182,8 @@ class Moderate
      * Rend le nombre de lignes ouvertes, rouvertes, fermées ou recalées.
      *
      * - Un ban sans ligne ouverte : la ligne fermée qui porte son début est
-     *   rouverte ; sans elle, une ligne s'ouvre, et ce que la base ne savait pas
+     *   rouverte, sauf une peine qu'une grâce a close ou suivie (`gracie_peine`) :
+     *   elle ne se rouvre pas. Sans ligne à rouvrir, une ligne s'ouvre, et ce que la base ne savait pas
      *   reste inconnu (`reprise = 1`) : l'arbitre, l'échéance d'avant une
      *   prolongation, un début non enregistré (`debut = 0`). Ses causes sont les
      *   votes dont l'effet est encore négatif à la reprise.
@@ -3215,10 +3216,12 @@ class Moderate
             )->fetchAll(PDO::FETCH_ASSOC);
             $rouvrir = $pdo->prepare(
                 'UPDATE mod_peines SET fin = NULL, fin_cause = NULL, fin_arbitre_id = NULL, fin_arbitre_nom = NULL, echeance = ?
-                  WHERE id = (SELECT id FROM mod_peines WHERE account_id = ? AND debut = ? AND debut > 0 ORDER BY id DESC LIMIT 1)'
+                  WHERE id = (SELECT id FROM mod_peines WHERE account_id = ? AND debut = ? AND debut > 0
+                                 AND id > (SELECT COALESCE(MAX(gracie_peine), 0) FROM member_moderation WHERE account_id = ?)
+                               ORDER BY id DESC LIMIT 1)'
             );
             foreach ($bans as $b) {
-                $rouvrir->execute([(int) $b['banned_until'], (int) $b['account_id'], (int) $b['ban_debut']]);
+                $rouvrir->execute([(int) $b['banned_until'], (int) $b['account_id'], (int) $b['ban_debut'], (int) $b['account_id']]);
                 if ($rouvrir->rowCount() === 0) {
                     self::ouvrirPeine(
                         $pdo,
@@ -3571,15 +3574,24 @@ class Moderate
      * journal qui encode strictement refuse, et ce refus fermerait au compte les
      * gestes de l'arbitre. Les octets invalides prennent le caractère de
      * remplacement, comme dans `causesEnTexte()` ; la base garde les siens.
+     *
+     * Un journal débranché pendant que l'écriture court lève, comme un journal qui
+     * refuse : l'acte précède les écritures, et un geste ne pose rien sans sa trace.
      */
     private static function inscrireAuJournal(array $acte): void
     {
+        if (self::$journal === null) {
+            throw new \RuntimeException(sprintf(
+                'SelfModerate : le journal a été débranché pendant l\'écriture (acte « %s ») ; rien n\'est inscrit.',
+                (string) ($acte['acte'] ?? '?')
+            ));
+        }
         array_walk_recursive($acte, static function (mixed &$valeur): void {
             if (is_string($valeur) && preg_match('//u', $valeur) !== 1) {
                 $valeur = json_decode(json_encode($valeur, JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR), flags: JSON_THROW_ON_ERROR);
             }
         });
-        self::$journal?->inscrire($acte);
+        self::$journal->inscrire($acte);
     }
 
     /**
