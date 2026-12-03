@@ -684,13 +684,13 @@ jobs:
       # L'enrôlement, le démarrage et le secours dérivent la clé du slot sous un label.
       # Changé d'un seul côté, la machine ne s'ouvre plus au boot — et la preuve de
       # setup-add, qui relit son propre label, ne le verrait pas.
-      - name: Garde-fou — un seul label de dérivation pour les trois scripts LUKS
+      - name: Garde-fou — un seul label de dérivation pour les quatre scripts LUKS
         run: |
           # @plante
           sortie=$(bash self-security/selfrecover-luks/tests/test_label_derivation.sh)
           echo "$sortie"
-          echo "$sortie" | grep -qE '^✅ 3/3 ' \
-            || { echo "::error::le banc du label n'a pas jugé les trois scripts"; exit 1; }
+          echo "$sortie" | grep -qE '^✅ 4/4 ' \
+            || { echo "::error::le banc du label n'a pas jugé les quatre scripts"; exit 1; }
           F=self-security/selfrecover-luks/selfrecover-unlock.sh
           cp "$F" /tmp/unlock.intact
           avant=$(md5sum "$F" | cut -d" " -f1)

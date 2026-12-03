@@ -35,9 +35,17 @@ from urllib.parse import urlparse
 
 from Crypto.Protocol.SecretSharing import Shamir
 
-# Module de dérivation SelfRecover, déployé à côté de ce script.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+# Le module de dérivation SelfRecover : déployé à côté de ce script, ou, dans le dépôt,
+# un dossier au-dessus (quorum-rnd/ est un sous-dossier du module). Celui d'à côté passe
+# devant.
+_ICI = Path(__file__).resolve().parent
+for _dossier in (_ICI.parent, _ICI):
+    sys.path.insert(0, str(_dossier))
 from selfrecover_derive import derive as selfrecover_derive  # noqa: E402
+
+# Label de dérivation : l'enrôlement, le démarrage et le secours doivent dériver sous
+# le MÊME. Garde : tests/test_label_derivation.sh.
+LABEL_DERIVATION = "disk"
 
 
 def _load_conf() -> dict:
@@ -124,7 +132,7 @@ def get_key_via_selfrecover() -> bytes:
     if not salt:
         raise SystemExit("Sel SelfRecover manquant (fichier selfrecover_salt ou env SELFRECOVER_SALT).")
     word = getpass.getpass("  Passphrase Recover-LUKS : ")
-    return selfrecover_derive(word, salt, "disk")
+    return selfrecover_derive(word, salt, LABEL_DERIVATION)
 
 
 # ----------------------------------------------------------------------- système
