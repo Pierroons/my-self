@@ -844,6 +844,8 @@ cas "… elle dit d'où vient la clé" dit "la copie gardée par la pose"
 lancer "$R" J_ACCEPTE_SANS_SAUVEGARDE=oui
 cas "⭐ TERMINÉ sans un geste : la procédure de test par redémarrage est affichée" \
   bash -c '[ "$2" = 0 ] && grep -q "TESTER par redémarrage" <<<"$1"' _ "$SORTIE" "$(wc -l < "$JOURNAL")"
+# Le marqueur prouve l'enrôlement d'hier ; l'épreuve sans redémarrage, celui d'aujourd'hui.
+cas "⭐ … précédée de l'épreuve sans redémarrage (verifie-slots.sh --eprouve)" dit "verifie-slots.sh --eprouve"
 mkdir -p "$BANC/partage"; chmod 0777 "$BANC/partage"
 cp "$BANC/cle.pub" "$BANC/partage/cle.pub"
 AVANT="$(photo "$R")"

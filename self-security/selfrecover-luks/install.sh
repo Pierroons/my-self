@@ -1571,20 +1571,28 @@ cat <<EOF
   1) NE REDÉMARRE PAS pour tester : l'installation est INCOMPLÈTE (liste plus bas).
      Corrige ce qui reste, relance install.sh, et teste par redémarrage quand il dit TERMINÉ.
 EOF
-  elif [ "$DROPBEAR" = oui ]; then
+  else
+    # TERMINÉ dit chaque slot prouvé le jour de son enrôlement (le marqueur), pas
+    # aujourd'hui : un slot retiré, un en-tête restauré depuis, et il le dirait encore.
 cat <<EOF
-  1) TESTER par redémarrage AVANT de te fier au système :
+  1) ÉPROUVER sans redémarrer, puis TESTER par redémarrage, AVANT de te fier au système :
+       bash $HERE/verifie-slots.sh --eprouve
+     (phrase RECOVER ; rien n'est ouvert ni écrit — TERMINÉ dit chaque slot prouvé le jour
+     de son enrôlement, ceci dit s'il ouvre aujourd'hui), puis :
+EOF
+    if [ "$DROPBEAR" = oui ]; then
+cat <<EOF
        reboot ; puis depuis un autre poste, dès que le port $DROPBEAR_PORT répond :
        ssh -p $DROPBEAR_PORT root@<IP> ; choix 1 du script de secours (passphrase RECOVER)
      Filet si pépin : même connexion, choix 2 (passphrase NATIVE). Aucun shell n'est rendu.
 EOF
-  else
+    else
 cat <<EOF
-  1) TESTER par redémarrage AVANT de te fier au système :
        reboot ; la passphrase RECOVER est demandée au clavier.
      Filet si pépin : au shell de secours de l'initramfs,
        'cryptsetup open $ROOT_DEV $ROOT_NAME' ouvre le volume par le slot NATIF.
 EOF
+    fi
   fi
 cat <<EOF
 

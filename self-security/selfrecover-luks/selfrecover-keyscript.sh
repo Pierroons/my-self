@@ -25,9 +25,19 @@ BIN=/etc/selfkeyguard/selfrecover_derive_c
 # Garde : tests/test_label_derivation.sh.
 LABEL_DERIVATION=disk
 NAME="${CRYPTTAB_NAME:-disque}"
+# CRYPTTAB_TRIED : les essais deja faits sur ce volume, exporte par cryptroot (0 au
+# premier). Apres un echec, cryptroot ecrit « cryptsetup failed, bad password or
+# options? » puis redemande : l'invite dit alors laquelle des deux phrases elle attend,
+# la native ne passant pas par ici. En ASCII, comme tout texte de cette console.
+ESSAI=""
+case "${CRYPTTAB_TRIED:-0}" in
+  ''|*[!0-9]*|0) ;;
+  *) ESSAI=" - essai $((CRYPTTAB_TRIED + 1)) : la precedente n'a pas ouvert, c'est la phrase Recover qui est demandee" ;;
+esac
+INVITE="Passphrase Recover-LUKS ($NAME)$ESSAI : "
 
 if [ -x /lib/cryptsetup/askpass ]; then
-  PASS=$(/lib/cryptsetup/askpass "Passphrase Recover-LUKS ($NAME) : ")
+  PASS=$(/lib/cryptsetup/askpass "$INVITE")
 else
   # Sans coupure de l'echo, la passphrase de recuperation s'afficherait EN CLAIR
   # sur la console d'amorcage. Ce repli sert quand askpass manque (initramfs non
@@ -37,7 +47,7 @@ else
   # script tourne sous /bin/sh, donc dash dans un initramfs Debian. `read -rs` y
   # rend « Illegal option -s » et laisse PASS vide. `dash -n` ne le voit pas : la
   # ligne est syntaxiquement valide, elle n'echoue qu'a l'execution.
-  printf 'Passphrase Recover-LUKS (%s) : ' "$NAME" >&2
+  printf '%s' "$INVITE" >&2
   # Si stty manque (image minimale sans son applet busybox), l'echo reste actif et
   # la passphrase s'affiche. Le dire : un secret expose en silence est pire qu'un
   # secret expose avec un avertissement.

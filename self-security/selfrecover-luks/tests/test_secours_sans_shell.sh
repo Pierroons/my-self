@@ -122,6 +122,35 @@ printf ' o \n' | TRACE="$TRACE" sh "$T/keyscript.sh" >/dev/null 2>&1
 verifier "keyscript sans askpass : blancs de bord reçus par le dérivateur" "oui" \
   "$(cmp -s "$TRACE/derive.brut" <(printf ' o ') && echo oui || echo non)"
 
+# L'invite nomme l'essai : cryptroot exporte CRYPTTAB_TRIED, le nombre d'essais déjà
+# faits (0 au premier), et n'écrit lui-même que « bad password or options? ».
+# Écrit dans un fichier, puis cherché dans une chaîne : sous pipefail, un `grep -q` en
+# bout de tube sort à la première ligne, le keyscript prend un SIGPIPE en écrivant la
+# suivante, et le cas rougirait pour le tube.
+invite_repli() {  # invite_repli <CRYPTTAB_TRIED> : ce que le repli sans askpass écrit
+  printf 'o\n' | TRACE="$TRACE" CRYPTTAB_NAME=racine CRYPTTAB_TRIED="$1" sh "$T/keyscript.sh" \
+    >/dev/null 2>"$TRACE/invite.repli"
+  cat "$TRACE/invite.repli"
+}
+verifier "⭐ keyscript, second essai : l'invite nomme l'essai et la phrase" "oui" \
+  "$(grep -q "essai 2 : la precedente n'a pas ouvert, c'est la phrase Recover" <<<"$(invite_repli 1)" && echo oui || echo non)"
+verifier "keyscript, premier essai : l'invite ne parle pas d'essai" "non" \
+  "$(grep -q essai <<<"$(invite_repli 0)" && echo oui || echo non)"
+find "$TRACE" -mindepth 1 -delete
+verifier "keyscript, CRYPTTAB_TRIED illisible : invite simple, clé dérivée" "non:o" \
+  "$(grep -q essai <<<"$(invite_repli x)" && echo oui || echo non):$(cat "$TRACE/derive.brut" 2>/dev/null)"
+cat > "$T/bin/askpass-temoin" <<'EOF'
+#!/bin/sh
+printf '%s' "$1" > "$TRACE/invite"
+printf 'o'
+EOF
+chmod +x "$T/bin/askpass-temoin"
+sed -e "s|/lib/cryptsetup/askpass|\"$T/bin/askpass-temoin\"|g" -e "s|^SALT=.*|SALT=\"$T/sel\"|" \
+    -e "s|^BIN=.*|BIN=\"$T/bin/faux-derive\"|" "$KEYSCRIPT" > "$T/keyscript-askpass.sh"
+TRACE="$TRACE" CRYPTTAB_NAME=racine CRYPTTAB_TRIED=2 sh "$T/keyscript-askpass.sh" >/dev/null 2>&1
+verifier "⭐ keyscript avec askpass, troisième essai : l'invite le dit" "oui" \
+  "$(grep -q 'essai 3' "$TRACE/invite" 2>/dev/null && echo oui || echo non)"
+
 echo
 echo "=== 3. Ce qu'il REFUSE ==="
 rc=$(lancer 2 1)

@@ -872,8 +872,8 @@ jobs:
           echo "$sortie"
           # Compte en dur : un `N/N` dirait que les cas joués passent, jamais
           # qu'aucun n'a disparu.
-          echo "$sortie" | grep -qE '^✅ 25/25 ' \
-            || { echo "::error::le banc du secours n'a pas joué ses 25 cas"; exit 1; }
+          echo "$sortie" | grep -qE '^✅ 29/29 ' \
+            || { echo "::error::le banc du secours n'a pas joué ses 29 cas"; exit 1; }
 
       - name: Canari — le banc du secours rougit si le shell revient
         run: |

@@ -29,8 +29,15 @@
 #       keyscript orphelin — posé, mais qu'aucune ligne de la crypttab ne nomme : le
 #       démarrage ne l'appelle pas, une installation interrompue le reprend.
 #
-#   taille <keyscript>
-#       la longueur de la clé que ce keyscript présente à cryptsetup : 64 en hex, 32 en raw.
+#   taille <keyscript|hex|raw>
+#       la longueur de la clé que ce keyscript, ou ce format, présente à cryptsetup : 64 en
+#       hex, 32 en raw.
+#
+#   format <keyscript>
+#       le format que ce keyscript produit (hex ou raw), lu comme verifier le lit.
+#
+#   enrole <volume> [répertoire-selfkeyguard]
+#       le format inscrit au marqueur pour ce volume ; rien et la sortie 3 s'il n'y est pas.
 #
 #   borne <nom-crypttab> <keyscript> [crypttab] [--ecrire]
 #       l'option keyfile-size= de la ligne <nom> est-elle cette longueur ? cryptsetup lit
@@ -56,7 +63,9 @@ injugeable() { printf '❔ %s\n' "$*" >&2; exit 4; }
 usage() {
   echo "usage : $0 inscrire <volume> <hex|raw> [répertoire-selfkeyguard]" >&2
   echo "        $0 verifier <volume-racine> <keyscript-à-poser> [répertoire-selfkeyguard] [crypttab]" >&2
-  echo "        $0 taille <keyscript>" >&2
+  echo "        $0 taille <keyscript|hex|raw>" >&2
+  echo "        $0 format <keyscript>" >&2
+  echo "        $0 enrole <volume> [répertoire-selfkeyguard]" >&2
   echo "        $0 borne <nom-crypttab> <keyscript> [crypttab] [--ecrire]" >&2
   exit 2
 }
@@ -176,10 +185,32 @@ case "$VERBE" in
 
   taille)
     [ $# -ge 1 ] || usage
+    case "$1" in hex|raw) taille_de "$1"; exit 0 ;; esac
     [ -r "$1" ] || refus "keyscript introuvable : $1"
     FORMAT="$(format_de "$1")"
     [ "$FORMAT" != ambigu ] || refus "le keyscript $1 $AMBIGU"
     taille_de "$FORMAT" || refus "le keyscript $1 ne dit pas quel format il produit (aucun --format hex|raw)."
+    ;;
+
+  format)
+    [ $# -ge 1 ] || usage
+    [ -r "$1" ] || refus "keyscript introuvable : $1"
+    FORMAT="$(format_de "$1")"
+    [ "$FORMAT" != ambigu ] || refus "le keyscript $1 $AMBIGU"
+    case "$FORMAT" in hex|raw) echo "$FORMAT" ;; *) refus "le keyscript $1 ne dit pas quel format il produit (aucun --format hex|raw)." ;; esac
+    ;;
+
+  enrole)
+    [ $# -ge 1 ] || usage
+    SKG="${2:-/etc/selfkeyguard}"
+    UUID="$(uuid_de "$1")" || exit 1
+    ENROLE=""
+    [ -f "$SKG/format-slot" ] && ENROLE="$(awk -v u="$UUID" '$1 == u { f = $2 } END { print f }' "$SKG/format-slot")"
+    case "$ENROLE" in
+      hex|raw) echo "$ENROLE" ;;
+      "") exit 3 ;;
+      *) refus "marqueur illisible pour $UUID dans $SKG/format-slot : « $ENROLE »." ;;
+    esac
     ;;
 
   borne)
