@@ -238,6 +238,8 @@ table.adm tr:last-child td{border-bottom:none}
         <span style="color:var(--danger)">⚠ L'horloge du serveur est en retard de <?= h(Moderate::dureeEnClair((int) $etatSite['ecart'])) ?> sur le dernier instant que le moteur a inscrit (<?= h(date('d/m/Y H:i', $etatSite['depuis'])) ?>) : elle a reculé, ou une démonstration a laissé cet instant en avance. Le moteur suit l'horloge : ce qui courait dure cet écart en plus, tant qu'elle ne l'a pas rattrapé.</span><br>
       <?php elseif ($etatSite['cause'] === 'dates_aberrantes'): ?>
         <span style="color:var(--warn)">⚠ <?= (int) $etatSite['comptes'] ?> compte(s) à la date de création illisible (nulle, négative, à venir, en millisecondes, en clair ou flottante) : ils ne votent pas tant que l'hôte ne la corrige pas.</span><br>
+      <?php elseif ($etatSite['cause'] === 'dates_dm_illisibles'): ?>
+        <span style="color:var(--warn)">⚠ <?= (int) $etatSite['messages'] >= 1000 ? 'Au moins 1 000' : (int) $etatSite['messages'] ?> message(s) privé(s) à la date illisible (millisecondes, jour julien, date en clair ou absente) : une paire qui s'est écrit ainsi ne se lit pas, et une chute qui la croise reste indécise.</span><br>
       <?php elseif ($etatSite['cause'] === 'recours_en_souffrance'): ?>
         <span style="color:var(--warn)">⚠ <?= (int) $etatSite['recours'] ?> recours attend(ent) une réponse au-delà du délai annoncé, le plus ancien depuis le <?= h(date('d/m/Y H:i', $etatSite['depuis'])) ?>.</span><br>
       <?php elseif ($etatSite['cause'] === 'arbitres_insuffisants'): ?>

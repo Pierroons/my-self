@@ -7282,8 +7282,9 @@ $scenes206['haut'] === ['rep' => 30, 'banni' => false, 'scores' => 3, 'sorts' =>
 // Sur une connexion où `dm` est une vue temporaire de tables indexées : datée en
 // millisecondes, en jour julien, ou en partie en clair, la chute qui passe un seuil est
 // indécise — signalée, sans sanction : le moteur ne sait pas qui est lié. Sur la table
-// du lab, un seul vieux message daté en millisecondes, dans un sens, suffit de même ; et
-// la recherche d'expéditeur passe par l'index de la paire.
+// du lab, un seul vieux message daté en millisecondes, dans un sens resté sans réponse,
+// ne lie personne même lisible : il ne rend rien indécis. La recherche d'expéditeur
+// passe par l'index de la paire.
 final class PdoEspion extends PDO
 {
     /** @var list<string> */
@@ -7367,9 +7368,9 @@ $plan207 = sousQuorum(static function () use ($c207, $pdo): string {
 });
 $c207 = null;
 $leve207 === ['millisecondes' => 'indécise, signalée, réputation 4', 'julien' => 'indécise, signalée, réputation 4', 'melange' => 'indécise, signalée, réputation 4']
-    && $ancien207 === 'indécise, signalée, réputation 4'
+    && $ancien207 === 'lue, signalée, réputation 4'
     && str_contains($plan207, 'USING COVERING INDEX idx_dm_paire (recipient_id=? AND sender_id>?)')
-    ? ok('⭐ une dm en millisecondes, en jour julien ou en partie en clair, ou un seul vieux message mal daté, rend la chute indécise et signalée ; la recherche d\'expéditeur passe par l\'index de la paire')
+    ? ok('⭐ une dm en millisecondes, en jour julien ou en partie en clair rend la chute indécise et signalée ; un seul vieux message mal daté, resté sans réponse, ne rend rien indécis ; la recherche d\'expéditeur passe par l\'index de la paire')
     : nok('⭐ une dm mal datée se tait ou sanctionne, ou la lecture des liens quitte l\'index : ' . json_encode([$leve207, $ancien207, $plan207], JSON_UNESCAPED_UNICODE));
 
 // ── 208. ⭐ La recherche s'arrête au quorum ─────────────────────────────────────────
@@ -9624,7 +9625,8 @@ array_column($lu264, 0) === ['indécise, signalée, réputation 4', 'indécise, 
 
 // ── 265. ⭐ `quorum_tenu` ne se tait ni devant une date illisible, ni après sa tranche ─
 // En service. Sept soutiens, sept critiques sans lien, un sens daté en millisecondes
-// entre deux critiques : le signal se pose, et la composition dit le sens illisible. Sept
+// entre deux critiques, auquel l'autre a répondu : le signal se pose, et la composition
+// dit le sens illisible (un sens resté sans réponse ne lierait personne, cas 207). Sept
 // critiques qui ont aussi voté pour ne sont pas des soutiens : ni signal, ni point rendu.
 // Sept critiques dont deux liés : six voix, pas de signal ; un huitième vote dans la
 // tranche, sans recherche ; la passe de balayage de la tranche suivante, une minute
@@ -9663,6 +9665,8 @@ try {
         $ms265 = [$critiques[0], $critiques[1]];
         $pdo->prepare('INSERT INTO dm (sender_id, recipient_id, ciphertext, created_at) VALUES (?, ?, ?, ?)')
             ->execute([$critiques[0], $critiques[1], 'chiffre', ($t265 - 3600) * 1000]);
+        $pdo->prepare('INSERT INTO dm (sender_id, recipient_id, ciphertext, created_at) VALUES (?, ?, ?, ?)')
+            ->execute([$critiques[1], $critiques[0], 'chiffre', $t265 - 3600]);
         $critiquer($illisible, $critiques);
         $luIllisible = [$tenu($illisible), Moderate::compositionChute($pdo, $illisible, $t265)['illisibles']];
 
@@ -9698,7 +9702,7 @@ try {
 } finally {
     ini_set('error_log', (string) $journalAvant265);
     if ($ms265 !== []) {
-        $pdo->exec("DELETE FROM dm WHERE sender_id = {$ms265[0]} AND recipient_id = {$ms265[1]}");
+        $pdo->exec("DELETE FROM dm WHERE (sender_id = {$ms265[0]} AND recipient_id = {$ms265[1]}) OR (sender_id = {$ms265[1]} AND recipient_id = {$ms265[0]})");
     }
     horlogeRendue($pdo);
 }
@@ -10978,6 +10982,37 @@ $solde311 = $soldeDe($c311);
 $ok311 && reputation($pdo, $c311) === $depart303 && $soldeDe($c311) > $solde311
     ? ok('⭐ le plancher solde la chute même quand aucun vote ne reste à effacer')
     : nok('⭐ le plancher remonte sans solder la chute : ' . json_encode([$ok311, reputation($pdo, $c311), $solde311, $soldeDe($c311)]));
+
+// ── 312. ⭐ L'état du site dit les dates de `dm` illisibles ───────────────────────
+// Sur une base à part : des messages datés en secondes n'en disent rien ; un message
+// en millisecondes, un en clair et un en jour julien se comptent ; une date numérique en
+// texte, du même ordre que maintenant, se lit comme le quorum la lit.
+$f312 = dirname((string) getenv('LAB_DB_PATH')) . '/etat-312.db';
+@unlink($f312);
+$b312 = new PDO('sqlite:' . $f312);
+$b312->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+$b312->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
+$b312->exec((string) file_get_contents(__DIR__ . '/../schema.sql'));
+[$a312, $bb312] = [membre($b312, 'a-312'), membre($b312, 'b-312')];
+$dm312 = $b312->prepare('INSERT INTO dm (sender_id, recipient_id, ciphertext, created_at) VALUES (?, ?, ?, ?)');
+$dm312->bindValue(1, $a312, PDO::PARAM_INT);
+$dm312->bindValue(2, $bb312, PDO::PARAM_INT);
+$dm312->bindValue(3, 'chiffre');
+$dm312->bindValue(4, $hR - 3600, PDO::PARAM_INT);
+$dm312->execute();
+$dm312->bindValue(4, (string) ($hR - 1800), PDO::PARAM_STR);
+$dm312->execute();
+$lisible312 = array_column(Moderate::etatDuSite($b312), null, 'cause')['dates_dm_illisibles'] ?? null;
+foreach ([[($hR - 3600) * 1000, PDO::PARAM_INT], [date('Y-m-d H:i:s', $hR - 3600), PDO::PARAM_STR], [(string) (2440587.5 + ($hR - 3600) / 86400), PDO::PARAM_STR]] as [$v312, $type312]) {
+    $dm312->bindValue(4, $v312, $type312);
+    $dm312->execute();
+}
+$illisible312 = array_column(Moderate::etatDuSite($b312), null, 'cause')['dates_dm_illisibles'] ?? null;
+$b312 = null;
+@unlink($f312);
+$lisible312 === null && ($illisible312['messages'] ?? null) === 3
+    ? ok('⭐ l\'état du site compte les messages privés à la date illisible, et rien quand toutes se lisent')
+    : nok('⭐ l\'état du site tait les dates de dm illisibles, ou compte une date lisible : ' . json_encode([$lisible312, $illisible312]));
 
 horlogeRendue($pdo);
 

@@ -2195,6 +2195,7 @@ class Moderate
                 'date'       => $pdo->prepare('SELECT MAX(created_at) FROM dm WHERE recipient_id = ? AND sender_id = ? AND created_at <= ?'),
                 'dernier'    => $pdo->prepare('SELECT MAX(created_at) FROM dm WHERE recipient_id = ? AND sender_id = ?'),
                 'premier'    => $pdo->prepare('SELECT created_at FROM dm WHERE recipient_id = ? AND sender_id = ? ORDER BY created_at LIMIT 1'),
+                'existe'     => $pdo->prepare('SELECT 1 FROM dm WHERE recipient_id = ? AND sender_id = ? LIMIT 1'),
                 'lisibles'   => 0,
                 'illisibles' => [],
             ];
@@ -2355,7 +2356,9 @@ class Moderate
 
     /**
      * Ce qu'une lecture dit des dates de `dm` : le nombre de sens illisibles, qui ne
-     * lient personne. Le journal d'erreurs les compte ; si aucun sens n'était lisible
+     * lient personne. Un sens illisible dont l'autre sens n'a aucun message ne
+     * compte pas : sans réponse, il ne lierait personne même lisible, et ne rend rien
+     * indécis. Le journal d'erreurs compte les autres ; si aucun sens n'était lisible
      * et qu'une paire est illisible dans ses deux sens, c'est la convention de la
      * colonne qui est fausse, et il cite une date. Le quorum qui a lu un sens
      * illisible ne décide pas (`voixDeLaChute()`) : la chute est indécise, et dite à
@@ -2363,6 +2366,22 @@ class Moderate
      */
     private static function conclureLecture(array $l): int
     {
+        foreach ($l['illisibles'] as $r => $expediteurs) {
+            foreach (array_keys($expediteurs) as $s) {
+                if (isset($l['illisibles'][$s][$r])) {
+                    continue;
+                }
+                $l['existe']->bindValue(1, $s, PDO::PARAM_INT);
+                $l['existe']->bindValue(2, $r, PDO::PARAM_INT);
+                $l['existe']->execute();
+                $repondu = $l['existe']->fetchColumn() !== false;
+                $l['existe']->closeCursor();
+                if (!$repondu) {
+                    unset($l['illisibles'][$r][$s]);
+                }
+            }
+        }
+        $l['illisibles'] = array_filter($l['illisibles']);
         if ($l['illisibles'] === []) {
             return 0;
         }
@@ -6377,6 +6396,14 @@ class Moderate
      * date en clair, une valeur absente —, `comptes` dit combien, `depuis` l'instant
      * de la lecture : ce sont ceux que `canVote()` refuse pour leur date.
      *
+     * `dates_dm_illisibles` : l'hôte déclare `dm`, et des messages y portent une date
+     * que le quorum ne lit pas — pas un instant en secondes du même ordre que
+     * maintenant : des millisecondes, un jour julien, une date en clair, NULL ;
+     * `messages` dit combien, compté jusqu'à 1 000 (`1000` veut dire « au moins »),
+     * `depuis` l'instant de la lecture. Un sens illisible auquel l'autre a répondu
+     * rend la chute indécise (`conclureLecture()`) : l'hôte l'apprend ici, avant
+     * qu'une chute ne le lui dise. La lecture parcourt l'index de la paire.
+     *
      * `recours_en_souffrance` : des recours attendent depuis plus que le délai de
      * réponse annoncé (`delaiReponseRecoursSecondes`) ; `recours` dit combien,
      * `depuis` le dépôt du plus ancien. Rien ne se décide à la place de l'arbitre.
@@ -6390,7 +6417,7 @@ class Moderate
      * pas (`detail` dit pourquoi) ; aucun geste d'arbitre ne se signe sans elle. Sur
      * une base qui n'a pas encore monté `mod_recours`, rien ne se dit du recours.
      *
-     * @return list<array{cause: string, depuis: int, ecart?: int, comptes?: int, recours?: int, detail?: string}>
+     * @return list<array{cause: string, depuis: int, ecart?: int, comptes?: int, messages?: int, recours?: int, detail?: string}>
      */
     public static function etatDuSite(PDO $pdo): array
     {
@@ -6405,6 +6432,19 @@ class Moderate
         $aberrants->closeCursor();
         if ($comptes > 0) {
             $etats[] = ['cause' => 'dates_aberrantes', 'depuis' => self::maintenant(), 'comptes' => $comptes];
+        }
+        if (self::config()->messagerie === Messagerie::DM) {
+            $t = self::maintenant();
+            $illisibles = (int) self::jouer(
+                $pdo,
+                'SELECT COUNT(*) FROM (SELECT 1 FROM dm
+                  WHERE created_at IS NULL OR NOT (CAST(created_at AS REAL) BETWEEN CAST(? AS INTEGER) AND CAST(? AS INTEGER))
+                  LIMIT 1000)',
+                [intdiv($t, 2), 2 * $t]
+            )->fetchColumn();
+            if ($illisibles > 0) {
+                $etats[] = ['cause' => 'dates_dm_illisibles', 'depuis' => $t, 'messages' => $illisibles];
+            }
         }
         if (self::config()->messagerie === Messagerie::DM && self::dmSansLigne($pdo)) {
             $premier = $pdo->query('SELECT MIN(created_at) FROM mod_votes')->fetchColumn();
