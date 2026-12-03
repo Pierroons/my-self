@@ -41,13 +41,14 @@ final class Config
         'delaiReponseRecoursSecondes'     => 172800,
         'seuilSecondRecoursSecondes'      => 2592000,
         'chainePeinesSecondes'            => 604800,
+        'remiseStrikesSecondes'           => 7776000,
     ];
 
     /** En service, ces réglages ne descendent pas sous `prod()`. */
     private const PLANCHERS_SERVICE = [
         'ageMinPourVoterSecondes', 'ageEtabliSecondes', 'fenetreSalveSecondes', 'arrondiFinBanSecondes', 'fenetreFarmingJours',
         'fenetreMeuteJours',
-        'fenetreRecoursSecondes', 'chainePeinesSecondes',
+        'fenetreRecoursSecondes', 'chainePeinesSecondes', 'remiseStrikesSecondes',
     ];
 
     /** En service, ces réglages ne montent pas au-dessus de `prod()`. */
@@ -160,6 +161,9 @@ final class Config
      * @param int      $chainePeinesSecondes  Deux peines séparées de moins que ce temps forment une
      *                                        chaîne, dont la durée compte pour le second recours.
      *                                        En service, 7 jours au moins.
+     * @param int      $remiseStrikesSecondes Ce temps passé sans peine après la fin de la
+     *                                        dernière, `strikes` revient à zéro ; `strikes_admin`
+     *                                        reste. En service, 90 jours au moins.
      */
     public function __construct(
         public readonly Messagerie $messagerie,
@@ -195,8 +199,9 @@ final class Config
         public readonly int $delaiReponseRecoursSecondes = 600,
         public readonly int $seuilSecondRecoursSecondes = 1800,
         public readonly int $chainePeinesSecondes = 600,
+        public readonly int $remiseStrikesSecondes = 3600,
     ) {
-        foreach (['fenetreRecoursSecondes', 'delaiReponseRecoursSecondes', 'seuilSecondRecoursSecondes', 'chainePeinesSecondes'] as $duree) {
+        foreach (['fenetreRecoursSecondes', 'delaiReponseRecoursSecondes', 'seuilSecondRecoursSecondes', 'chainePeinesSecondes', 'remiseStrikesSecondes'] as $duree) {
             if ($this->$duree < 1 || $this->$duree > Moderate::DUREE_MAX) {
                 throw new InvalidArgumentException(sprintf(
                     '%s est une durée : strictement positive, et d\'au plus un siècle (Moderate::DUREE_MAX).',

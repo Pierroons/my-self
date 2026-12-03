@@ -42,7 +42,8 @@ interface Journal
      * Inscrit un acte. Le moteur passe un tableau dont les clés sont stables :
      *
      *   acte       `ban_debut` | `ban_fin` | `ban_leve` | `ban_prolonge` | `ban_maintenu` | `grace` |
-     *              `revue_classee` | `vote_retire` | `vote_rendu` | `recours_depose` | `recours_repondu`
+     *              `revue_classee` | `vote_retire` | `vote_rendu` | `recours_depose` | `recours_repondu` |
+     *              `strikes_remis`
      *   compte     identifiant numérique du membre visé
      *   origine    `auto` (la machine, en démonstration) | `admin` (arbitre) ; null pour
      *              un ban posé avant que l'origine ne soit enregistrée. Absente de
@@ -71,7 +72,7 @@ interface Journal
      *              l'échéance qu'un `vote_rendu` devance
      *   sans_fin   le ban n'a pas d'échéance                   ban_debut, ban_leve, ban_prolonge
      *   de         l'échéance que la prolongation repousse     ban_prolonge
-     *   observe_a  instant où la fin s'est inscrite : la       ban_fin
+     *   observe_a  instant où la fin s'est inscrite : la       ban_fin, strikes_remis
      *              première écriture qui a touché le compte, ou le balayage
      *   cause      `grace` | `levee` | `recours`             ban_leve ; `levee` arrête la peine sans
      *              effacer la récidive, `grace` remet tout au départ, `recours`
@@ -87,6 +88,8 @@ interface Journal
      *   suspension_levee  une suspension de vote courait encore           ban_leve (grâce), grace
      *   recours_clos      les recours que la grâce clôt sans objet,       ban_leve (grâce), grace
      *                     identifiants séparés par des virgules, ou null
+     *   strikes    les strikes que la remise ramène à zéro    strikes_remis ; `debut` y est la
+     *              fin de la dernière peine, d'où court `remiseStrikesSecondes`
      *   peine      la ligne de `mod_peines` que vise le recours  recours_depose, recours_repondu
      *   recours    la ligne de `mod_recours`                   recours_repondu
      *   rang       1, le premier recours ; 2, le second        recours_depose, recours_repondu

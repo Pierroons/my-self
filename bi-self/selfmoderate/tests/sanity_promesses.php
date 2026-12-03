@@ -202,7 +202,7 @@ $h = 3600; $j = 86400;
 $bornesDuService = ['ageMinPourVoterSecondes', 'ageEtabliSecondes', 'fenetreSalveSecondes', 'arrondiFinBanSecondes',
     'fenetreFarmingJours', 'fenetreMeuteJours', 'ciblesParVotantMax', 'farmingDownvotesMax', 'farmingUpvotesMax',
     'salveVotantsMin', 'messagesPourVoterAvantAge', 'fenetreRecoursSecondes', 'delaiReponseRecoursSecondes',
-    'seuilSecondRecoursSecondes', 'chainePeinesSecondes'];
+    'seuilSecondRecoursSecondes', 'chainePeinesSecondes', 'remiseStrikesSecondes'];
 
 // [fichier, phrase, lecture] — `lecture` rend, depuis les captures, les valeurs
 // promises sous la forme [champ, jeu, valeur].
@@ -259,6 +259,8 @@ $porteurs = [
         fn ($m) => [['seuilSecondRecoursSecondes', 'prod', $m[1] * $j], ['seuilSecondRecoursSecondes', 'demo', $m[2] * 60]]],
     ['README.fr.md', '/des peines séparées de moins de \*\*(\d+) jours\*\* en service, \*\*(\d+) min\*\* en démonstration \(`chainePeinesSecondes`\)/u',
         fn ($m) => [['chainePeinesSecondes', 'prod', $m[1] * $j], ['chainePeinesSecondes', 'demo', $m[2] * 60]]],
+    ['README.fr.md', '/\*\*(\d+) jours\*\* sans peine en service, \*\*(\d+) h\*\* en démonstration, après la fin de la dernière \(`remiseStrikesSecondes`\)/u',
+        fn ($m) => [['remiseStrikesSecondes', 'prod', $m[1] * $j], ['remiseStrikesSecondes', 'demo', $m[2] * $h]]],
     ['README.fr.md', '/au plus \*\*(\d+)\*\* critiques établis distincts sur \*\*(\d+) jours\*\* \(`ciblesParVotantMax`, `fenetreFarmingJours`\), et \*\*(\d+)\*\* votes contre chacun d\'eux \(`farmingDownvotesMax`\)/u',
         fn ($m) => [...deuxJeux('ciblesParVotantMax', (int) $m[1]), ...deuxJeux('fenetreFarmingJours', (int) $m[2]),
                     ...deuxJeux('farmingDownvotesMax', (int) $m[3])]],
@@ -317,6 +319,8 @@ $porteurs = [
         fn ($m) => [['seuilSecondRecoursSecondes', 'prod', $m[1] * $j], ['seuilSecondRecoursSecondes', 'demo', $m[2] * 60]]],
     ['README.md', '/penalties less than \*\*(\d+) days\*\* apart in service, \*\*(\d+) minutes\*\* in demonstration \(`chainePeinesSecondes`\)/u',
         fn ($m) => [['chainePeinesSecondes', 'prod', $m[1] * $j], ['chainePeinesSecondes', 'demo', $m[2] * 60]]],
+    ['README.md', '/\*\*(\d+) days\*\* without a penalty in service, \*\*(\d+) hour\*\* in demonstration, after the end of the last one \(`remiseStrikesSecondes`\)/u',
+        fn ($m) => [['remiseStrikesSecondes', 'prod', $m[1] * $j], ['remiseStrikesSecondes', 'demo', $m[2] * $h]]],
     ['README.md', '/at most \*\*(\d+)\*\* distinct established critics over \*\*(\d+) days\*\* \(`ciblesParVotantMax`, `fenetreFarmingJours`\), and \*\*(\d+)\*\* votes against each of them \(`farmingDownvotesMax`\)/u',
         fn ($m) => [...deuxJeux('ciblesParVotantMax', (int) $m[1]), ...deuxJeux('fenetreFarmingJours', (int) $m[2]),
                     ...deuxJeux('farmingDownvotesMax', (int) $m[3])]],

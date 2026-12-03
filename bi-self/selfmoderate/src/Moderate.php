@@ -532,7 +532,8 @@ class Moderate
                     EXISTS (SELECT 1 FROM mod_signaux s WHERE s.account_id = m.account_id) AS signale,
                     EXISTS (SELECT 1 FROM mod_peines p WHERE p.account_id = m.account_id AND p.fin IS NULL) AS peine_ouverte,
                     EXISTS (SELECT 1 FROM mod_peines p WHERE p.account_id = m.account_id AND p.fin IS NULL
-                               AND p.debut = m.ban_debut AND p.echeance = m.banned_until) AS peine_accordee
+                               AND p.debut = m.ban_debut AND p.echeance = m.banned_until) AS peine_accordee,
+                    (SELECT MAX(p.fin) FROM mod_peines p WHERE p.account_id = m.account_id) AS derniere_fin
                FROM member_moderation m WHERE account_id = ?',
             [$accountId]
         );
@@ -581,7 +582,7 @@ class Moderate
         $l = $row ?? [
             'reputation' => self::config()->reputationInitiale, 'strikes' => 0, 'strikes_admin' => 0, 'voting_rights' => 1,
             'banned_until' => 0, 'ban_debut' => 0, 'ban_origine' => null, 'ban_motif' => null,
-            'convalescent' => 0, 'last_regen_at' => 0, 'vote_muted_until' => 0,
+            'convalescent' => 0, 'last_regen_at' => 0, 'vote_muted_until' => 0, 'derniere_fin' => null,
         ];
         $tombentRegen = [];
         $tombentFin   = [];
@@ -666,9 +667,20 @@ class Moderate
             $l['ban_motif']    = null;
         }
 
+        // Le temps passé sans peine après la fin de la dernière remet `strikes` à zéro ;
+        // `strikes_admin` reste. Une peine en cours, ou sans fin, ne finit pas.
+        $remise = null;
+        $finie  = max((int) ($l['derniere_fin'] ?? 0), $fin !== null ? $jusqua : 0);
+        if ((int) $l['strikes'] > 0 && (int) $l['banned_until'] === 0 && $finie > 0
+            && $t - $finie >= self::config()->remiseStrikesSecondes) {
+            $remise = ['strikes' => (int) $l['strikes'], 'depuis' => $finie];
+            $l['strikes'] = 0;
+        }
+
         return [
             'ligne'         => $l,
             'fin'           => $fin,
+            'remise'        => $remise,
             'tombent'       => array_values(array_unique([...$tombentRegen, ...$tombentFin])),
             'tombent_regen' => $tombentRegen,
             'tombent_fin'   => $tombentFin,
@@ -745,6 +757,30 @@ class Moderate
                 $refusee = true;
             }
         }
+        if ($avance['remise'] !== null) {
+            try {
+                self::inscrireAuJournal([
+                    'acte'       => 'strikes_remis',
+                    'compte'     => $accountId,
+                    'strikes'    => $avance['remise']['strikes'],
+                    'debut'      => $avance['remise']['depuis'],
+                    'observe_a'  => $t,
+                    'arbitre'    => null,
+                    'arbitre_id' => null,
+                    'ouverts'    => self::causesEnTexte(self::signauxDe($pdo, $accountId)),
+                    'ferme'      => self::fermesEnTexte([]),
+                ]);
+            } catch (\Throwable $e) {
+                if (!$contenir || $e instanceof LectureDansUneEcriture) {
+                    throw $e;
+                }
+                error_log(sprintf('SelfModerate : remise à zéro des strikes du compte %d non inscrite au journal — %s', $accountId, $e->getMessage()));
+                self::signaler($pdo, $accountId, 'journal_en_panne');
+                $avance['ligne']['strikes'] = (int) $row['strikes'];
+                $avance['remise'] = null;
+                $refusee = true;
+            }
+        }
         $l = $avance['ligne'];
         if ($avance['horloge']) {
             $l['last_regen_at'] = $t;
@@ -754,6 +790,12 @@ class Moderate
             $poses = implode(', ', array_map(static fn (string $col): string => "$col = ?", $colonnes));
             $pdo->prepare("UPDATE member_moderation SET $poses, updated_at = ? WHERE account_id = ?")
                 ->execute([...array_map(static fn (string $col): mixed => $l[$col], $colonnes), $t, $accountId]);
+        }
+        if ($avance['remise'] !== null) {
+            // La remise retient la dernière peine du compte, comme la grâce : une issue 2 sur
+            // une peine jusqu'à elle ne rend pas le strike d'une peine d'après.
+            $pdo->prepare('UPDATE member_moderation SET strikes_remis_peine = (SELECT COALESCE(MAX(id), 0) FROM mod_peines WHERE account_id = ?) WHERE account_id = ?')
+                ->execute([$accountId, $accountId]);
         }
         if ($avance['fin'] !== null) {
             self::fermerPeine($pdo, $accountId, $avance['fin']['jusqu_a'], 'echeance', null);
@@ -770,7 +812,7 @@ class Moderate
     private static function colonnesChangees(array $l, array $row): array
     {
         return array_values(array_filter(
-            ['reputation', 'voting_rights', 'convalescent', 'last_regen_at', 'banned_until', 'ban_debut', 'ban_origine', 'ban_motif'],
+            ['reputation', 'strikes', 'voting_rights', 'convalescent', 'last_regen_at', 'banned_until', 'ban_debut', 'ban_origine', 'ban_motif'],
             static fn (string $col): bool => (string) $l[$col] !== (string) $row[$col]
         ));
     }
@@ -837,6 +879,8 @@ class Moderate
             $pdo,
             "SELECT account_id FROM member_moderation m
               WHERE (banned_until > 0 AND banned_until <= :t)
+                 OR (strikes > 0 AND banned_until = 0
+                     AND (SELECT MAX(p.fin) FROM mod_peines p WHERE p.account_id = m.account_id) <= :t - :remise)
                  OR (convalescent = 1 AND (last_regen_at <= 0 OR last_regen_at <= :t - :i OR reputation >= :sortie
                                            OR (reputation >= :vote AND ((voting_rights = 0 AND banned_until <= :t) OR EXISTS (
                                                    SELECT 1 FROM mod_signaux s WHERE s.account_id = m.account_id AND s.cause IN ('chute_sans_quorum', 'perte_du_vote_due'))))))
@@ -847,6 +891,7 @@ class Moderate
             [
                 't'      => self::maintenant(),
                 'i'      => self::config()->intervalleConvalescenceSecondes,
+                'remise' => self::config()->remiseStrikesSecondes,
                 'sortie' => self::config()->sortieConvalescence(),
                 'vote'   => self::config()->perteDroitDeVoteSous,
                 'n'      => $limite,
@@ -5844,6 +5889,10 @@ class Moderate
             // Ce que la réponse applique réellement : rien de déjà accordé, rien de déjà à zéro.
             $lever   = $issue >= self::ISSUE_RESTE_LEVE && $enCours;
             $strike  = $issue >= self::ISSUE_STRIKE_RENDU && $deja < self::ISSUE_STRIKE_RENDU && $etat['strikes'] > 0;
+            // Une peine jusqu'à la dernière remise à zéro n'a plus de strike à rendre.
+            if ($strike && (int) $peine['id'] <= (int) self::jouer($pdo, 'SELECT COALESCE(MAX(strikes_remis_peine), 0) FROM member_moderation WHERE account_id = ?', [$accountId])->fetchColumn()) {
+                $strike = false;
+            }
             $reputee = $issue >= self::ISSUE_REPUTATION_RENDUE && $deja < self::ISSUE_REPUTATION_RENDUE;
             // L'issue 3 lève les états de réputation, comme la grâce.
             $etatsLeves = $reputee ? self::deCause($etat['signaux'], ...self::ETATS_DE_REPUTATION) : [];

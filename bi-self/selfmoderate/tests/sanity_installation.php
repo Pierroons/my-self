@@ -202,7 +202,7 @@ function sansFait(array $rapport): array
 const SERVICE_HORS_MOTEUR = Messagerie::HORS_MOTEUR;
 
 /** Les colonnes que la 0.9.0 ajoute à `member_moderation` après `strikes_admin` : la suspension visible, la grâce, les gestes. */
-const VOTE_RETIRE = ['vote_retire_par_id', 'vote_retire_par_nom', 'vote_retire_motif', 'vote_retire_le', 'gracie_peine', 'gestes'];
+const VOTE_RETIRE = ['vote_retire_par_id', 'vote_retire_par_nom', 'vote_retire_motif', 'vote_retire_le', 'gracie_peine', 'strikes_remis_peine', 'gestes'];
 
 /** Une connexion qui répond comme PDO avant PHP 8.4 : elle ne voit que les transactions ouvertes par `beginTransaction()`. */
 final class PdoDAvant extends PDO

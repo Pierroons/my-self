@@ -1015,6 +1015,17 @@ function vieillirBan(PDO $pdo, int $id, int $secondes): void
 }
 
 /**
+ * Le ban du compte vient de finir : il recule juste assez pour être échu depuis une
+ * minute. Vieilli davantage, il tomberait sous la remise à zéro des strikes
+ * (`remiseStrikesSecondes`), que le cas 317 éprouve à part.
+ */
+function finirBan(PDO $pdo, int $id): void
+{
+    $jusqua = (int) $pdo->query("SELECT banned_until FROM member_moderation WHERE account_id = $id")->fetchColumn();
+    vieillirBan($pdo, $id, max(0, $jusqua - Moderate::maintenant()) + 60);
+}
+
+/**
  * Ce que ferait la première écriture sur ce compte : inscrire ce que le temps lui
  * a fait. Une lecture ne l'inscrit pas ; le vote, un geste ou le balayage le font.
  */
@@ -1059,7 +1070,7 @@ $leve26 === null && Moderate::getReputation($pdo, $banni)['banned_until'] === $f
     : nok('la peine a reculé ou s\'est doublée' . ($leve26 !== null ? ' : ' . $leve26 : ''));
 
 // ── 27. La fin : réputation au départ, strikes gardés, même motif ────────────
-vieillirBan($pdo, $banni, 10_000);
+finirBan($pdo, $banni);
 rattraper($pdo, $banni);
 $e = Moderate::getReputation($pdo, $banni);
 $fin = $journal->de($banni, 'ban_fin');
@@ -3020,10 +3031,10 @@ $enchaine81 = membre($pdo, 'enchaine-81');
 poserReputation($pdo, $enchaine81, 20);
 $premier81 = Moderate::adminBan($pdo, $enchaine81, idDe($pdo, 'arbitre-banc'), motif());
 $apresUn81 = causes($pdo, $enchaine81);
-vieillirBan($pdo, $enchaine81, 100 * Moderate::config()->dureeBanAdmin());
+finirBan($pdo, $enchaine81);
 $second81 = Moderate::adminBan($pdo, $enchaine81, idDe($pdo, 'arbitre-banc'), motif());
 $apresDeux81 = causes($pdo, $enchaine81);
-vieillirBan($pdo, $enchaine81, 100 * Moderate::config()->dureeBanAdmin());
+finirBan($pdo, $enchaine81);
 $pdo->prepare('UPDATE member_moderation SET reputation = 1, voting_rights = 1 WHERE account_id = ?')->execute([$enchaine81]);
 Moderate::applyVote($pdo, membre($pdo, 'chute-81'), 'member', $enchaine81, -1, motif(), 'agressif');
 $debuts81 = array_map(static fn (array $a): array => [$a['origine'], $a['episode'], $a['dont_arbitre'] ?? null],
@@ -11173,6 +11184,37 @@ count($peines316) === 2 && $peines316[0]['fin_cause'] === 'grace' && $peines316[
     && $depot316['ok']
     ? ok('⭐ un ban gracié reposé hors du moteur ne rouvre pas la peine graciée : une ligne neuve s\'ouvre en reprise, et se conteste')
     : nok('⭐ la reprise rouvre une peine graciée, que le membre ne peut plus contester : ' . json_encode([$peines316, $depot316], JSON_UNESCAPED_UNICODE));
+
+// ── 317. ⭐ Les strikes reviennent à zéro après le temps sans peine ; la remise retient la dernière peine ─
+// Avant le délai, rien ; après, la lecture montre zéro et le balayage l'inscrit, avec son
+// acte ; `strikes_admin` reste. Un ban suivant porte son strike, qu'une issue 2 sur la peine
+// d'avant la remise ne prend pas. Une peine sans fin ne finit pas, et ne remet rien.
+$c317 = membre($pdo, 'cible-317');
+$remise317 = Moderate::config()->remiseStrikesSecondes;
+Moderate::adminBan($pdo, $c317, idDe($pdo, 'arbitre-un'), motif(), 600);
+$x317 = (int) $pdo->query("SELECT MAX(id) FROM mod_peines WHERE account_id = $c317")->fetchColumn();
+$hR += 600 + $remise317 - 100;
+$avant317 = Moderate::getReputation($pdo, $c317)['strikes'];
+$hR += 200;
+$lu317 = Moderate::getReputation($pdo, $c317)['strikes'];
+Moderate::balayerBansEchus($pdo);
+$ligne317 = $pdo->query("SELECT strikes, strikes_admin, strikes_remis_peine FROM member_moderation WHERE account_id = $c317")->fetch(PDO::FETCH_ASSOC);
+$actes317 = $journal->de($c317, 'strikes_remis');
+Moderate::adminBan($pdo, $c317, idDe($pdo, 'arbitre-un'), motif(), 3600);
+$d317 = Moderate::deposerRecours($pdo, $c317, motif(), $x317);
+Moderate::repondreRecours($pdo, (int) ($d317['recours'] ?? 0), idDe($pdo, 'arbitre-deux'), Moderate::ISSUE_STRIKE_RENDU, motif());
+$apres317 = Moderate::getReputation($pdo, $c317)['strikes'];
+$rendu317 = Moderate::recoursDe($pdo, $c317)[0]['applique']['strike_rendu'] ?? null;
+$sansFin317 = membre($pdo, 'sans-fin-317');
+Moderate::adminBan($pdo, $sansFin317, idDe($pdo, 'arbitre-un'), motif(), 0, true);
+$hR += 2 * $remise317;
+$sansFinLu317 = Moderate::getReputation($pdo, $sansFin317)['strikes'];
+$avant317 === 1 && $lu317 === 0
+    && $ligne317 === ['strikes' => 0, 'strikes_admin' => 1, 'strikes_remis_peine' => $x317]
+    && count($actes317) === 1 && ($actes317[0]['strikes'] ?? null) === 1 && array_key_exists('arbitre', $actes317[0]) && $actes317[0]['arbitre'] === null
+    && ($d317['ok'] ?? false) && $apres317 === 1 && $rendu317 === false && $sansFinLu317 === 1
+    ? ok('⭐ les strikes reviennent à zéro après le temps sans peine, avec leur acte, strikes_admin gardé ; une issue 2 sur la peine d\'avant la remise ne prend pas le strike du ban suivant ; une peine sans fin ne remet rien')
+    : nok('⭐ la remise à zéro des strikes ne tient pas : ' . json_encode([$avant317, $lu317, $ligne317, $actes317, $d317, $apres317, $rendu317, $sansFinLu317], JSON_UNESCAPED_UNICODE));
 
 horlogeRendue($pdo);
 
