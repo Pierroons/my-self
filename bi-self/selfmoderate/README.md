@@ -412,11 +412,14 @@ Dates in its messages, and the day of the reasons `reasonsFor()` returns, follow
 🟢 **v0.8.0** — the engine is here, under `src/`, and the lab imports it the way
 it imports SelfRecover and SelfDataGuard.
 
-**0.9.0 is being written.** Still to be written before its release, among other things, the strike reset after three
-months and the mute; an appeals board made of members is not part of 0.9.0. Its foundation:
+**0.9.0 is being written.** The mute, the masking of a reason by the arbiter, the action that goes with deleting an
+account and an appeals board made of members come in a later version. Its foundation:
 - **the appeal to an arbiter**, then to a second one for the longest penalties, and its nested outcomes
   ([The appeal](#the-appeal)); the arbiters the host declares (`arbitres(account_id)`); the token that makes an action
   refuse when it would act on a state the arbiter has not seen;
+- **the strikes reset** after the time without a penalty (`remiseStrikesSecondes`);
+- **reads that hold**: the connection in exception mode for each call, the accounts the host deletes
+  ([When an account is deleted](#when-an-account-is-deleted)), unreadable `dm` dates (`dates_dm_illisibles`);
 - **the two regimes**: the host declares its messaging and its use; in service, the machine computes and flags, an
   arbiter sanctions (`adminSuspendreVote()`, `adminRendreVote()`, `adminBan()`), and no security setting is weakened
   below `Config::prod()`; the demonstration keeps the automatic ban and vote removal, on bounded tiers
@@ -429,7 +432,7 @@ months and the mute; an appeals board made of members is not part of 0.9.0. Its 
   between them, and a fall without a quorum is flagged to the arbiter (`chute_sans_quorum`); recent accounts weigh
   together as one member.
 
-**Upgrading from 0.8.0**: call `Moderate::monter($pdo)` **before** serving the 0.9.0 code ([Install and upgrade](#install-and-upgrade)) — it adds `chute_soldee_le`, `chute_soldee_vote`, `soutien_lu_le`, the four suspension columns (`vote_retire_*`), `gracie_peine`, `gestes` and `voter_created_at` with their values, creates `mod_horloge`, `mod_peines`, `mod_peine_causes`, `mod_recours`, `mod_peine_decideurs` and the indexes, and takes over the bans in progress; the `arbitres(account_id)` view is still the host's to set up — a temporary view per connection when its accounts live in an attached database, SQLite refusing a permanent view on it —, without which no arbiter action is signed; a journal that filters its acts also accepts `recours_depose`, `recours_repondu`, the `recours` cause of `ban_leve` and the `recours_clos` key, and a host that keeps its own projection of bans learns that a ban can end through `repondreRecours()`; the pair index is still the host's to create (`CREATE INDEX IF NOT EXISTS idx_dm_paire ON dm(recipient_id, sender_id, created_at)`, on the table `dm` exposes; not needed under `Messagerie::HORS_MOTEUR`). Without it, every write of the engine raises and names what is missing.
+**Upgrading from 0.8.0**: call `Moderate::monter($pdo)` **before** serving the 0.9.0 code ([Install and upgrade](#install-and-upgrade)) — it adds `chute_soldee_le`, `chute_soldee_vote`, `soutien_lu_le`, the four suspension columns (`vote_retire_*`), `gracie_peine`, `strikes_remis_peine`, `gestes` and `voter_created_at` with their values, creates `mod_horloge`, `mod_peines`, `mod_peine_causes`, `mod_recours`, `mod_peine_decideurs` and the indexes, and takes over the bans in progress; the `arbitres(account_id)` view is still the host's to set up — a temporary view per connection when its accounts live in an attached database, SQLite refusing a permanent view on it —, without which no arbiter action is signed; a journal that filters its acts also accepts `recours_depose`, `recours_repondu`, the `recours` cause of `ban_leve` and the `recours_clos` key, and a host that keeps its own projection of bans learns that a ban can end through `repondreRecours()`; the pair index is still the host's to create (`CREATE INDEX IF NOT EXISTS idx_dm_paire ON dm(recipient_id, sender_id, created_at)`, on the table `dm` exposes; not needed under `Messagerie::HORS_MOTEUR`). Without it, every write of the engine raises and names what is missing.
 Upgrade with the service stopped, or run `migrerBans()` again
 after the switch: a penalty that 0.8.0 closes, reopens or extends during the upgrade leaves a row that no longer tells
 it. A vote that 0.8.0 records during the upgrade stays without its voter's date, and weighs as that of a recent
@@ -569,9 +572,8 @@ suspension already in the database is still read until it expires.
 end to end, liftable by an arbiter under a floor, and lifted on its own when a pack
 is recognised. The thresholds have a single source, `Config`. **Breaking** since
 0.3.0: the engine's threshold constants are removed (read `Moderate::config()`),
-and `adminBan()` / `adminPardon()` take the arbiter and the reason. **One mechanism
-remains to be written** — the strikes reset after three months without incident; crossed
-votes are written since 0.9.0 — plus one half-kept, all marked in the lists above.
+and `adminBan()` / `adminPardon()` take the arbiter and the reason. The strikes reset and crossed
+votes are written since 0.9.0; **one mechanism remains half-kept**, marked in the lists above.
 
 Checks: [`demo/lab/tests/sanity_moderate.php`](../../demo/lab/tests/sanity_moderate.php)
 for the engine through the lab, [`tests/sanity_motif.php`](tests/sanity_motif.php) for the reason

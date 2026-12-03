@@ -417,11 +417,15 @@ Les dates de ses messages, et le jour des motifs que `reasonsFor()` rend, suiven
 🟢 **v0.8.0** — le moteur est ici, dans `src/`, et le lab l'importe comme il
 importe SelfRecover et SelfDataGuard.
 
-**La 0.9.0 s'écrit.** Restent à écrire avant sa sortie, entre autres, la remise à zéro des strikes après trois mois
-et la sourdine ; une commission de recours formée de membres n'entre pas dans la 0.9.0. Son socle :
+**La 0.9.0 s'écrit.** La sourdine, le masquage d'un motif par l'arbitre, le geste qui accompagne la suppression d'un
+compte et une commission de recours formée de membres viennent dans une version suivante. Son socle :
 - **le recours auprès d'un arbitre**, puis d'un second pour les peines les plus longues, et ses issues emboîtées
   ([Le recours](#le-recours)) ; les arbitres que l'hôte déclare (`arbitres(account_id)`) ; le jeton qui fait refuser un
   geste porté sur un état que l'arbitre n'a pas vu ;
+- **la remise à zéro des strikes** après le temps sans peine (`remiseStrikesSecondes`) ;
+- **des lectures qui tiennent** : la connexion en mode exception le temps de chaque appel, les comptes que l'hôte
+  supprime ([Quand un compte se supprime](#quand-un-compte-se-supprime)), les dates de `dm` illisibles
+  (`dates_dm_illisibles`) ;
 - **les deux régimes** : l'hôte déclare sa messagerie et son usage ; en service, la machine calcule et signale, un
   arbitre sanctionne (`adminSuspendreVote()`, `adminRendreVote()`, `adminBan()`), et aucun réglage de sécurité ne
   s'affaiblit sous `Config::prod()` ; la démonstration garde le ban et le retrait du vote automatiques, sur des paliers
@@ -434,7 +438,7 @@ et la sourdine ; une commission de recours formée de membres n'entre pas dans l
   et une chute sans quorum se signale à l'arbitre (`chute_sans_quorum`) ; les comptes récents pèsent ensemble comme un
   seul membre.
 
-**Monter depuis la 0.8.0** : appeler `Moderate::monter($pdo)` **avant** de servir le code de la 0.9.0 ([Installer et monter](#installer-et-monter)) — elle ajoute `chute_soldee_le`, `chute_soldee_vote`, `soutien_lu_le`, les quatre colonnes de la suspension (`vote_retire_*`), `gracie_peine`, `gestes` et `voter_created_at` avec leurs valeurs, crée `mod_horloge`, `mod_peines`, `mod_peine_causes`, `mod_recours`, `mod_peine_decideurs` et les index, et reprend les bans en cours ; la vue `arbitres(account_id)` reste à poser par l'hôte — une vue temporaire par connexion quand ses comptes vivent dans une base attachée, SQLite refusant une vue permanente sur elle —, sans quoi aucun geste d'arbitre ne se signe ; un journal qui filtre ses actes accepte aussi `recours_depose`, `recours_repondu`, la cause `recours` de `ban_leve` et la clé `recours_clos`, et un hôte qui tient sa propre projection des bans apprend qu'un ban peut finir par `repondreRecours()` ; l'index de la paire reste à créer par l'hôte (`CREATE INDEX IF NOT EXISTS idx_dm_paire ON dm(recipient_id, sender_id, created_at)`, sur la table que `dm` expose ; inutile sous `Messagerie::HORS_MOTEUR`). Sans elle, toute écriture du moteur lève en nommant ce qui manque.
+**Monter depuis la 0.8.0** : appeler `Moderate::monter($pdo)` **avant** de servir le code de la 0.9.0 ([Installer et monter](#installer-et-monter)) — elle ajoute `chute_soldee_le`, `chute_soldee_vote`, `soutien_lu_le`, les quatre colonnes de la suspension (`vote_retire_*`), `gracie_peine`, `strikes_remis_peine`, `gestes` et `voter_created_at` avec leurs valeurs, crée `mod_horloge`, `mod_peines`, `mod_peine_causes`, `mod_recours`, `mod_peine_decideurs` et les index, et reprend les bans en cours ; la vue `arbitres(account_id)` reste à poser par l'hôte — une vue temporaire par connexion quand ses comptes vivent dans une base attachée, SQLite refusant une vue permanente sur elle —, sans quoi aucun geste d'arbitre ne se signe ; un journal qui filtre ses actes accepte aussi `recours_depose`, `recours_repondu`, la cause `recours` de `ban_leve` et la clé `recours_clos`, et un hôte qui tient sa propre projection des bans apprend qu'un ban peut finir par `repondreRecours()` ; l'index de la paire reste à créer par l'hôte (`CREATE INDEX IF NOT EXISTS idx_dm_paire ON dm(recipient_id, sender_id, created_at)`, sur la table que `dm` expose ; inutile sous `Messagerie::HORS_MOTEUR`). Sans elle, toute écriture du moteur lève en nommant ce qui manque.
 Monter service arrêté, ou relancer `migrerBans()` après
 la bascule : une peine que la 0.8.0 ferme, rouvre ou prolonge pendant la montée laisse une ligne qui ne la dit plus.
 Un vote que la 0.8.0 inscrit pendant la montée reste sans la date de son votant, et pèse comme celui d'un compte
@@ -577,9 +581,8 @@ La 0.4.0 fait revenir le ban automatique, tenu : gradué, fini, écrit au journa
 bout en bout, levable par un arbitre sous plancher, et levé seul quand une meute
 est reconnue. Les seuils ont une seule source, `Config`. **Rupture** par rapport à
 la 0.3.0 : les constantes de seuil du moteur sont retirées (lire `Moderate::config()`),
-et `adminBan()` / `adminPardon()` prennent l'arbitre et le motif. **Un mécanisme
-reste à écrire** — la remise à zéro des strikes après trois mois sans incident ; le vote
-croisé l'est depuis la 0.9.0 — plus un tenu à moitié, tous marqués dans les listes ci-dessus.
+et `adminBan()` / `adminPardon()` prennent l'arbitre et le motif. La remise à zéro des strikes et le vote
+croisé sont écrits depuis la 0.9.0 ; **un mécanisme reste tenu à moitié**, marqué dans les listes ci-dessus.
 
 Contrôles : [`demo/lab/tests/sanity_moderate.php`](../../demo/lab/tests/sanity_moderate.php)
 pour le moteur à travers le lab, [`tests/sanity_motif.php`](tests/sanity_motif.php) pour le motif
