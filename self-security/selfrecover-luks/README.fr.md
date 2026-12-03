@@ -3,7 +3,7 @@
 > 🇬🇧 **[Read in English →](./README.md)**
 
 [![Licence : AGPL v3](https://img.shields.io/badge/Licence-AGPL_v3-blue.svg)](../../LICENSE)
-[![Statut : v0.6.3](https://img.shields.io/badge/statut-v0.6.3-green.svg)](./INSTALL.md)
+[![Statut : v0.7.0](https://img.shields.io/badge/statut-v0.7.0-green.svg)](./INSTALL.md)
 [![Fait partie de : Self-Security](https://img.shields.io/badge/fait%20partie%20de-Self--Security-blue.svg)](../README.fr.md)
 [![Compagnon de : SelfRecover](https://img.shields.io/badge/compagnon-SelfRecover-green.svg)](../../bi-self/selfrecover/README.fr.md)
 [![Read in English](https://img.shields.io/badge/lang-english-blue.svg)](./README.md)
@@ -17,6 +17,9 @@ chiffré (22/08/2026), sur une racine en LVM chiffré — le schéma que propose
 l'installateur Debian en mode assisté (13/09/2026) — et sur arm64 (13/09/2026).
 Le passage d'un slot brut à un slot hexadécimal (`INSTALL.md` §15) est éprouvé par un
 redémarrage depuis le 03/10/2026 (v0.6.1).**
+Depuis la 0.7.0, `install.sh` se relance : il ne fait que ce qui reste, et `--verifier` le
+dit sans rien écrire — éprouvé au banc sans root (`tests/test_installe_idempotent.sh`), pas
+encore sur une machine en service.
 Déverrouillage du `/` au boot (keyscript Argon2id + SSH d'amorçage) et cascade automatique des
 volumes secondaires (fichier-clé), redémarrages reproductibles. Installation documentée et
 reproductible → **[INSTALL.md](./INSTALL.md)**.
@@ -69,9 +72,17 @@ Passphrase recover (saisie une fois, à distance via SSH d'amorçage)
 | `selfrecover-secours.sh` | `command=` de la clé du SSH d'amorçage : propose la passphrase recover **ou** la passphrase native, **jamais un shell** |
 | `verifie-initramfs.sh` | compare les images de `/boot` à l'empreinte consignée sur le volume chiffré — rend visible une image modifiée hors de la machine |
 | `verifie-sauvegardes.sh` | vérifie que l'en-tête LUKS et le sel ont une copie **hors du volume** et **à jour** de ses slots |
-| `install.sh` | installateur semi-automatique (cf. INSTALL.md) |
+| `verifie-slots.sh` | dit si la phrase Recover ouvre **aujourd'hui** chaque volume enrôlé (`--eprouve`), et quel secret ouvre quel slot (`--inventaire`) — sans rien ouvrir ni écrire |
+| `install.sh` | installateur : chaque étape se juge avant de se faire ; relancé, il ne fait que ce qui reste, et `--verifier` le dit sans rien écrire (cf. INSTALL.md) |
+| `pieces-avant-manifeste.sha256` | les sommes des pièces publiées avant le manifeste : sur une machine posée avant la 0.7.0, `install.sh` y distingue une pièce d'origine d'une retouche |
 | `genere-passphrase.py` | tire une passphrase diceware, affiche les deux formes et leur longueur |
 | `initramfs-post-update-verifie-selfrecover` | garde-fou : vérifie les pièces, **le sel**, **la borne `keyfile-size`** et **l'image que l'amorceur charge** après chaque génération d'initramfs |
+| [`tests/test_installe_idempotent.sh`](./tests/test_installe_idempotent.sh) | banc : `install.sh` relancé ne fait que ce qui reste, garde ce qui est local, et ne dit TERMINÉ que si tout est en place — sans root, sur une racine factice |
+| [`tests/test_verifie_slots.sh`](./tests/test_verifie_slots.sh) | banc : `verifie-slots.sh` dit vrai sur ce qui ouvre quoi, et distingue un refus d'une épreuve impossible |
+| [`tests/test_format_slot.sh`](./tests/test_format_slot.sh) | banc : un keyscript ne se pose que sur un slot de son format, avec la borne qui va avec sa clé |
+| [`tests/test_preuve_binaire_boot.sh`](./tests/test_preuve_binaire_boot.sh) | banc : le slot se prouve par le dérivateur de l'amorçage, et le vecteur de référence d'INSTALL.md tient le profil Argon2id du C et du Python |
+| [`tests/test_label_derivation.sh`](./tests/test_label_derivation.sh) | banc : le label de dérivation est le même à l'enrôlement, au démarrage, au secours et au quorum |
+| [`tests/test_quorum_rnd.sh`](./tests/test_quorum_rnd.sh) | banc : la piste quorum trouve le script du module, efface sa clé maîtresse à toute sortie, et ne dit « à blanc, OK » que si la clé ouvre |
 | [`tests/test_lecture_keyfile.sh`](./tests/test_lecture_keyfile.sh) | garde-fou : les quatre lectures, et le `\n` final qui casse la clé |
 | [`tests/test_secours_sans_shell.sh`](./tests/test_secours_sans_shell.sh) | banc : le secours d'amorçage rend les deux voies et refuse tout shell |
 | [`tests/test_sauvegardes.sh`](./tests/test_sauvegardes.sh) | banc : `verifie-sauvegardes.sh` refuse une copie sur le volume chiffré ou périmée |
@@ -87,6 +98,12 @@ Guide complet pas-à-pas : **[INSTALL.md](./INSTALL.md)**. En résumé : compile
 déployer keyscript + hook, générer le sel, ajouter les slots recover, configurer le volume
 racine (keyscript + dropbear + rootdelay) et les volumes secondaires (fichier-clé), régénérer
 l'initramfs, **tester par redémarrage avec filet**.
+
+`install.sh` fait tout cela. Relancé — après une mise à jour du dépôt, ou une pose arrêtée en
+chemin —, il ne fait que ce qui reste et garde ce qui est local : les paramètres de la pose,
+les autres clés d'amorçage, une IP fixe, une pièce retouchée à la main (signalée). Avant de
+relancer, `bash install.sh --verifier` dit ce qui reste sans rien écrire ; il sort en 0 si
+rien ne reste, en 3 sinon. Avant de redémarrer, `bash verifie-slots.sh --eprouve`.
 
 Document d'architecture (le *pourquoi*) : **[SelfRecover-LUKS_Whitepaper](./docs/SelfRecover-LUKS_Whitepaper.md)** — aussi en [DOCX à télécharger](https://github.com/Pierroons/my-self/raw/main/self-security/selfrecover-luks/docs/SelfRecover-LUKS_Whitepaper.docx).
 
@@ -122,7 +139,8 @@ ouvre les secondaires — pas un gain de résistance. L'unification s'arrête à
 - **Sauvegarde de l'en-tête LUKS avant tout ajout de slot.** Les sauvegardes d'initramfs et de
   `crypttab` couvrent l'amorçage, pas la corruption de l'en-tête — en-tête perdu, plus aucun
   slot n'ouvre rien. `verifie-sauvegardes.sh` refuse une copie rangée sur le volume qu'elle
-  sert à ouvrir, ou dont le nombre de slots ne correspond plus au disque.
+  sert à ouvrir ou sur le même disque, ou dont un slot a changé depuis — chaque slot y est
+  comparé au disque par son sel. Une copie périmée laisse `install.sh` INCOMPLET.
 - **Le slot se prouve avant qu'on en dépende** : `--test-passphrase` entre l'ajout du slot et le
   branchement du keyscript. Ce qui n'a pas été vérifié se découvre au redémarrage.
 - **Garde-fou après chaque régénération d'initramfs** : le coût réel du module n'est pas cryptographique,
@@ -133,6 +151,9 @@ ouvre les secondaires — pas un gain de résistance. L'unification s'arrête à
 - **Le sel existe en trois exemplaires, et c'est délibéré** : dans `/etc/selfkeyguard/`, dans
   l'initramfs, et hors-site. Les deux premiers disparaissent avec le disque ; seul le troisième
   survit à un incendie. Un sel perdu rend la passphrase inutile — elle ne dérive plus rien.
-- Aucune destruction automatique : ajout de slot explicite, clés en tmpfs.
+- **Une relance ne défait rien** : aucun slot ajouté si la clé ouvre déjà, aucun fichier local
+  écrasé, une copie datée avant chaque fichier modifié.
+- Aucune destruction automatique : ajout de slot explicite, clés en tmpfs. Le seul retrait est
+  celui d'un slot que l'enrôlement vient d'ajouter et que le dérivateur de l'amorçage n'ouvre pas.
 
 AGPL-3.0-or-later · écosystème [MySelf](https://my-self.fr)

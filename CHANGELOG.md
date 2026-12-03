@@ -269,24 +269,6 @@ absent du manifeste et un porteur juste rendent la même couleur.
 
 `check-versions.sh` : 77 porteurs de 7 modules, 29 disent le statut.
 
-### SelfRecover-LUKS 0.6.3 — la clé d'amorçage se pose avec une espace, et rien ne la remplace sans l'avoir relue — 11 novembre 2026
-
-Correctif. `INSTALL.md` (§8b) et `install.sh` (réponse par défaut à « Fermer le shell d'amorçage ? ») posaient une
-**virgule** entre les options et la clé du dropbear d'amorçage : `command="…",no-X11-forwarding,ssh-ed25519 AAAA…`. Le
-type de clé y est lu comme une option, la ligne ne désigne plus aucune clé, et la machine reste injoignable au
-démarrage, ce qui ne se voit qu'au redémarrage. Mesuré au lecteur d'OpenSSH : la ligne à virgule est refusée, la même
-avec une espace est lue. Le contre-témoin d'`install.sh` comptait des motifs et la laissait passer. Signalé sur
-`INSTALL.md` en migrant trois machines, qui avaient été éditées à la main et n'étaient pas touchées ; le même défaut
-dans `install.sh` a été trouvé en le vérifiant.
-
-- **`cle-amorcage.sh`, neuf**, assemble la ligne (une espace devant une clé nue, une virgule devant des options déjà
-  présentes) et la relit : la forme d'abord, puis la lecture par `ssh-keygen` quand il est installé. `install.sh`
-  l'appelle et ne remplace le fichier que si la relecture passe ; le §8b le fait relancer avant la régénération.
-- **La vérification finale d'`install.sh` juge chaque pièce de l'image**, au lieu de se taire dès qu'une seule est
-  présente, et exige le script de secours quand dropbear est embarqué, comme le garde-fou post-update.
-- **`tests/test_cle_amorcage.sh`** : 25 cas, rouge sur 8 contre la 0.6.2 ; deux canaris replantent la virgule et une
-  relecture qui laisse tout passer.
-
 ### SelfRecover-Lite — le whitepaper est publié, avant tout code — 11 novembre 2026
 
 `bi-self/selfrecover-lite/` porte le whitepaper v1.0 (français et anglais, `.md` et `.docx`) et un README : la
@@ -1231,6 +1213,78 @@ ayant renoncé aux contrôles qui touchent au système.
 
 ---
 
+## [SelfRecover-LUKS v0.7.0] — 3 décembre 2026
+
+### SelfRecover-LUKS 0.7.0 — l'installateur finit le travail quand on le relance, et ne dit TERMINÉ que si tout est en place — 3 décembre 2026
+
+Version mineure : `install.sh` change de forme, et une machine déjà équipée se met à jour en le relançant.
+
+Jusqu'à la 0.6.3, une relance d'`install.sh` ajoutait un slot LUKS à chaque passage ; elle écrasait sans copie
+`authorized_keys`, `dropbear.conf`, le message d'amorçage, la ligne `IP=` et les pièces livrées ; elle se bloquait
+elle-même après un arrêt entre la pose du keyscript et l'écriture du marqueur ; et elle disait TERMINÉ, en code 0,
+sur un travail incomplet. Mettre à jour une machine demandait des gestes reconstitués à la main.
+
+- **Chaque étape se juge, puis se fait.** Relancé, `install.sh` ne fait que ce qui reste. `--verifier` liste ce qui
+  reste sans rien écrire (0 rien ne reste, 3 il reste). Le verdict rejuge chaque étape : TERMINÉ en 0, ou INCOMPLET
+  en 3 avec la liste ; une commande en échec sort en 1 et le dit. Un seul passage tourne à la fois.
+- **Aucun slot de trop.** La clé dérivée est éprouvée avant `luksAddKey` : si elle ouvre déjà, seul le marqueur de
+  format est assuré. Un slot ne s'ajoute que sur la réponse « mauvaise clé » de `cryptsetup` (code 2), et un slot
+  ajouté que le dérivateur de l'amorçage n'ouvre pas est retiré aussitôt. Une phrase vide, ou bordée d'un blanc, est
+  refusée à l'enrôlement ; le repli du keyscript et le script de secours lisent la frappe sans en ôter les blancs.
+- **Ce qui est local reste local.** Les paramètres de la pose sont relus (`$SKG/installe.conf`), la clé d'amorçage
+  aussi (`$SKG/cle-amorcage.pub`). Dans `authorized_keys`, la clé s'ajoute si elle manque et les autres lignes
+  restent ; dans `dropbear.conf`, seule `DROPBEAR_OPTIONS` est retouchée ; une ligne `IP=` existante est gardée ;
+  une ligne `crypttab` ou `fstab` du volume secondaire qui diffère est signalée, jamais réécrite. Une copie datée
+  n'est faite que pour un fichier qui change.
+- **Les pièces livrées suivent trois voies**, selon un manifeste écrit par la pose (`$SKG/installe.sha256` :
+  version, chemin, somme). Identique au dépôt : rien. Inchangée depuis la pose : copiée, puis remplacée. Retouchée
+  à la main : gardée, et l'installation reste INCOMPLÈTE (`PIECES_RETOUCHEES=remplacer` la remplace). Sur une
+  machine posée avant le manifeste, `pieces-avant-manifeste.sha256` porte la somme de chaque version publiée.
+- **Le keyscript n'est posé qu'après le slot et son marqueur**, et `format-slot.sh` ne refuse plus qu'un keyscript
+  actif dans `crypttab` sans marqueur : un keyscript orphelin se reprend. Ce qui peut arrêter l'installation — un
+  volume secondaire qui n'est pas LUKS, le choix du shell d'amorçage, un format incompatible — se juge avant le
+  premier geste irréversible.
+- **Chaque image d'amorçage, et la même que celle qu'on régénère.** Le noyau en marche et chaque image de `/boot`
+  dont le noyau a ses modules sont régénérés et jugés un par un (`-k <version>`), après une copie de chaque image.
+  Le contrôle déclarait absentes des pièces présentes (`grep -q` en bout de tube sous `pipefail`), et vérifiait
+  l'image du noyau en marche quand `update-initramfs -u` régénérait la plus récente.
+- **Le garde-fou post-update en dit plus**, et `install.sh` le consulte comme juge, sans qu'il écrive l'empreinte :
+  le contenu de chaque pièce embarquée est comparé au disque, l'`authorized_keys` embarqué est relu comme le serveur
+  SSH le lira, un keyscript à deux `--format` est refusé, et un autre crochet de déverrouillage présent dans l'image
+  est signalé. `cle-amorcage.sh` laisse telle quelle une ligne qui porte déjà un `command=`.
+- **Une sauvegarde d'en-tête périmée se voit à ses sels.** Chaque slot de la copie est comparé au disque par son
+  sel, en LUKS2 comme en LUKS1, et le refus nomme le slot changé, retiré ou ajouté. Mesuré sur `cryptsetup` 2.7.5 :
+  le compte des slots ne voit pas un changement de phrase, et le champ `Epoch` signale des changements sans danger
+  et n'existe pas en LUKS1. Le support d'une copie est refusé s'il est la partition d'amorçage, le disque du volume,
+  un descendant d'un volume chiffré de la machine, ou un support que `findmnt` et `lsblk` ne rapportent à aucun
+  disque. Le volume secondaire a son propre contrôle (`ENTETE_SAUVEGARDE_DONNEES`), jugé avant son premier slot.
+  Après l'ajout d'un slot, une copie devenue périmée laisse l'installation INCOMPLÈTE sans rien arrêter.
+- **L'invite dit l'essai.** Après un refus, le keyscript lit `CRYPTTAB_TRIED` et précise que la phrase attendue est
+  la phrase Recover : `cryptsetup` n'écrit que « bad password or options? ».
+- **`verifie-slots.sh`, neuf**, dit si la phrase Recover ouvre aujourd'hui chaque volume enrôlé (`--eprouve`) et quel
+  secret ouvre quel slot (`--inventaire`), sans rien ouvrir ni écrire. Une phrase fausse doit être refusée sur chaque
+  volume ; un outil en échec rend « épreuve impossible », jamais « refusée ». TERMINÉ dit un slot prouvé le jour de
+  son enrôlement ; l'écran final renvoie à cet outil avant le redémarrage.
+- **`quorum-rnd/` (R&D, non activé)** trouve le script d'ajout de slot du module, efface la clé maîtresse à toute
+  sortie, sort en 1 sur un refus ou sur un essai à blanc dont la clé n'ouvre rien, et prend son label de
+  `LABEL_DERIVATION`. Ses deux limites sont écrites : aucun seuil k-sur-n, `keyguard.conf` lu tel quel.
+- **Le profil Argon2id du disque** (t=3, m=64 Mio, p=4) est tenu par le vecteur de référence d'`INSTALL.md`, vu
+  rougir sur un t, un m ou un p changé dans le C puis dans le Python ; le banc compile le C depuis la source à chaque
+  passage, au lieu de reprendre un binaire déjà posé.
+- **Les textes.** `INSTALL.md` décrit la relance et `--verifier` ; son chemin manuel ne remplace plus un sel, un
+  fichier-clé, une adresse `IP=` ni une clé d'amorçage déjà en place. Le whitepaper dit le TPM étudié en
+  novembre 2026 et mis de côté.
+
+Bancs : `tests/test_installe_idempotent.sh` (neuf, 195 cas, sans root sur une racine factice), `test_verifie_slots.sh`
+(neuf, 18), `test_quorum_rnd.sh` (neuf, 12) ; `test_format_slot.sh` 44, `test_cle_amorcage.sh` 55,
+`test_sauvegardes.sh` 26, `test_secours_sans_shell.sh` 29, `test_label_derivation.sh` 4. Chaque correctif a son cas
+vu rouge sur le code d'avant.
+
+**Limites.** La version n'est pas encore éprouvée sur une machine en service : la mise à jour se fait machine par
+machine, `install.sh --verifier` d'abord, la sauvegarde d'en-tête refaite avant. Qu'une copie soit hors du bâtiment
+reste un geste humain. `--verifier` ne montre pas l'avertissement du crochet concurrent, que seule une régénération
+affiche.
+
 ## [SelfDataGuard v0.10.0] — 30 novembre 2026
 
 ### SelfDataGuard 0.10.0 — un poivre hors de la base, un frein requis, et le titulaire qui s'oppose sans session — 30 novembre 2026
@@ -1291,6 +1345,26 @@ s'ajoutent, `ErasesArchives` et `TracesLostIndexes`. Le détail, la migration et
 
 Mesuré : 1 067 cas sur 14 suites (l'archive 121, la façade 189, la conformité du stockage 114) ; 24 canaris neufs,
 joués par la CI de `dev`.
+
+## [SelfRecover-LUKS v0.6.3] — 11 novembre 2026
+
+### SelfRecover-LUKS 0.6.3 — la clé d'amorçage se pose avec une espace, et rien ne la remplace sans l'avoir relue — 11 novembre 2026
+
+Correctif. `INSTALL.md` (§8b) et `install.sh` (réponse par défaut à « Fermer le shell d'amorçage ? ») posaient une
+**virgule** entre les options et la clé du dropbear d'amorçage : `command="…",no-X11-forwarding,ssh-ed25519 AAAA…`. Le
+type de clé y est lu comme une option, la ligne ne désigne plus aucune clé, et la machine reste injoignable au
+démarrage, ce qui ne se voit qu'au redémarrage. Mesuré au lecteur d'OpenSSH : la ligne à virgule est refusée, la même
+avec une espace est lue. Le contre-témoin d'`install.sh` comptait des motifs et la laissait passer. Signalé sur
+`INSTALL.md` en migrant trois machines, qui avaient été éditées à la main et n'étaient pas touchées ; le même défaut
+dans `install.sh` a été trouvé en le vérifiant.
+
+- **`cle-amorcage.sh`, neuf**, assemble la ligne (une espace devant une clé nue, une virgule devant des options déjà
+  présentes) et la relit : la forme d'abord, puis la lecture par `ssh-keygen` quand il est installé. `install.sh`
+  l'appelle et ne remplace le fichier que si la relecture passe ; le §8b le fait relancer avant la régénération.
+- **La vérification finale d'`install.sh` juge chaque pièce de l'image**, au lieu de se taire dès qu'une seule est
+  présente, et exige le script de secours quand dropbear est embarqué, comme le garde-fou post-update.
+- **`tests/test_cle_amorcage.sh`** : 25 cas, rouge sur 8 contre la 0.6.2 ; deux canaris replantent la virgule et une
+  relecture qui laisse tout passer.
 
 ## [SelfModerate v0.8.0] — 7 novembre 2026
 

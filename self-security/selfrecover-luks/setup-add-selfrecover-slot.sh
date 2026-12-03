@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Ajoute un slot SelfRecover à un volume LUKS (déverrouillage de secours).
 # L'ajout s'autorise par une clé EXISTANTE : une passphrase déjà enrôlée, demandée à
-# l'invite, ou un keyfile (--existing-keyfile). Aucun slot n'est retiré.
+# l'invite, ou un keyfile (--existing-keyfile). Il ne retire qu'un slot : quand le
+# dérivateur de l'amorçage n'ouvre pas celui qu'il vient d'ajouter, un slot qu'ouvre
+# la clé ajoutée.
 #
 # Usage (INSTALL.md) :
 #   sudo SELFRECOVER_SALT="$(cat /etc/selfkeyguard/selfrecover_salt)" \

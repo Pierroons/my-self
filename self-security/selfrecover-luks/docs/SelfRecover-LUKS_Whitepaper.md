@@ -4,7 +4,7 @@
 > *Un déverrouillage qui ne dépend d'aucun tiers — pas de cloud, pas de serveur de clés réseau.*
 > *Architecture, sécurité et déploiement*
 
-Écosystème MySelf — pilier Self-Security · Version 0.6.3 · 11 novembre 2026 · AGPL-3.0-or-later
+Écosystème MySelf — pilier Self-Security · Version 0.7.0 · 3 décembre 2026 · AGPL-3.0-or-later
 📥 Aussi disponible en DOCX (impression / diffusion) : [SelfRecover-LUKS_Whitepaper.docx](./SelfRecover-LUKS_Whitepaper.docx)
 
 ---
@@ -87,17 +87,21 @@ Chaque volume conserve un slot « natif » (passphrase classique), indépendant 
 L'outillage garde aussi ce qui rendrait une machine muette au démarrage :
 
 - **Format du slot inscrit —** l'enrôlement inscrit le format du slot (hexadécimal ou octets
-  bruts) ; l'installation refuse de poser un keyscript d'un autre format, et refuse de remplacer un
-  keyscript en place tant que ce format n'est pas inscrit ;
+  bruts) ; l'installation refuse, avant tout geste, de poser un keyscript d'un autre format, et un
+  keyscript actif dans la table de chiffrement dont le format n'est pas inscrit ;
 - **Borne de lecture accordée à la clé —** la longueur que la table de chiffrement fait lire
   correspond au format : 64 caractères en hexadécimal, 32 octets en brut ;
 - **Preuve par le dérivateur de l'amorçage —** c'est le binaire que lira le keyscript qui rouvre
   le slot enrôlé, avant que le keyscript ne soit branché ; s'il est introuvable, l'ajout du slot est
   refusé, sauf désarmement explicite (`J_ACCEPTE_PREUVE_SANS_BINAIRE_BOOT=oui`) ;
 - **Image vérifiée après chaque régénération —** keyscript, script de secours quand l'image
-  embarque le serveur SSH ; la borne de lecture et le sel quand l'image s'extrait
-  (`unmkinitramfs`). Sinon le contrôle le dit sur la sortie d'erreur, sans faire échouer la
-  régénération.
+  embarque le serveur SSH ; quand l'image s'extrait (`unmkinitramfs`), la borne de lecture, le
+  sel, le contenu de chaque pièce comparé à celle du disque, et la clé du serveur SSH relue comme
+  il la lira. Sinon le contrôle le dit sur la sortie d'erreur, sans faire échouer la
+  régénération. Un autre crochet de déverrouillage présent dans l'image est signalé : il répond
+  à la même invite ;
+- **Chaque noyau, pas seulement le dernier —** l'installation régénère et juge à part l'image de
+  chaque noyau sur lequel la machine peut démarrer.
 
 ## 9. Récupération après catastrophe
 
@@ -118,6 +122,10 @@ Sans le sel conservé hors-site, la dérivation est irréalisable sur du matéri
 5. Volumes secondaires : fichier-clé sur la racine + référence dans la table de chiffrement (montés après le pivot).
 6. Régénérer l'image d'amorçage, sauvegarder l'image précédente, puis tester par redémarrage avec filet (slot natif + accès console).
 
+L'installateur juge chaque étape avant de la faire. Relancé, il ne fait que ce qui reste : c'est aussi la voie de mise à jour d'une machine déjà équipée. Une option de vérification dit ce qui reste sans rien écrire. Ce qui appartient à la machine n'est pas écrasé : les paramètres de la pose sont relus, une clé d'accès au démarrage s'ajoute aux autres, une adresse réseau fixe est gardée, et une pièce livrée qu'on a retouchée à la main est gardée et signalée — un manifeste des pièces posées, avec leur somme, distingue une retouche d'une version antérieure. L'installation ne se dit terminée que si chaque étape, jugée une dernière fois, est en place : l'ajout d'un slot périme la sauvegarde d'en-tête, et la pose reste incomplète jusqu'à ce que la copie soit refaite.
+
+Un slot enrôlé est prouvé le jour de son enrôlement. Qu'il ouvre encore se vérifie depuis le système en marche, sans redémarrer ni rien ouvrir : la phrase est éprouvée sur chaque volume enrôlé, et une phrase fausse doit y être refusée.
+
 ## 11. Limites et travaux futurs
 
 - **Durcissement evil-maid :** l'amorçage reste en clair. Le démarrage sécurisé est la
@@ -131,7 +139,7 @@ Sans le sel conservé hors-site, la dérivation est irréalisable sur du matéri
     refusée. C'est un renoncement fonctionnel, pas un réglage ;
   - à recommander par défaut **sur poste fixe**, où l'hibernation ne manque pas ;
     sur portable, l'arbitrage revient à l'utilisateur.
-- **Mesure d'intégrité matérielle** (TPM) : à étudier, non instruite à ce jour.
+- **Mesure d'intégrité matérielle** (TPM) : étudiée en novembre 2026 et mise de côté. Sur un poste, un code PIN derrière le TPM est un confort, pas une protection contre l'accès physique.
 - **Quorum distribué :** déverrouillage automatique par consensus de témoins, sans saisie, en réflexion.
 - **Unification des sauvegardes :** dériver les secrets de sauvegarde depuis la même passphrase racine (étiquette dédiée), pour unifier complètement le socle de confiance — en gardant à l'esprit la contrainte du sel hors-site.
 
