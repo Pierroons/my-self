@@ -66,6 +66,7 @@ ROOT="$(git rev-parse --show-toplevel)"
 PATTERNS="${SELFOPSEC_PATTERNS:-$HOME/.config/selfopsec/patterns.txt}"
 ALLOWLIST="$ROOT/scripts/opsec-allowlist.txt"
 HISTORIQUE="$ROOT/scripts/opsec-historique-accepte.txt"
+MOTIFS_EXCLUS="$ROOT/scripts/opsec-motifs-exclus.txt"
 
 MODE="full"
 MSGFILE=""
@@ -294,6 +295,81 @@ if [ ${#MOTIFS_REFUSES[@]} -ne 0 ]; then
   exit 2
 fi
 
+# ── Le dépôt audité, dérivé une fois ────────────────────────────────────────
+# L'étage 7 le dérivait pour lui seul. Les exclusions de motifs ci-dessous en ont
+# besoin aussi, et une exclusion qui ne sait pas dans quel dépôt elle s'applique
+# ne protège plus rien. Ne dériver QUE d'une URL github.com : un remote local
+# produirait un « dépôt » qui est un chemin disque.
+ORIG_DEPOT=$(git -C "$ROOT" remote get-url origin 2>/dev/null || true)
+case "$ORIG_DEPOT" in
+  *github.com[:/]*) DEPOT=$(printf '%s' "$ORIG_DEPOT" | sed -E 's#^.*github\.com[:/]##; s#\.git$##') ;;
+  *) DEPOT="" ;;
+esac
+
+# ── Motifs écartés pour UN dépôt, et pour une raison écrite ─────────────────
+# Un motif peut être le NOM PUBLIC du dépôt où l'on publie, et le sujet même de
+# la page qu'on y pose. L'étage 7 refusait alors tout envoi, parce que ce nom
+# figure dans la description du dépôt — et une conversation est restée bloquée
+# plusieurs heures sans contourner (02/12/2026).
+#
+# 🔑 **L'exception porte sur le couple motif × dépôt** — décision de Pierroons du
+# 02/12/2026. Écarter le motif seul ne protégerait plus rien : les autres dépôts
+# sont publics eux aussi, et ce nom n'a rien à y faire.
+#
+# ⚠️ Ce commentaire ne nomme aucun projet, et ce n'est pas une pudeur : le motif
+# qui a motivé ce mécanisme est l'un de ceux que l'audit protège ici. Le nommer
+# dans ce dépôt-ci ferait rougir l'audit sur son propre code — mesuré, à l'écriture.
+#
+# Format : <motif, tel quel dans le fichier de motifs> TAB <dépôt> TAB <raison>
+# Le fichier vit dans le dépôt AUDITÉ, comme l'allowlist : chaque dépôt porte ses
+# exceptions sous les yeux de qui le relit, et un fichier recopié ailleurs
+# n'ouvre rien puisque son dépôt ne correspondra plus.
+#
+# ⚠️ Trois gardes, parce qu'une exception est un trou qu'on ouvre exprès :
+#   — une ligne sans dépôt ou sans raison est REFUSÉE, jamais ignorée en silence ;
+#   — rien n'est écarté si le dépôt audité n'a pas pu être dérivé ;
+#   — les exceptions actives sont ANNONCÉES avant le premier étage. Un audit qui
+#     écarte un motif sans le dire rend un vert dont personne ne sait la portée.
+MOTIFS_ECARTES=()
+if [ -f "$MOTIFS_EXCLUS" ]; then
+  MAL_FORMEES=()
+  while IFS=$'\t' read -r motif depot raison; do
+    [ -z "${motif:-}" ] && continue
+    case "$motif" in \#*) continue ;; esac
+    if [ -z "${depot:-}" ] || [ -z "${raison:-}" ]; then
+      MAL_FORMEES+=("$motif")
+      continue
+    fi
+    if [ -n "$DEPOT" ] && [ "$depot" = "$DEPOT" ]; then
+      MOTIFS_ECARTES+=("$motif	$raison")
+    fi
+  done < <(grep -vE '^\s*(#|$)' "$MOTIFS_EXCLUS")
+  if [ ${#MAL_FORMEES[@]} -ne 0 ]; then
+    red "✗ ${#MAL_FORMEES[@]} exclusion(s) de motif sans dépôt ni raison dans $MOTIFS_EXCLUS"
+    for m in "${MAL_FORMEES[@]}"; do printf '    « %s »\n' "$m"; done
+    echo
+    echo "  Format attendu : <motif> TAB <dépôt> TAB <raison>"
+    echo "  Une exclusion qui ne dit ni où ni pourquoi est un trou sans trace."
+    exit 2
+  fi
+fi
+if [ ${#MOTIFS_ECARTES[@]} -ne 0 ]; then
+  GARDES=()
+  for m in "${MOTIFS[@]}"; do
+    ecarte=0
+    for e in "${MOTIFS_ECARTES[@]}"; do
+      if [ "$m" = "${e%%	*}" ]; then ecarte=1; break; fi
+    done
+    [ "$ecarte" = "0" ] && GARDES+=("$m")
+  done
+  MOTIFS=("${GARDES[@]:-}")
+  if [ ${#MOTIFS[@]} -eq 0 ] || [ -z "${MOTIFS[0]}" ]; then
+    red "✗ les exclusions de $MOTIFS_EXCLUS ne laissent aucun motif pour $DEPOT"
+    echo "  Un audit sans motif ne mesure rien : il rendrait propre n'importe quoi."
+    exit 2
+  fi
+fi
+
 # ── Allowlist : chemins écartés du grep de contenu ──────────────────────────
 EXCLUDES=()
 if [ -f "$ALLOWLIST" ]; then
@@ -389,7 +465,7 @@ messages_hors_acceptes() {
 # chiffres dans un commentaire ou une raison y cite ce qui a été trouvé. Un
 # motif à bornes ne voit pas un code postal noyé dans un nombre plus long ;
 # ce contrôle-ci, si. Le premier champ — chemin, empreinte — n'est pas lu.
-FICHIERS_AUDIT=(scripts/opsec-allowlist.txt scripts/opsec-historique-accepte.txt)
+FICHIERS_AUDIT=(scripts/opsec-allowlist.txt scripts/opsec-historique-accepte.txt scripts/opsec-motifs-exclus.txt)
 CHIFFRES=$'(^[[:space:]]*#|\t).*[0-9]{5}'
 
 # Une valeur qui porte un chemin absolu ou des coordonnées est une fuite quoi
@@ -474,6 +550,11 @@ elif [ "$MODE" = "worktree" ]; then
 else
   echo "▸ Audit OPSEC — ${#MOTIFS[@]} motifs, ${#EXCLUDES[@]} exclusions"
 fi
+# Une exception se lit avant le premier étage, avec sa raison : c'est elle qui
+# borne la portée du vert que les étages vont rendre.
+for e in "${MOTIFS_ECARTES[@]:-}"; do
+  [ -n "$e" ] && printf '▸ motif écarté pour %s : « %s » — %s\n' "$DEPOT" "${e%%	*}" "${e#*	}"
+done
 echo
 
 # ── Périmètre vide : à dire une fois, avant les étages ──────────────────────
@@ -989,13 +1070,9 @@ fi
 if [ "$PAR_CIBLES" = "0" ]; then
   echo
   echo "7. Surfaces de la forge (releases, description, topics)"
-  # Ne dériver un dépôt QUE d'une URL github.com. Sans ce test, un remote local
-  # produisait un « dépôt » qui est un chemin disque, et les appels échouaient.
-  ORIG=$(git -C "$ROOT" remote get-url origin 2>/dev/null || true)
-  case "$ORIG" in
-    *github.com[:/]*) DEPOT=$(printf '%s' "$ORIG" | sed -E 's#^.*github\.com[:/]##; s#\.git$##') ;;
-    *) DEPOT="" ;;
-  esac
+  # `$DEPOT` est dérivé tout en haut depuis le 02/12/2026 : les exclusions de
+  # motifs en ont besoin avant les étages, et deux dérivations du même nom
+  # auraient fini par divergir.
   if ! command -v gh >/dev/null 2>&1; then
     note "gh absent — surfaces de la forge NON contrôlées"
     SANS_OBJET=1

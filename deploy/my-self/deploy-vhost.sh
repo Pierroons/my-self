@@ -80,6 +80,20 @@ gabarits_restants() {
     grep -nE '[A-Za-z0-9-]+\.example\.org|your-instance\.example|example\.com' "$1" || true
 }
 
+# Les workers nginx plus vieux que le geste, en deux comptes : « actifs en_arret ».
+# $1 = âge limite en secondes ; l'entrée est la sortie de `ps -eo etimes,args`.
+#
+# 🔑 **Seul un worker ACTIF plus vieux que le geste dit que la configuration n'est pas appliquée** :
+# un rechargement refusé laisse les anciens workers servir. Un worker « is shutting down » vient
+# d'un rechargement RÉUSSI, le sien ou un antérieur, et ne fait plus que finir ses connexions
+# ouvertes. Compté comme actif, il fait conclure à tort à une configuration non appliquée et
+# proposer un redémarrage, qui couperait les connexions de tous les sites : mesuré le 02/12/2026
+# avec un worker en arrêt depuis le 25/11.
+workers_vieux() {
+    awk -v l="$1" '/nginx: worker process/ && $1 > l { if (/is shutting down/) a++; else v++ }
+        END { print v+0, a+0 }'
+}
+
 # ── La pose ─────────────────────────────────────────────────────────────────────────────────────
 
 main() {
@@ -241,14 +255,14 @@ main() {
     # « le fichier est posé » de « la configuration est active » — la classe que le chantier
     # MEM-1011-0950 laisse ouverte pour les déploiements de ce dépôt.
     sleep 2
-    local limite ages total vieux
+    local limite workers total vieux en_arret
     limite=$(( $(date +%s) - pose + 10 ))
-    ages=$(ssh "$ssh_alias" "ps -eo etimes,args | grep '[n]ginx: worker' | awk '{ print \$1 }'")
-    [ -n "$ages" ] || { echo "❌ aucun worker nginx ne tourne — le service est à terre."; return 1; }
-    total=$(printf '%s\n' "$ages" | grep -c .)
-    vieux=$(printf '%s\n' "$ages" | awk -v l="$limite" '$1 > l { n++ } END { print n+0 }')
+    workers=$(ssh "$ssh_alias" "ps -eo etimes,args | grep '[n]ginx: worker'")
+    total=$(printf '%s\n' "$workers" | grep -c 'nginx: worker process$' || true)
+    [ "$total" != 0 ] || { echo "❌ aucun worker nginx actif — le service est à terre."; return 1; }
+    read -r vieux en_arret <<< "$(printf '%s\n' "$workers" | workers_vieux "$limite")"
     if [ "$vieux" != 0 ]; then
-        echo "❌ $vieux worker(s) sur $total sont plus vieux que le geste ($limite s) :"
+        echo "❌ $vieux worker(s) actif(s) sur $total sont plus vieux que le geste ($limite s) :"
         echo "   LE FICHIER EST POSÉ MAIS LA CONFIGURATION N'EST PAS APPLIQUÉE."
         ssh "$ssh_alias" "grep -i emerg /var/log/nginx/error.log | tail -3 || tail -3 /var/log/nginx/error.log" | sed 's/^/     /'
         echo "   Reprendre par un redémarrage :"
@@ -257,7 +271,11 @@ main() {
         echo "     ssh -t $ssh_alias 'sudo cp -a $SAUVEGARDES/$(basename "$reel").$suffixe $reel && sudo systemctl restart nginx'"
         return 1
     fi
-    echo "   ✓ les $total worker(s) ont tous moins de $limite s : la configuration posée est celle qui sert"
+    if [ "$en_arret" != 0 ]; then
+        echo "   ⓘ $en_arret worker(s) en arrêt, d'un rechargement antérieur, finissent leurs connexions ouvertes"
+        echo "     sur l'ancienne configuration : les nouvelles connexions n'y vont plus."
+    fi
+    echo "   ✓ les $total worker(s) actifs ont tous moins de $limite s : la configuration posée est celle qui sert"
 
     echo "▸ 10. Mesures à l'arrivée"
     ssh "$ssh_alias" "set -e

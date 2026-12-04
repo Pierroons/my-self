@@ -494,6 +494,37 @@ jobs:
                  exit 1; }
           echo "✓ le banc rougit, et il rougit SUR LA CLÉ CHANGÉE"
 
+      # Le poseur des vhosts de my-self (deploy/my-self/deploy-vhost.sh) n'était éprouvé par aucune
+      # étape. Son étape 9 juge si la configuration posée est celle qui sert, en comptant les workers
+      # nginx plus vieux que le geste : le 02/12/2026, un worker en arrêt depuis le 25/11 y a compté
+      # comme actif, et le poseur a proposé un redémarrage qui aurait coupé tous les sites.
+      - name: Garde-fou — le poseur de vhost de my-self juge ce qu'il pose, et ce qui sert
+        run: |
+          sortie=$(bash deploy/my-self/tests/test_pose_vhost.sh)
+          echo "$sortie"
+          echo "$sortie" | grep -qF '✅ 22/22 — le poseur refuse' \
+            || { echo "::error::le banc du poseur de my-self n'a pas joué ses 22 cas"; exit 1; }
+
+      - name: Canari — le poseur de my-self rougit quand un worker en arrêt repasse pour actif
+        run: |
+          # @plante
+          # L'ancien comptage, planté dans une COPIE du poseur que le banc prend par POSEUR : le dépôt
+          # n'est pas modifié. La copie emporte lib-zones.sh, que le poseur charge par un chemin
+          # relatif au sien. Le défaut planté reste de l'awk valide : un banc qui ne démarre pas
+          # rougirait aussi, pour une autre raison.
+          mkdir -p /tmp/canari-poseur/deploy/my-self /tmp/canari-poseur/deploy/ctf-s2
+          cp deploy/ctf-s2/lib-zones.sh /tmp/canari-poseur/deploy/ctf-s2/
+          sed 's#if (/is shutting down/) a++#if (0) a++#' deploy/my-self/deploy-vhost.sh \
+            > /tmp/canari-poseur/deploy/my-self/deploy-vhost.sh
+          grep -qF 'if (0) a++' /tmp/canari-poseur/deploy/my-self/deploy-vhost.sh \
+            || { echo "::error::la plantation n'a rien changé — ce canari ne prouve rien"; exit 1; }
+          if sortie=$(POSEUR=/tmp/canari-poseur/deploy/my-self/deploy-vhost.sh bash deploy/my-self/tests/test_pose_vhost.sh 2>&1); then
+            echo "$sortie"; echo "::error::le banc reste VERT alors qu'un worker en arrêt compte comme actif"; exit 1
+          fi
+          echo "$sortie" | grep -qF "✗ un worker en arrêt d'un rechargement antérieur n'est pas compté actif" \
+            || { echo "$sortie"; echo "::error::le banc a rougi, mais PAS sur le worker en arrêt"; exit 1; }
+          echo "✓ le banc rougit, et il rougit SUR LE WORKER EN ARRÊT"
+
       # Les freins du lab se posent route par route, dans le vhost : une route
       # oubliée n'a ni file ni refus d'origine, et rien ne le dit. Ce banc sert le
       # gabarit par un nginx jetable et lit au journal ce que nginx a fait de chaque
@@ -590,6 +621,48 @@ jobs:
             $D/tests/sanity_etat.php '❌ un chemin de session devient {session_dir}'
           canari $D/tools/cleanup_demo_sessions.sh "    /*/demo-sessions) ;;" "    /*/demo-sessions|demo-sessions) ;;" \
             $D/tests/sanity_etat.php '❌ la purge refuse un chemin relatif, en 2'
+
+      # Un flux d'événements refusé — 429 du frein (un flux à la fois par réseau), 404 d'une
+      # session échue — n'est jamais rouvert par le navigateur : la page de la démo le relance
+      # elle-même, un nombre borné de fois (frontend/js/sse-relance.js).
+      - name: Garde-fou — la démo bi-self relance un flux d'événements refusé
+        run: |
+          # @plante
+          sortie=$(node demo/bi-self-duo/tests/sanity_sse_relance.js) || { echo "$sortie"; exit 1; }
+          echo "$sortie"
+          echo "$sortie" | grep -qE '^OK — 15/15 ' \
+            || { echo "::error::le banc de la relance du flux n'a pas joué ses 15 cas"; exit 1; }
+          canari() {  # canari <fichier> <avant> <après> <ligne rouge attendue>
+            F="$1"; cp "$F" /tmp/relance.intact; avant=$(md5sum "$F" | cut -d" " -f1)
+            python3 -c 'import sys; f,a,b=sys.argv[1:4]; s=open(f).read(); n=s.count(a); sys.exit("motif trouvé %d fois" % n) if n != 1 else open(f,"w").write(s.replace(a,b))' "$F" "$2" "$3" \
+              || { echo "::error::canari non planté dans $F"; exit 1; }
+            if sortie=$(node demo/bi-self-duo/tests/sanity_sse_relance.js 2>&1); then
+              cp /tmp/relance.intact "$F"; echo "::error::le banc reste VERT sans le correctif"; exit 1
+            fi
+            cp /tmp/relance.intact "$F"
+            echo "$sortie" | grep -qF "❌ $4" || { echo "$sortie"; echo "::error::rouge, mais pas sur « $4 »"; exit 1; }
+            [ "$(md5sum "$F" | cut -d" " -f1)" = "$avant" ] || { echo "::error::$F non restauré"; exit 1; }
+            echo "✓ le banc rougit sur « $4 »"
+          }
+          J=demo/bi-self-duo/frontend/js/sse-relance.js
+          canari $J '      attendre(() => { if (etat.eventSource === es) connecter(); }, DELAIS_MS[n]);' '' \
+            'un flux refusé est relancé après 2 s'
+          canari $J '      if (n >= DELAIS_MS.length) {' '      if (false) {' \
+            'après cinq essais refusés, la page cesse et dit de recharger'
+          canari $J '      if (es.readyState !== FERME) {' '      if (false) {' \
+            'une coupure en cours de route est laissée au navigateur'
+          canari $J '      if (etat.eventSource !== es) return;' '' 'un flux déjà remplacé ne relance rien'
+          canari $J 'attendre(() => { if (etat.eventSource === es) connecter(); }' 'attendre(() => { connecter(); }' \
+            "une échéance dont le flux a été remplacé n'ouvre rien"
+          canari $J "    es.addEventListener('open', () => { etat.sseEssais = 0; });" '' \
+            'une ouverture remet le compteur à zéro'
+          canari $J '      es.close();' '' 'la fin de session annoncée par le serveur ferme le flux sans relance'
+          canari demo/bi-self-duo/frontend/moderate.html '<script src="/js/sse-relance.js"></script>' '' \
+            "moderate.html charge sse-relance.js avant son script, et son connectSSE() l'appelle"
+          canari $J "        dire('disconnected — reload the page', false);" "        dire('disconnected — reload the page', true);" \
+            "l'abandon éteint l'indicateur de la page"
+          canari demo/bi-self-duo/frontend/moderate.html ', !actif);' ', false);' \
+            "moderate.html éteint son indicateur quand le flux s'arrête"
 
       - name: Garde-fou — ce que le déploiement de l'arbre emporte
         run: bash deploy/my-self/tests/test_deploy.sh

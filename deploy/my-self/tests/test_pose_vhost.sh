@@ -117,6 +117,20 @@ sed 's/rate=10r\/s/rate=3r\/s/' "$T/candidat" > "$T/autre-debit"
 verifie "un débit changé à clé constante n'exige pas de redémarrage" \
     "" "$(zones_a_cle_changee "$T/autre-debit" "$T/candidat")"
 
+echo "▸ 6. Après le geste : un worker en ARRÊT n'est pas une configuration refusée"
+printf '   12 nginx: worker process\n   12 nginx: worker process\n' > "$T/ps-neufs"
+verifie "des workers tous plus jeunes que le geste : rien à signaler" \
+    "0 0" "$(workers_vieux 60 < "$T/ps-neufs")"
+printf '  900 nginx: worker process\n   12 nginx: worker process\n' > "$T/ps-refuse"
+verifie "un worker ACTIF plus vieux que le geste se voit : le rechargement a été refusé" \
+    "1 0" "$(workers_vieux 60 < "$T/ps-refuse")"
+printf '604800 nginx: worker process is shutting down\n   12 nginx: worker process\n' > "$T/ps-en-arret"
+verifie "un worker en arrêt d'un rechargement antérieur n'est pas compté actif — le cas du 02/12/2026" \
+    "0 1" "$(workers_vieux 60 < "$T/ps-en-arret")"
+printf '  900 nginx: worker process\n604800 nginx: worker process is shutting down\n' > "$T/ps-mixte"
+verifie "un refus et un worker en arrêt ensemble restent distingués" \
+    "1 1" "$(workers_vieux 60 < "$T/ps-mixte")"
+
 echo
 if [ "$KO" = 0 ]; then
     echo "✅ $OK/$OK — le poseur refuse les quatre cas qui cassent sans le dire"
