@@ -942,7 +942,7 @@ ailleurs_non_inscrites() {  # sur la sortie : empreinte<TAB>commande, pour chaqu
       done
 }
 etat_cle() {
-  local ailleurs
+  local ailleurs n
   [ -n "$REP_SHELL" ] || { RAISON="le choix du shell d'amorçage n'est pas fait (SHELL_AMORCAGE=ferme|ouvert)"; return 1; }
   cle_voulue || { RAISON="$(sans_couleur < "$TMP/ak.bilan")"; return 2; }
   # Le juge relit le fichier comme le geste le relira : une ligne illisible gardée
@@ -961,7 +961,13 @@ etat_cle() {
   if [ -n "$ailleurs" ]; then
     RAISON="clé(s) bornée(s) sur une autre commande que le secours : $(cut -f2 <<<"$ailleurs" | paste -sd, -)"; return 1
   fi
-  RAISON="shell d'amorçage $( [ "$REP_SHELL" = ferme ] && echo FERMÉ || echo 'LAISSÉ OUVERT (choix inscrit)')"
+  if [ "$REP_SHELL" = ferme ]; then
+    n="$(bash "$HERE/cle-amorcage.sh" bornees-ailleurs "$TMP/ak.voulu" "$SR_OPTS" 2>/dev/null | grep -c . || true)"
+    RAISON="shell d'amorçage FERMÉ"
+    [ "${n:-0}" = 0 ] || RAISON="$RAISON, sauf $n clé(s) bornée(s) sur une autre commande et gardée(s) par choix inscrit"
+  else
+    RAISON="shell d'amorçage LAISSÉ OUVERT (choix inscrit)"
+  fi
   return 0
 }
 faire_cle() {
@@ -1327,17 +1333,23 @@ juge_image() {
     grep -q -- "$m" <<<"$contenu" || manquent="$manquent $m"
   done
   [ -z "$manquent" ] || { RAISON="pièces absentes de l'image :$manquent — NE PAS redémarrer avant de comprendre"; return 1; }
-  SKG="$S" CRYPTTAB="$CT" FW="$RACINE/boot/firmware" AK="$AK" SELFRECOVER_GARDE_JUGE=oui \
+  SKG="$S" CRYPTTAB="$CT" FW="$RACINE/boot/firmware" AK="$AK" ITC="$ITC" SELFRECOVER_GARDE_JUGE=oui \
     SELFRECOVER_JUGE_OUTILS="$HERE" sh "$HERE/initramfs-post-update-verifie-selfrecover" "$v" "$img" \
     > "$TMP/garde.txt" 2>&1 || rc=$?
   case "$rc" in
     0) return 0 ;;
     3) RAISON="NON JUGÉE : le garde-fou n'a pas pu la comparer au disque — $(grep 'NON VERIFIE' "$TMP/garde.txt" \
-         | sed 's/^ *//' | paste -sd' ' | cut -c1-500)" ;;
+         | sed 's/^ *//' | paste -sd' ' | cut -c1-500)"
+       return 3 ;;
     *) RAISON="le garde-fou la refuse — $(awk '/Image concernee/ { f = 1; next } /Le keyscript est actif/ { f = 0 } f && NF' "$TMP/garde.txt" \
          | sed 's/^ *//' | paste -sd' ' | cut -c1-500)" ;;
   esac
   return 1
+}
+rootdelay_manque() {
+  porteur_rootdelay
+  [ "$DROPBEAR" = oui ] && [ "$PORTEUR" = rpi ] \
+    && ! grep -qw "rootdelay=$ROOTDELAY" "$RACINE/boot/firmware/cmdline.txt"
 }
 etat_image() {
   local v reste=""
@@ -1347,9 +1359,7 @@ etat_image() {
   done
   # Parcours RPi : le rootdelay se mesure À L'ARRIVÉE, dans le fichier que
   # l'amorceur lit réellement — pas dans celui qu'on a écrit.
-  porteur_rootdelay
-  if [ "$DROPBEAR" = oui ] && [ "$PORTEUR" = rpi ] \
-     && ! grep -qw "rootdelay=$ROOTDELAY" "$RACINE/boot/firmware/cmdline.txt"; then
+  if rootdelay_manque; then
     reste="$reste ; rootdelay=$ROOTDELAY absent de /boot/firmware/cmdline.txt après régénération. NE REDÉMARRE PAS :
      dropbear peut démarrer avant que le réseau soit levé, seule voie d'entrée sans écran."
   fi
@@ -1357,8 +1367,17 @@ etat_image() {
   RAISON="${reste# ; }"; return 1
 }
 faire_image() {
-  local v img aregen="" n
-  for v in $VERSIONS; do RAISON=""; juge_image "$v" || aregen="$aregen $v"; done
+  local v img img_avant aregen="" nonjugees="" n rc
+  for v in $VERSIONS; do
+    RAISON=""; rc=0; juge_image "$v" || rc=$?
+    case "$rc" in 0) ;; 3) nonjugees="$nonjugees $v" ;; *) aregen="$aregen $v" ;; esac
+  done
+  # Une image que le garde-fou n'a pas pu comparer au disque ne se juge pas mieux une
+  # fois régénérée : la cause est l'outil qui manque, pas l'image.
+  if [ -z "$aregen" ] && [ -n "$nonjugees" ] && ! rootdelay_manque; then
+    LAISSE="image(s) NON JUGÉE(S) :$nonjugees — le garde-fou n'a pas pu les comparer au disque (voir sa sortie : un outil manque, ou l'image ne s'extrait pas) ; les régénérer n'y changerait rien"
+    return 0
+  fi
   [ -n "$aregen" ] || aregen=" $KR"
   # Du noyau le plus récent au plus ancien : sur un Raspberry Pi, raspi-firmware copie
   # l'image la plus récente vers la partition d'amorçage après CHAQUE régénération.
@@ -1379,12 +1398,18 @@ faire_image() {
   ok "FILET : image(s) sauvegardée(s) dans ${FILETS#"$RACINE"}/ (hors du chemin de l'amorceur)"
   confirm "Lancer update-initramfs pour le(s) noyau(x)$aregen maintenant ?"
   for v in $aregen; do
-    # Un refus du garde-fou fait échouer update-initramfs, l'image déjà en place :
-    # le verdict le dira (INCOMPLET), avec ce que le garde-fou a vu.
+    # Un refus du garde-fou fait échouer update-initramfs, l'image déjà en place : le
+    # verdict le dira (INCOMPLET), avec ce que le garde-fou a vu. L'état des entrées
+    # s'inscrit donc dès que l'image est réécrite (un autre fichier en place), refusée ou
+    # non ; une régénération qui échoue avant de l'écrire laisse l'image d'avant, et rien
+    # ne s'inscrit.
+    img="$RACINE/boot/initrd.img-$v"
+    img_avant="$(stat -c '%i:%Z:%s' "$img" 2>/dev/null || true)"
     if ! update-initramfs -u -k "$v"; then
       warn "update-initramfs -k $v a échoué — le garde-fou l'a peut-être refusée : voir ci-dessus."
     fi
-    ENTREES_A_LA_GENERATION[$v]="$(contenu_entrees)"
+    [ "$(stat -c '%i:%Z:%s' "$img" 2>/dev/null || true)" = "$img_avant" ] \
+      || ENTREES_A_LA_GENERATION[$v]="$(contenu_entrees)"
   done
 }
 

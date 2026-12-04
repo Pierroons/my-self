@@ -1267,24 +1267,29 @@ sur un travail incomplet. Mettre à jour une machine demandait des gestes recons
   dont le noyau a ses modules sont régénérés et jugés un par un (`-k <version>`), du plus récent au plus ancien,
   après une copie de chaque image. Le contrôle déclarait absentes des pièces présentes (`grep -q` en bout de tube
   sous `pipefail`), et vérifiait l'image du noyau en marche quand `update-initramfs -u` régénérait la plus récente.
-  Une image dont une entrée a changé pendant le passage — le port de dropbear, `IP=`, les modules — est
-  régénérée, quelle que soit sa date : une horloge reculée laissait sinon l'ancien port dans l'image.
+  Le port de dropbear et `IP=` se comparent entre l'image et le disque par leur contenu (`dropbear.conf`,
+  `initramfs.conf`, `conf.d/`) : une horloge reculée laissait sinon l'ancien port dans l'image, même après un
+  passage interrompu. Une image dont une autre entrée a changé pendant le passage est régénérée, quelle que soit
+  sa date.
 - **Le garde-fou post-update en dit plus**, et `install.sh` le consulte comme juge, sans qu'il écrive l'empreinte :
   le contenu de chaque pièce embarquée est comparé au disque, l'`authorized_keys` embarqué est relu comme le serveur
   SSH le lira, un keyscript à deux `--format` est refusé, et un autre crochet de déverrouillage présent dans l'image
   est signalé. Le juge est le garde-fou du dépôt, avec ses outils : celui qu'une version antérieure a posé ignore le
   mode juge, et `--verifier` lui faisait réécrire l'empreinte qui témoigne d'une altération de `/boot`. Une image
-  qu'il n'a pas pu comparer (elle ne s'extrait pas, un outil manque) est dite NON JUGÉE, et l'installation reste
-  INCOMPLÈTE. Un `authorized_keys` vide sur le disque comme dans l'image — un poste où `dropbear-initramfs` est
-  installé sans clé — est concordant ; une image qui embarque dropbear sans la clé du disque est refusée.
+  qu'il n'a pas pu comparer (elle ne s'extrait pas, un outil manque) est dite NON JUGÉE : l'installation reste
+  INCOMPLÈTE, sans régénérer une image que la régénération ne ferait pas juger. La clé du disque se compose comme
+  le crochet de `dropbear-initramfs` la compose (`authorized_keys`, sinon les `id_*.pub`) ; un `authorized_keys`
+  présent se relit toujours, et seul un poste sans clé embarque un fichier vide concordant. Une image qui embarque
+  dropbear sans la clé du disque est refusée.
   `cle-amorcage.sh` perd son verbe `borner`, qui n'avait plus d'appelant.
 - **Une sauvegarde d'en-tête périmée se voit à ses sels.** Chaque slot de la copie est comparé au disque par son
   sel, en LUKS2 comme en LUKS1, et le refus nomme le slot changé, retiré ou ajouté. Mesuré sur `cryptsetup` 2.7.5 :
   le compte des slots ne voit pas un changement de phrase, et le champ `Epoch` signale des changements sans danger
   et n'existe pas en LUKS1. Le support d'une copie est refusé s'il est la partition d'amorçage, le disque du volume,
-  un descendant d'un volume chiffré de la machine (chaque volume de la crypttab, comparé par son nom noyau : un
-  volume LUKS sur LVM se reconnaît), un support sans disque parmi ses ascendants (une image montée en boucle), ou un
-  support que `findmnt` et `lsblk` ne rapportent à aucun disque. Le volume secondaire a son propre contrôle
+  un descendant d'un volume chiffré de la machine (chaque volume que la crypttab ouvre — un disque `noauto` à sa
+  propre phrase n'en est pas —, comparé par son nom noyau : un volume LUKS sur LVM se reconnaît), ou un support que
+  `findmnt` et `lsblk` ne rapportent à aucun disque. Une boucle se juge par le support du fichier qui la porte ; un
+  disque optique vaut un disque. Le volume secondaire a son propre contrôle
   (`ENTETE_SAUVEGARDE_DONNEES`), jugé avant son premier slot. Après l'ajout d'un slot, une copie devenue périmée
   laisse l'installation INCOMPLÈTE sans rien arrêter. `J_ACCEPTE_SANS_SAUVEGARDE=oui` s'inscrit au journal pour
   chaque volume qui reçoit un slot sous lui.
@@ -1294,7 +1299,7 @@ sur un travail incomplet. Mettre à jour une machine demandait des gestes recons
 - **`verifie-slots.sh`, neuf**, dit si la phrase Recover ouvre aujourd'hui chaque volume enrôlé de la crypttab
   (`--eprouve`) et quel secret ouvre quel slot (`--inventaire`), sans rien ouvrir ni écrire. Une phrase fausse doit
   être refusée sur chaque volume ; un outil en échec rend « épreuve impossible », jamais « refusée ». Un volume
-  inscrit au marqueur sans ligne dans la crypttab est nommé « non visité ». La table des formats est celle qui
+  inscrit au marqueur qu'aucune ligne lisible de la crypttab ne désigne est nommé « non visité ». La table des formats est celle qui
   accompagne l'outil : celle d'une version antérieure ne connaît pas ses verbes. TERMINÉ dit un slot prouvé le jour
   de son enrôlement ; l'écran final renvoie à cet outil avant le redémarrage.
 - **`quorum-rnd/` (R&D, non activé)** trouve le script d'ajout de slot du module, efface la clé maîtresse à toute
@@ -1309,11 +1314,12 @@ sur un travail incomplet. Mettre à jour une machine demandait des gestes recons
   pour le garde-fou, et ses commandes de `rootdelay` se rejouent sans le doubler. Le whitepaper dit le TPM étudié en
   novembre 2026 et mis de côté.
 
-Bancs : `tests/test_installe_idempotent.sh` (neuf, 206 cas, sans root sur une racine factice), `test_verifie_slots.sh`
-(neuf, 22), `test_quorum_rnd.sh` (neuf, 12) ; `test_garde_fou_image_chargee.sh` 35, `test_format_slot.sh` 44,
-`test_cle_amorcage.sh` 48, `test_sauvegardes.sh` 29, `test_secours_sans_shell.sh` 31, `test_label_derivation.sh` 4.
+Bancs : `tests/test_installe_idempotent.sh` (neuf, 211 cas, sans root sur une racine factice), `test_verifie_slots.sh`
+(neuf, 22), `test_quorum_rnd.sh` (neuf, 12) ; `test_garde_fou_image_chargee.sh` 42, `test_format_slot.sh` 44,
+`test_cle_amorcage.sh` 48, `test_sauvegardes.sh` 34, `test_secours_sans_shell.sh` 31, `test_label_derivation.sh` 4.
 Leurs doublures suivent les paquets de Debian 13 : le crochet de `dropbear-initramfs` embarque toujours
-`authorized_keys`, vide sans clé, et `raspi-firmware` recopie l'image sans garder sa date. Chaque correctif a son cas
+`authorized_keys` — composé des `id_*.pub` sans ce fichier, vide sans clé — et `dropbear.conf`, `mkinitramfs` copie
+`initramfs.conf` et `conf.d/`, et `raspi-firmware` recopie l'image sans garder sa date. Chaque correctif a son cas
 vu rouge sur le code d'avant. La CI joue les trois bancs neufs à chaque envoi, avec cinq canaris : trois pour
 l'idempotence (un slot ajouté à chaque relance, TERMINÉ sur un travail incomplet, une pièce retouchée écrasée), un
 pour la contre-épreuve de `verifie-slots.sh`, un pour la clé maîtresse du quorum.
@@ -1322,8 +1328,9 @@ pour la contre-épreuve de `verifie-slots.sh`, un pour la clé maîtresse du quo
 machine, `install.sh --verifier` d'abord, la sauvegarde d'en-tête refaite avant. Qu'une copie soit hors du bâtiment
 reste un geste humain. `--verifier` ne montre pas l'avertissement du crochet concurrent, que seule une régénération
 affiche. Pour juger une image, `install.sh` l'extrait de `/boot` en root, y compris sous `--verifier` ; `cpio`
-refuse d'écrire à travers un lien, sans essai contre une archive forgée. Le port de dropbear, `IP=` et les modules
-embarqués ne sont pas comparés au disque : une retouche à la main sous une horloge reculée peut y échapper. Un
+refuse d'écrire à travers un lien, sans essai contre une archive forgée. Les modules et le message d'amorçage
+embarqués ne se comparent qu'à leur date : une retouche à la main, ou un passage interrompu avant la régénération,
+sous une horloge reculée, peut y échapper. Un
 commentaire en fin de ligne qui cite l'autre format rend le keyscript ambigu, et il est refusé.
 
 ## [SelfDataGuard v0.10.0] — 30 novembre 2026

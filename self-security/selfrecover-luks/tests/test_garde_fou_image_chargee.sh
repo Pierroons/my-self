@@ -123,13 +123,13 @@ printf 'cryptroot UUID=banc none luks,keyscript=/etc/selfkeyguard/selfrecover-ke
 # L'authorized_keys du disque est celui du banc, jamais celui du poste.
 lancer() {  # lancer <image-generee> — les variables de décor viennent de l'appelant
   PATH="$BANC/bin:$PATH" \
-  SKG="$BANC/skg" CRYPTTAB="$BANC/crypttab" FW="$BANC/firmware" AK="$BANC/authorized_keys" \
+  SKG="$BANC/skg" CRYPTTAB="$BANC/crypttab" FW="$BANC/firmware" AK="$BANC/authorized_keys" ITC="$BANC/itc" \
     "$GARDE" "$VER" "$1"
 }
 # Le même, consulté comme juge par install.sh ; JUGE_OUTILS : le répertoire des outils.
 lancer_juge() {  # lancer_juge <image-generee>
   PATH="$BANC/bin:$PATH" \
-  SKG="$BANC/skg" CRYPTTAB="$BANC/crypttab" FW="$BANC/firmware" AK="$BANC/authorized_keys" \
+  SKG="$BANC/skg" CRYPTTAB="$BANC/crypttab" FW="$BANC/firmware" AK="$BANC/authorized_keys" ITC="$BANC/itc" \
   SELFRECOVER_GARDE_JUGE=oui SELFRECOVER_JUGE_OUTILS="${JUGE_OUTILS:-}" \
     "$GARDE" "$VER" "$1"
 }
@@ -282,6 +282,10 @@ case "${BANC_AK_IMAGE:-}" in
   vide) mkdir -p "$racine/root-x/.ssh"; : > "$racine/root-x/.ssh/authorized_keys" ;;
   *) mkdir -p "$racine/root-x/.ssh"; cp "$BANC_AK_IMAGE" "$racine/root-x/.ssh/authorized_keys" ;;
 esac
+# BANC_DBCONF_IMAGE=<fichier> : le dropbear.conf embarqué ; BANC_ITC_IMAGE=<dossier> : ce
+# que mkinitramfs copie dans conf/ (initramfs.conf, conf.d/).
+if [ -n "${BANC_DBCONF_IMAGE:-}" ]; then mkdir -p "$racine/etc/dropbear"; cp "$BANC_DBCONF_IMAGE" "$racine/etc/dropbear/dropbear.conf"; fi
+if [ -n "${BANC_ITC_IMAGE:-}" ]; then mkdir -p "$racine/conf"; cp -r "$BANC_ITC_IMAGE"/. "$racine/conf/"; fi
 [ -z "${1##*sanscrypttab*}" ] && exit 0
 case "$1" in
   *sansligne*)
@@ -434,6 +438,48 @@ JUGE_OUTILS="$MODULE" verdict "⭐ juge : les outils du dépôt servent quand SK
 mv "$BANC/cle-amorcage.sh.ecarte" "$BANC/skg/cle-amorcage.sh"
 mv "$BANC/format-slot.sh.ecarte" "$BANC/skg/format-slot.sh"
 export BANC_DROPBEAR='' BANC_AK_IMAGE=''
+
+# La clé du disque se compose comme le crochet de dropbear-initramfs la compose :
+# authorized_keys s'il existe, sinon les id_*.pub de son dossier.
+rm -f "$BANC/authorized_keys"; cp "$BANC/k.pub" "$BANC/id_ed25519.pub"
+export BANC_DROPBEAR=1 BANC_AK_IMAGE="$BANC/k.pub"
+verdict "⭐ sans authorized_keys, la clé d'id_ed25519.pub embarquée : complet" VERT "complet" \
+  lancer "$GEN_AK"
+rm -f "$BANC/id_ed25519.pub"
+# Un authorized_keys présent se relit toujours : vidé, ou tout en commentaires,
+# personne n'entrerait au démarrage.
+: > "$BANC/authorized_keys"
+export BANC_AK_IMAGE=vide
+verdict "⭐ un serveur dont authorized_keys est vide, embarqué vide : refusé" ROUGE "ILLISIBLE" \
+  lancer "$GEN_AK"
+printf '# plus aucune clé\n' > "$BANC/authorized_keys"
+export BANC_AK_IMAGE="$BANC/authorized_keys"
+verdict "⭐ … tout en commentaires : refusé" ROUGE "ILLISIBLE" \
+  lancer "$GEN_AK"
+cp "$BANC/k.pub" "$BANC/authorized_keys"
+export BANC_AK_IMAGE="$BANC/k.pub"
+
+# Le port de dropbear et la ligne IP= : leurs fichiers, comparés par leur contenu.
+mkdir -p "$BANC/itc/conf.d" "$BANC/itc-image/conf.d"
+printf 'DROPBEAR_OPTIONS="-p 4748 -s -j -k -I 300"\n' > "$BANC/dropbear.conf"
+printf 'DROPBEAR_OPTIONS="-p 2222 -s -j -k -I 300"\n' > "$BANC/dropbear.conf.image"
+printf 'MODULES=most\nIP=192.0.2.10::192.0.2.1:255.255.255.0::eth0:off\n' > "$BANC/itc/initramfs.conf"
+cp "$BANC/itc/initramfs.conf" "$BANC/itc-image/initramfs.conf"
+export BANC_DBCONF_IMAGE="$BANC/dropbear.conf.image" BANC_ITC_IMAGE="$BANC/itc-image"
+verdict "⭐ dropbear.conf embarqué d'un autre port que le disque : image périmée" ROUGE "dropbear.conf" \
+  lancer "$GEN_AK"
+export BANC_DBCONF_IMAGE="$BANC/dropbear.conf"
+verdict "dropbear.conf et initramfs.conf identiques : complet" VERT "complet" \
+  lancer "$GEN_AK"
+printf 'MODULES=most\nIP=dhcp\n' > "$BANC/itc-image/initramfs.conf"
+verdict "⭐ initramfs.conf embarqué d'une autre ligne IP= : image périmée" ROUGE "initramfs.conf" \
+  lancer "$GEN_AK"
+cp "$BANC/itc/initramfs.conf" "$BANC/itc-image/initramfs.conf"
+printf 'IP=192.0.2.10\n' > "$BANC/itc/conf.d/reseau"; printf 'IP=dhcp\n' > "$BANC/itc-image/conf.d/reseau"
+verdict "⭐ un fichier de conf.d embarqué différent : image périmée" ROUGE "reseau" \
+  lancer "$GEN_AK"
+rm -f "$BANC/itc/conf.d/reseau" "$BANC/itc-image/conf.d/reseau" "$BANC/dropbear.conf"
+export BANC_DROPBEAR='' BANC_AK_IMAGE='' BANC_DBCONF_IMAGE='' BANC_ITC_IMAGE=''
 GEN_ILL="$BANC/boot/initrd.img-$VER.complete.illisible"
 : > "$GEN_ILL"
 verdict "image qui ne s'extrait pas : le crochet le dit, sans faire échouer la génération" VERT "SEL NON VERIFIE" \

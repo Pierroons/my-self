@@ -134,9 +134,11 @@ Chaque noyau sur lequel la machine peut démarrer — celui qui tourne, et chaqu
 `/root/selfrecover-filets/`, du noyau le plus récent au plus ancien. Le juge est le
 garde-fou du §11 tel que le dépôt le livre, consulté sans qu'il écrive rien : celui qu'une
 version antérieure a posé sur la machine ne connaît pas le mode juge. Une image qu'il n'a
-pas pu comparer au disque (elle ne s'extrait pas, un outil manque) est dite NON JUGÉE, et
-le verdict reste INCOMPLET. Une image dont une entrée a changé pendant le passage — le port
-de dropbear, `IP=`, les modules — est régénérée, quelle que soit sa date.
+pas pu comparer au disque (elle ne s'extrait pas, un outil manque) est dite NON JUGÉE : le
+verdict reste INCOMPLET, et elle n'est pas régénérée, puisque la cause est l'outil qui
+manque. Le port de dropbear et `IP=` se comparent entre l'image et le disque par leur
+contenu ; une image dont une autre entrée (les modules, le message) a changé pendant le
+passage est régénérée, quelle que soit sa date.
 
 ### Avant de te fier au système
 
@@ -314,9 +316,11 @@ Il vérifie ce qui est mesurable :
   d'avant rendrait l'ancienne phrase ;
 - son support est un disque qu'il sait nommer, et ce n'est ni une mémoire volatile, ni la
   partition d'amorçage (`/boot`, `/boot/efi`, `/boot/firmware`), ni le disque physique du
-  volume, ni un support qui descend d'un volume chiffré de la machine : chaque volume de la
-  crypttab, et ceux que `VOLUMES_LOCAUX` nomme. Un support qu'il ne sait pas rapporter à un
-  disque — une image montée en boucle, par exemple — est refusé.
+  volume, ni un support qui descend d'un volume chiffré de la machine : chaque volume que la
+  crypttab ouvre — un disque `noauto` ouvert par sa propre phrase n'en est pas —, et ceux
+  que `VOLUMES_LOCAUX` nomme. Une image montée en boucle se juge par le support du fichier
+  qui la porte. Un support qu'il ne sait rapporter ni à un disque ni à un disque optique est
+  refusé.
 
 `install.sh` le lance pour la racine, et pour le volume secondaire avec
 `ENTETE_SAUVEGARDE_DONNEES`, **avant l'ajout de leur slot** — le premier geste
@@ -576,13 +580,14 @@ chmod 0600 /etc/dropbear/initramfs/authorized_keys
 bash cle-amorcage.sh verifier /etc/dropbear/initramfs/authorized_keys
 
 # dropbear sur un port dédié : seule la ligne DROPBEAR_OPTIONS est la nôtre, le reste du
-# fichier se garde. Le port que la machine emploie déjà se garde aussi : relancé, ce bloc
-# ne la remet pas sur 2222.
+# fichier se garde. Le port que la machine emploie déjà se garde aussi — `-p 4748`,
+# `-p4748`, entre guillemets doubles ou simples, derrière `export` : relancé, ce bloc ne
+# la remet pas sur 2222.
 DB=/etc/dropbear/initramfs/dropbear.conf
-PORT="$(sed -n 's/^DROPBEAR_OPTIONS=.*-p \([^ "]*\).*/\1/p' "$DB" 2>/dev/null | tail -1)"
+PORT="$(sed -n "s/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}DROPBEAR_OPTIONS=.*-p[[:space:]]*\([^[:space:]\"']\{1,\}\).*/\2/p" "$DB" 2>/dev/null | tail -1)"
 PORT="${PORT:-2222}"
-if grep -q '^DROPBEAR_OPTIONS=' "$DB" 2>/dev/null; then
-  sed -i "s/^DROPBEAR_OPTIONS=.*/DROPBEAR_OPTIONS=\"-p $PORT -s -j -k -I 300\"/" "$DB"
+if grep -Eq '^[[:space:]]*(export[[:space:]]+)?DROPBEAR_OPTIONS=' "$DB" 2>/dev/null; then
+  sed -Ei "s/^[[:space:]]*(export[[:space:]]+)?DROPBEAR_OPTIONS=.*/DROPBEAR_OPTIONS=\"-p $PORT -s -j -k -I 300\"/" "$DB"
 else
   echo "DROPBEAR_OPTIONS=\"-p $PORT -s -j -k -I 300\"" >> "$DB"
 fi
@@ -883,10 +888,14 @@ Quand l'image s'extrait, il compare aussi le **contenu** de chaque pièce embarq
 dérivateur, keyscript, script de secours, `authorized_keys` d'amorçage — à celle du
 disque : une pièce présente mais d'une autre version dit une image à régénérer. Il relit
 l'`authorized_keys` embarqué comme le serveur SSH le lira (`cle-amorcage.sh verifier`) :
-illisible, la machine serait injoignable au démarrage. Vide sur le disque comme dans l'image
-— un poste où `dropbear-initramfs` est installé sans clé, et l'embarque vide —, il n'y a rien
-à relire ; une image qui embarque dropbear sans la clé que le disque porte est refusée. Sans
-`cle-amorcage.sh` dans `$SKG`, il dit « CLE D AMORCAGE NON VERIFIEE ». Il refuse un keyscript embarqué qui
+illisible, la machine serait injoignable au démarrage. La clé du disque est celle que le
+crochet de `dropbear-initramfs` compose : `authorized_keys` s'il existe, sinon les `id_*.pub`
+de son dossier. Un `authorized_keys` présent se relit toujours — vidé ou tout en
+commentaires, il est refusé ; seul un poste, sans l'un ni l'autre, embarque un fichier vide
+qu'il n'y a pas à relire. Une image qui embarque dropbear sans la clé que le disque porte est
+refusée. Sans `cle-amorcage.sh` dans `$SKG`, il dit « CLE D AMORCAGE NON VERIFIEE ». Il
+compare aussi, par leur contenu, `dropbear.conf` (le port) et `initramfs.conf` avec
+`conf.d/` (la ligne `IP=`), que l'image copie tels quels. Il refuse un keyscript embarqué qui
 porte deux `--format` hors commentaires, car la clé qu'il présenterait est alors
 indéterminée — un commentaire en fin de ligne qui cite l'autre format compte : une retouche
 locale de cette forme est refusée. Et il signale, sans échouer, un autre crochet de déverrouillage présent dans
@@ -1227,7 +1236,7 @@ ressusciterait l'ancien slot brut si on la restaurait (§4).
 | `install.sh` | fait les §1 à §11 ; relancé, ne fait que ce qui reste ; `--verifier` le dit sans rien écrire (le chemin court) |
 | `pieces-avant-manifeste.sha256` | les sommes de chaque version publiée des pièces avant le manifeste : `install.sh` y distingue, sur une machine posée avant la 0.7.0, une pièce d'origine d'une retouche |
 | `verifie-slots.sh` | la phrase Recover ouvre-t-elle aujourd'hui chaque volume enrôlé de la crypttab (`--eprouve`), et quel secret ouvre quel slot (`--inventaire`) (§6) |
-| `verifie-sauvegardes.sh` | la copie d'en-tête et celle du sel se lisent, appartiennent au volume, ne sont pas périmées, et leur support n'est ni volatil, ni la partition d'amorçage, ni le disque du volume, ni un volume chiffré de la machine (crypttab, `VOLUMES_LOCAUX`), ni une boucle (§4) |
+| `verifie-sauvegardes.sh` | la copie d'en-tête et celle du sel se lisent, appartiennent au volume, ne sont pas périmées, et leur support n'est ni volatil, ni la partition d'amorçage, ni le disque du volume, ni un volume chiffré de la machine (crypttab, `VOLUMES_LOCAUX`) ; une boucle se juge par le fichier qui la porte (§4) |
 | `verifie-initramfs.sh` | compare les images de `/boot` à l'empreinte consignée sur le volume chiffré (§8b) |
 | `selfrecover-unlock.sh` | déverrouillage de secours autonome, hors de l'amorçage |
 

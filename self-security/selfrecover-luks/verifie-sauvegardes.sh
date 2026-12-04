@@ -57,12 +57,15 @@ SEL_SAUVEGARDE="${SEL_SAUVEGARDE:-}"
 NOM_ENTETE="${NOM_ENTETE:-ENTETE_SAUVEGARDE}"
 VOLUMES_LOCAUX="${VOLUMES_LOCAUX:-}"
 case " $VOLUMES_LOCAUX " in *" $ROOT_DEV "*) ;; *) VOLUMES_LOCAUX="$ROOT_DEV $VOLUMES_LOCAUX" ;; esac
-# Chaque volume que la crypttab ouvre au démarrage est un volume de cette machine : son
-# nœud ouvert (/dev/mapper/<nom>) est l'ascendant de tout ce qu'on range dedans.
+# Chaque volume que la crypttab ouvre est un volume de cette machine : son nœud ouvert
+# (/dev/mapper/<nom>) est l'ascendant de tout ce qu'on range dedans. Une ligne `noauto`
+# ouverte par une phrase (clé `none`) ne dépend de rien sur cette machine : c'est un
+# disque de sauvegarde qu'on ouvre à part, et la copie peut y vivre.
 CRYPTTAB="${CRYPTTAB:-/etc/crypttab}"
 if [ -r "$CRYPTTAB" ]; then
-  while read -r _nom _; do
+  while read -r _nom _src _cle _opts _; do
     case "$_nom" in ''|\#*) continue ;; esac
+    case ",${_opts:-}," in *,noauto,*) [ "${_cle:-none}" = none ] && continue ;; esac
     VOLUMES_LOCAUX="$VOLUMES_LOCAUX /dev/mapper/$_nom"
   done < "$CRYPTTAB"
 fi
@@ -119,11 +122,21 @@ support_inutilisable() {
       return 0
     fi
   done
-  # Aucun disque parmi les ascendants : une image montée en boucle, un volume posé sur
-  # une boucle. Le fichier qui la porte vit quelque part, peut-être dans un volume
-  # chiffré de cette machine, et lsblk ne dit pas où.
-  if ! awk '$2 == "disk" { d = 1 } END { exit !d }' <<<"$anc"; then
-    MOTIF="aucun disque parmi les ascendants de $src (une boucle ?) : on ne sait pas où vit le fichier qui le porte — injugeable, donc refusé"
+  # Aucun disque parmi les ascendants (un disque optique en est un) : une boucle, ou ce
+  # que lsblk ne rapporte à rien. Une boucle se juge par le support du fichier qui la
+  # porte — peut-être dans un volume chiffré de cette machine —, sur un niveau : une
+  # boucle posée sur une boucle reste injugeable.
+  if ! awk '$2 == "disk" || $2 == "rom" { d = 1 } END { exit !d }' <<<"$anc"; then
+    local boucle fichier r
+    boucle="$(awk '$2 == "loop" { print $1; exit }' <<<"$anc")"
+    if [ -n "$boucle" ] && [ -z "${DANS_BOUCLE:-}" ] \
+       && fichier="$(losetup -nO BACK-FILE "/dev/$boucle" 2>/dev/null)" && [ -n "$fichier" ]; then
+      fichier="${fichier%"${fichier##*[![:space:]]}"}"
+      DANS_BOUCLE=oui support_inutilisable "$fichier"; r=$?
+      [ "$r" != 0 ] || MOTIF="$src est une boucle sur $fichier, dont le support est refusé : $MOTIF"
+      return "$r"
+    fi
+    MOTIF="aucun disque parmi les ascendants de $src : on ne sait pas où vit ce qui le porte — injugeable, donc refusé"
     return 0
   fi
   # Le même disque physique que le volume : une panne du disque emporte les deux. Un

@@ -22,7 +22,12 @@ VS="${VS:-$MODULE/verifie-slots.sh}"
 
 BANC="$(mktemp -d)"
 trap 'find "$BANC" -mindepth 1 -delete; rmdir "$BANC"' EXIT
-mkdir -p "$BANC/bin" "$BANC/skg"
+mkdir -p "$BANC/bin" "$BANC/skg" "$BANC/outil"
+# L'outil sous banc est posé à côté d'une copie de format-slot.sh, comme dans le module :
+# une copie plantée hors du module (canari) se juge alors sur sa plantation, et non sur
+# la table qu'elle ne trouverait pas à côté d'elle.
+cp "$VS" "$BANC/outil/verifie-slots.sh" && cp "$MODULE/format-slot.sh" "$BANC/outil/format-slot.sh" \
+  || { echo "❌ copie de l'outil sous banc"; exit 1; }
 
 # ---------- les doublures ----------
 # Un volume : « FAUX-LUKS <uuid> <luks1|luks2> », puis une ligne par slot — l'empreinte
@@ -117,7 +122,7 @@ echec=0; total=0
 lancer() {  # lancer <mode> <entrée standard> [VAR=valeur…]
   local mode="$1" entree="$2"; shift 2
   SORTIE="$(printf '%b' "$entree" | env PATH="$BANC/bin:$PATH" SELFRECOVER_OUTILS="$BANC/bin" \
-    SKG="$S" CRYPTTAB="$BANC/crypttab" "$@" timeout 60 bash "$VS" "$mode" 2>&1)"
+    SKG="$S" CRYPTTAB="$BANC/crypttab" "$@" timeout 60 bash "$BANC/outil/verifie-slots.sh" "$mode" 2>&1)"
   CODE=$?
 }
 cas() {  # cas <libellé> <code attendu> <motif attendu|-->

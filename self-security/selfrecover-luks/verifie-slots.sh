@@ -127,12 +127,13 @@ done < "$CRYPTTAB"
 [ "${#VOLUMES[@]}" -gt 0 ] || fin "aucun volume LUKS lisible dans $CRYPTTAB."
 
 echo "label de dérivation : $LABEL · keyscript : format $FORMAT_KS · table : $FMT"
-# Un volume inscrit au marqueur sans ligne dans la crypttab n'est ni ouvert au
-# démarrage ni visité ici : il se nomme, pour qu'aucun verdict ne parle de lui.
+# Un volume inscrit au marqueur qu'aucune ligne lisible de la crypttab ne désigne ici
+# (sans ligne, ou son support débranché) n'est pas visité : il se nomme, pour qu'aucun
+# verdict ne parle de lui.
 if [ -r "$SKG/format-slot" ]; then
   while read -r u _; do
     [ -n "$u" ] || continue
-    case " ${UUIDS_VUS:-} " in *" $u "*) ;; *) echo "  NON VISITÉ : le volume UUID=$u est inscrit au marqueur, absent de $CRYPTTAB" ;; esac
+    case " ${UUIDS_VUS:-} " in *" $u "*) ;; *) echo "  NON VISITÉ : le volume UUID=$u est inscrit au marqueur, et aucune ligne lisible de $CRYPTTAB ne le désigne ici (absente, ou son support débranché)" ;; esac
   done < "$SKG/format-slot"
 fi
 echo

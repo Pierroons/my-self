@@ -183,10 +183,18 @@ mkdir -p "$BANC/outils"
 cat > "$BANC/outils/findmnt" <<'DOUBLURE'
 #!/bin/sh
 [ "${FAUX_FINDMNT:-}" = echec ] && exit 1
-champs=""
-while [ $# -gt 0 ]; do case "$1" in -no|-o|-n) [ "$1" = -n ] || { champs="$2"; shift; } ;; esac; shift; done
-src="$(printf '%s' "$FAUX_FINDMNT" | cut -d'|' -f1)"; fs="$(printf '%s' "$FAUX_FINDMNT" | cut -d'|' -f2)"
-cible="$(printf '%s' "$FAUX_FINDMNT" | cut -d'|' -f3)"; out=""
+champs=""; cible_demandee=""
+while [ $# -gt 0 ]; do
+  case "$1" in -no|-o|-n) [ "$1" = -n ] || { champs="$2"; shift; } ;; --target) cible_demandee="$2"; shift ;; esac; shift
+done
+# FAUX_FINDMNT_FICHIER="<fichier>|SOURCE|FSTYPE|TARGET" : la réponse pour ce fichier-là
+# (celui qui porte une boucle) ; FAUX_FINDMNT pour tout le reste.
+reponse="$FAUX_FINDMNT"
+if [ -n "${FAUX_FINDMNT_FICHIER:-}" ] && [ "$cible_demandee" = "${FAUX_FINDMNT_FICHIER%%|*}" ]; then
+  reponse="${FAUX_FINDMNT_FICHIER#*|}"
+fi
+src="$(printf '%s' "$reponse" | cut -d'|' -f1)"; fs="$(printf '%s' "$reponse" | cut -d'|' -f2)"
+cible="$(printf '%s' "$reponse" | cut -d'|' -f3)"; out=""
 for c in $(printf '%s' "$champs" | tr ',' ' '); do
   case "$c" in SOURCE) v="$src" ;; FSTYPE) v="$fs" ;; TARGET) v="$cible" ;; *) v="" ;; esac
   out="${out:+$out }$v"
@@ -213,7 +221,14 @@ printf '%s\n' "$ligne" | cut -d'|' -f2- | tr '|' '\n' | if [ "$seul" = oui ]; th
       }
       print o }'
 DOUBLURE
-chmod 0755 "$BANC/outils/findmnt" "$BANC/outils/lsblk"
+# FAUX_BOUCLE="<boucle>|<fichier>" : `losetup -nO BACK-FILE /dev/<boucle>` rend ce fichier.
+cat > "$BANC/outils/losetup" <<'DOUBLURE'
+#!/bin/sh
+for a in "$@"; do dev="$a"; done
+[ -n "${FAUX_BOUCLE:-}" ] && [ "$dev" = "/dev/${FAUX_BOUCLE%%|*}" ] || exit 1
+printf '%s\n' "${FAUX_BOUCLE#*|}"
+DOUBLURE
+chmod 0755 "$BANC/outils/findmnt" "$BANC/outils/lsblk" "$BANC/outils/losetup"
 cat > "$BANC/lsblk.table" <<TABLE
 $DISQUE|disque.img part|nvme0n1 disk
 /dev/sdb1|sdb1 part|sdb disk
@@ -224,6 +239,9 @@ $DISQUE|disque.img part|nvme0n1 disk
 /dev/mapper/vg-data_crypt|vg-data_crypt crypt dm-8|vg-data lvm dm-7|sdd1 part|sdd disk
 /dev/loop0|loop0 loop
 /dev/mapper/tiers|tiers crypt dm-9|sde1 part|sde disk
+/dev/mapper/sauvegarde|sauvegarde crypt dm-10|sdf1 part|sdf disk
+/dev/sr0|sr0 rom
+/dev/loop1|loop1 loop
 TABLE
 O=(SELFRECOVER_OUTILS="$BANC/outils" FAUX_LSBLK_TABLE="$BANC/lsblk.table")
 echo
@@ -247,6 +265,22 @@ verdict "⭐ une image montée en boucle : aucun disque parmi ses ascendants, re
 printf '# <nom> <source> <clé> <options>\ntiers UUID=0000 /etc/cle-tiers luks\n' > "$BANC/crypttab-tiers"
 verdict "⭐ un troisième volume chiffré de la crypttab : refusé" REFUSE "descend de /dev/mapper/tiers" -- "$E" "$S" "${O[@]}" \
   "CRYPTTAB=$BANC/crypttab-tiers" "FAUX_FINDMNT=/dev/mapper/tiers|ext4|/archives"
+# Un disque de sauvegarde chiffré, déclaré `noauto` et ouvert par sa propre phrase : il
+# ne dépend de rien sur cette machine. Ouvert par un fichier-clé de la machine, si.
+printf 'sauvegarde UUID=0001 none luks,noauto\n' > "$BANC/crypttab-noauto"
+verdict "⭐ un disque de sauvegarde à sa propre phrase, noauto dans la crypttab : utilisable" ACCEPTE "copie utilisable" -- \
+  "$E" "$S" "${O[@]}" "CRYPTTAB=$BANC/crypttab-noauto" "FAUX_FINDMNT=/dev/mapper/sauvegarde|ext4|/media/sauvegarde"
+printf 'sauvegarde UUID=0001 /etc/cle-sauvegarde luks,noauto\n' > "$BANC/crypttab-noauto-cle"
+verdict "le même, ouvert par un fichier-clé de la machine : refusé" REFUSE "descend de /dev/mapper/sauvegarde" -- \
+  "$E" "$S" "${O[@]}" "CRYPTTAB=$BANC/crypttab-noauto-cle" "FAUX_FINDMNT=/dev/mapper/sauvegarde|ext4|/media/sauvegarde"
+verdict "⭐ un disque optique : utilisable" ACCEPTE "copie utilisable" -- "$E" "$S" "${O[@]}" "FAUX_FINDMNT=/dev/sr0|iso9660|/media/cdrom"
+# Une boucle se juge par le support du fichier qui la porte.
+verdict "⭐ une boucle dont le fichier vit sur une clé USB : utilisable" ACCEPTE "copie utilisable" -- "$E" "$S" "${O[@]}" \
+  "FAUX_FINDMNT=/dev/loop1|ext4|/mnt/conteneur" "FAUX_BOUCLE=loop1|/media/cle/conteneur.img" \
+  "FAUX_FINDMNT_FICHIER=/media/cle/conteneur.img|/dev/sdb1|ext4|/media/cle"
+verdict "⭐ une boucle dont le fichier vit dans le volume racine : refusée, et le fichier nommé" REFUSE "boucle sur /media/racine/conteneur.img" -- \
+  "$E" "$S" "${O[@]}" "FAUX_FINDMNT=/dev/loop1|ext4|/mnt/conteneur" "FAUX_BOUCLE=loop1|/media/racine/conteneur.img" \
+  "FAUX_FINDMNT_FICHIER=/media/racine/conteneur.img|/dev/mapper/racine|ext4|/"
 
 echo
 echo "▸ Ce que ce banc N'ÉPROUVE PAS, et qui doit se savoir"

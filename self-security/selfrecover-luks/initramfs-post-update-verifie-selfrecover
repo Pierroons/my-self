@@ -17,7 +17,7 @@
 set -e
 VER="${1:?version attendue}"
 INITRD="${2:-/boot/initrd.img-$VER}"
-# Les trois racines sont surchargeables par l'environnement, avec les chemins
+# Les racines sont surchargeables par l'environnement, avec les chemins
 # reels par defaut. Sans cela ce controle n'etait epprouvable que sur une machine
 # amorcable — c'est-a-dire nulle part, et c'est pourquoi il a pu viser la mauvaise
 # cible pendant des mois sans que personne le voie. Le banc tests/ s'en sert pour
@@ -26,6 +26,7 @@ SKG="${SKG:-/etc/selfkeyguard}"
 CRYPTTAB="${CRYPTTAB:-/etc/crypttab}"
 FW="${FW:-/boot/firmware}"
 AK="${AK:-/etc/dropbear/initramfs/authorized_keys}"
+ITC="${ITC:-/etc/initramfs-tools}"
 # SELFRECOVER_GARDE_JUGE=oui : install.sh le consulte pour juger une image deja
 # produite. Le verdict est le meme, a deux differences : l'empreinte n'est pas
 # consignee, car un juge n'ecrit rien ; et un controle qui n'a pas pu se faire sort
@@ -169,6 +170,23 @@ fi
 # — une borne raw sous un keyscript hex tronque la cle. Comparer les fichiers du
 # disque dirait vrai pendant que l'image dit autre chose. L'image chargee par
 # l'amorceur (Raspberry Pi), elle, n'est inventoriee que pour ses pieces.
+# La cle d'amorcage que le crochet de dropbear-initramfs (Debian 13, hooks/dropbear)
+# embarque : authorized_keys s'il existe, sinon les id_*.pub de son dossier, dans cet
+# ordre ; ni l'un ni l'autre, un fichier vide.
+ak_disque() {
+  if [ -e "$AK" ]; then cat "$AK"; return; fi
+  for _t in dsa rsa ecdsa ed25519; do
+    if [ -e "${AK%/*}/id_${_t}.pub" ]; then cat "${AK%/*}/id_${_t}.pub"; fi
+  done
+}
+# conf_concorde <chemin dans l'image> <fichier du disque> : un fichier que l'image copie
+# tel quel ; different, l'image est perimee. Absent d'un cote, rien a comparer.
+conf_concorde() {
+  _img=$(find "$TMP" -path "*/$1" -type f 2>/dev/null | head -1)
+  [ -n "$_img" ] && [ -r "$2" ] || return 0
+  cmp -s "$_img" "$2" || PERIMEES="$PERIMEES ${1##*/}"
+}
+
 SEL_ECART=""
 SEL_SAUTE=""
 BORNE_ECART=""
@@ -233,16 +251,16 @@ else
       done
       # La cle d'amorcage embarquee : dropbear-initramfs la copie sous un nom de
       # dossier tire au hasard, elle se trouve donc par son nom. Elle doit etre celle
-      # du disque — un fichier absent du disque se compare comme vide —, et lisible
-      # comme le serveur SSH la lira : illisible, la machine serait injoignable au
-      # demarrage. Le crochet de dropbear-initramfs l'ecrit toujours, vide quand le
-      # disque n'a pas de cle (un poste) : vide des deux cotes, il n'y a rien a relire.
+      # que le crochet compose depuis le disque (ak_disque), et lisible comme le
+      # serveur SSH la lira : illisible, la machine serait injoignable au demarrage.
+      # Un authorized_keys PRESENT se relit toujours — vide ou tout en commentaires,
+      # personne n'entrerait. Seul un poste, sans fichier ni id_*.pub, embarque un
+      # fichier vide qu'il n'y a pas a relire.
       AK_IMAGE=$(find "$TMP" -name authorized_keys -type f 2>/dev/null | head -1)
-      _ak_disque="$AK"; [ -e "$AK" ] || _ak_disque=/dev/null
       if [ -n "$AK_IMAGE" ]; then
-        if ! cmp -s "$AK_IMAGE" "$_ak_disque"; then
+        if ! ak_disque | cmp -s "$AK_IMAGE" -; then
           PERIMEES="$PERIMEES authorized_keys"
-        elif grep -q '^[[:space:]]*[^#[:space:]]' "$AK_IMAGE"; then
+        elif [ -e "$AK" ] || grep -q '^[[:space:]]*[^#[:space:]]' "$AK_IMAGE"; then
           if [ ! -r "$OUTILS/cle-amorcage.sh" ]; then
             AK_SAUTE="$OUTILS/cle-amorcage.sh absent"
           elif ! bash "$OUTILS/cle-amorcage.sh" verifier "$AK_IMAGE" >/dev/null 2>&1; then
@@ -250,9 +268,22 @@ else
           fi
         fi
       elif [ -n "$(find "$TMP" -path '*/sbin/dropbear' 2>/dev/null | head -1)" ] \
-           && grep -q '^[[:space:]]*[^#[:space:]]' "$_ak_disque"; then
+           && ak_disque | grep -q '^[[:space:]]*[^#[:space:]]'; then
         PERIMEES="$PERIMEES authorized_keys(absente-de-l-image)"
       fi
+
+      # Le port de dropbear et la ligne IP= vivent dans des fichiers que l'image copie
+      # tels quels : etc/dropbear/dropbear.conf (le crochet de dropbear-initramfs),
+      # conf/initramfs.conf et conf/conf.d/* (mkinitramfs). Compares par leur contenu,
+      # ils ne dependent d'aucune date : une image d'avant un changement de port reste
+      # a regenerer, quelle que soit l'horloge.
+      conf_concorde etc/dropbear/dropbear.conf "${AK%/*}/dropbear.conf"
+      conf_concorde conf/initramfs.conf "$ITC/initramfs.conf"
+      for _f in "$ITC"/conf.d/*; do
+        [ -f "$_f" ] || continue
+        case "${_f##*/}" in *.dpkg-*|[!a-zA-Z0-9]*|*[!a-zA-Z0-9._-]*) continue ;; esac
+        conf_concorde "conf/conf.d/${_f##*/}" "$_f"
+      done
 
       # Chaque ligne a keyscript SelfRecover de l'image, jugee avec le keyscript
       # qu'elle designe : c'est lui qui tournera. format-slot.sh tient la longueur

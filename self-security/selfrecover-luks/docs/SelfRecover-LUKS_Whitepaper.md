@@ -102,9 +102,9 @@ L'outillage garde aussi ce qui rendrait une machine muette au démarrage :
   à la même invite. Consulté par l'installateur, c'est le contrôle livré avec lui qui juge, et
   une image qu'il n'a pas pu comparer au disque est dite non jugée ;
 - **Chaque noyau, pas seulement le dernier —** l'installation régénère et juge à part l'image de
-  chaque noyau sur lequel la machine peut démarrer, du plus récent au plus ancien. Une image dont
-  une entrée a changé pendant le passage — le port du serveur SSH, le réseau, les modules — est
-  régénérée, quelle que soit sa date.
+  chaque noyau sur lequel la machine peut démarrer, du plus récent au plus ancien. Le port du
+  serveur SSH et la configuration réseau embarqués se comparent au disque par leur contenu ; une
+  image dont une autre entrée a changé pendant le passage est régénérée, quelle que soit sa date.
 
 ## 9. Récupération après catastrophe
 
@@ -144,7 +144,7 @@ Un slot enrôlé est prouvé le jour de son enrôlement. Qu'il ouvre encore se v
     sur portable, l'arbitrage revient à l'utilisateur.
 - **Mesure d'intégrité matérielle** (TPM) : étudiée en novembre 2026 et mise de côté. Sur un poste, un code PIN derrière le TPM est un confort, pas une protection contre l'accès physique.
 - **Extraction de l'image d'amorçage :** pour la juger, l'installateur extrait les images de la partition d'amorçage, en clair, avec les droits d'administration, y compris en simple vérification. L'outil d'extraction refuse d'écrire à travers un lien ; aucun essai n'a porté sur une archive forgée.
-- **Réglages embarqués comparés par leur date :** le port du serveur SSH, l'adresse réseau et les modules embarqués ne sont pas comparés au contenu du disque. Une retouche faite à la main, sous une horloge qui recule, peut échapper au contrôle.
+- **Modules embarqués comparés par leur date :** la liste des modules et le message d'amorçage ne se comparent qu'à leur date. Une retouche faite à la main, ou un passage interrompu avant la régénération, sous une horloge qui recule, peut échapper au contrôle.
 - **Quorum distribué :** déverrouillage automatique par consensus de témoins, sans saisie, en réflexion.
 - **Unification des sauvegardes :** dériver les secrets de sauvegarde depuis la même passphrase racine (étiquette dédiée), pour unifier complètement le socle de confiance — en gardant à l'esprit la contrainte du sel hors-site.
 

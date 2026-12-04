@@ -127,6 +127,8 @@ cat > "$BANC/bin/update-initramfs" <<'EOF'
 set -u
 v="$FAUX_NOYAU"
 while [ $# -gt 0 ]; do case "$1" in -k) v="$2"; shift ;; esac; shift; done
+# FAUX_UPDATE_ECHEC=1 : la régénération échoue avant d'écrire l'image.
+[ -z "${FAUX_UPDATE_ECHEC:-}" ] || { echo "faux update-initramfs : échec avant d'écrire l'image" >&2; exit 1; }
 R="$SELFRECOVER_RACINE"; img="$R/boot/initrd.img-$v"; S="$R/etc/selfkeyguard"
 D="$(mktemp -d)"
 mkdir -p "$D/usr/bin" "$D/usr/sbin" "$D/cryptroot"
@@ -141,8 +143,13 @@ if [ -f "$R/etc/initramfs-tools/hooks/selfrecover" ]; then
 fi
 : > "$D/usr/sbin/cryptsetup"
 grep -E '^[[:space:]]*[^#[:space:]].*keyscript=' "$R/etc/crypttab" > "$D/cryptroot/crypttab" 2>/dev/null || true
+# Comme mkinitramfs : initramfs.conf dans conf/, chaque fichier de conf.d dans conf/conf.d/.
+mkdir -p "$D/conf/conf.d"
+cp -p "$R/etc/initramfs-tools/initramfs.conf" "$D/conf/" 2>/dev/null || true
+for f in "$R"/etc/initramfs-tools/conf.d/*; do if [ -f "$f" ]; then cp -p "$f" "$D/conf/conf.d/"; fi; done
 # Comme le crochet de dropbear-initramfs de Debian 13 : dropbear.conf copié, et
-# authorized_keys toujours écrit — vide quand le disque n'en a pas.
+# authorized_keys toujours écrit — sans fichier sur le disque, composé des id_*.pub du
+# dossier, vide quand il n'y en a pas.
 if [ -f "$R/etc/dropbear/initramfs/dropbear.conf" ]; then
   : > "$D/usr/sbin/dropbear"
   mkdir -p "$D/etc/dropbear" "$D/root-banc/.ssh"
@@ -150,7 +157,9 @@ if [ -f "$R/etc/dropbear/initramfs/dropbear.conf" ]; then
   if [ -f "$R/etc/dropbear/initramfs/authorized_keys" ]; then
     cp "$R/etc/dropbear/initramfs/authorized_keys" "$D/root-banc/.ssh/"
   else
-    : > "$D/root-banc/.ssh/authorized_keys"
+    for t in dsa rsa ecdsa ed25519; do
+      if [ -f "$R/etc/dropbear/initramfs/id_$t.pub" ]; then cat "$R/etc/dropbear/initramfs/id_$t.pub"; fi
+    done > "$D/root-banc/.ssh/authorized_keys"
   fi
 fi
 if [ -n "${FAUX_CONCURRENT:-}" ]; then mkdir -p "$D/scripts/local-top"; : > "$D/scripts/local-top/$FAUX_CONCURRENT"; fi
@@ -170,7 +179,7 @@ for h in "$R"/etc/initramfs/post-update.d/*; do
   [ -x "$h" ] || continue
   case "${h##*/}" in *[!A-Za-z0-9_-]*) continue ;; esac
   SKG="$S" CRYPTTAB="$R/etc/crypttab" FW="$R/boot/firmware" AK="$R/etc/dropbear/initramfs/authorized_keys" \
-    "$h" "$v" "$img" || exit 1
+    ITC="$R/etc/initramfs-tools" "$h" "$v" "$img" || exit 1
 done
 EOF
 # La taille d'une vraie liste (plus de 64 Kio, ce que tient un tube) : un `grep -q` en
@@ -618,6 +627,8 @@ cas "⭐ une clé bornée sur /bin/sh n'est pas « fermé » : --verifier la nom
 lancer "$R" "${L3B_TOUT[@]}"
 cas "… relancé, gardée telle quelle par la question, choix inscrit, TERMINÉ" \
   test "$CODE:$(grep -c '^command="/bin/sh" ' "$AKB"):$(grep -c 'cle-bornee-ailleurs:' "$R/etc/selfkeyguard/renoncements.log")" = "0:1:1"
+cas "⭐ … et le verdict ne dit pas « FERMÉ » tout court : il compte la clé gardée" \
+  dit "FERMÉ, sauf 1 clé(s) bornée(s) sur une autre commande"
 printf 'no-pty %s\n' "$(cat "$BANC/cle-pty.pub")" >> "$AKB"
 lancer "$R" "${L3B_TOUT[@]}"
 cas "⭐ une clé no-pty ajoutée à la main : bornée sur le secours, no-pty ôté" \
@@ -1039,6 +1050,15 @@ touch -d '+2 hours' "$R/boot/initrd.img-$KR"
 lancer "$R" "${HOR[@]}" SSH_PUBKEY="$BANC/deux-cles.pub" DROPBEAR_PORT=4748
 cas "⭐ port changé par la relance, image datée dans le futur : régénérée, et l'image porte le port" \
   test "$CODE:$(journal_n "update-initramfs $KR"):$(tar -xOf "$R/boot/initrd.img-$KR" ./etc/dropbear/dropbear.conf 2>/dev/null | grep -c -- '-p 4748')" = "0:1:1"
+# Le même changement, quand la régénération échoue avant d'écrire l'image : l'empreinte
+# des entrées ne s'inscrit pas, et la relance suivante — qui part d'un disque déjà changé —
+# voit l'écart par le contenu de dropbear.conf, quelle que soit la date.
+touch -d '+2 hours' "$R/boot/initrd.img-$KR"
+lancer "$R" "${HOR[@]}" SSH_PUBKEY="$BANC/deux-cles.pub" DROPBEAR_PORT=5000 FAUX_UPDATE_ECHEC=1
+cas "⭐ régénération en échec après un changement de port : INCOMPLET (code 3)" code_est 3
+lancer "$R" "${HOR[@]}" SSH_PUBKEY="$BANC/deux-cles.pub" DROPBEAR_PORT=5000
+cas "⭐ … relancé : l'image est régénérée et porte le nouveau port, TERMINÉ" \
+  test "$CODE:$(tar -xOf "$R/boot/initrd.img-$KR" ./etc/dropbear/dropbear.conf 2>/dev/null | grep -c -- '-p 5000')" = "0:1"
 
 # Deux noyaux installés : chaque image se juge et se régénère.
 racine_l3c l4-noyaux 35353535-banc-0000-0000-000000000035
@@ -1074,6 +1094,10 @@ cp -p "$BANC/l4-gf" "$GF"
 lancer "$R" ROOT_DEV="$BANC/l4-noyaux.img" DROPBEAR=non J_ACCEPTE_SANS_SAUVEGARDE=oui FAUX_UNMK_ECHEC=1 -- --verifier
 cas "⭐ image qui ne s'extrait pas : NON JUGÉE, pas « d'accord » (code 3)" \
   test "$CODE:$(dit 'NON JUGÉE' && echo dit)" = "3:dit"
+: > "$JOURNAL"
+lancer "$R" ROOT_DEV="$BANC/l4-noyaux.img" DROPBEAR=non J_ACCEPTE_SANS_SAUVEGARDE=oui FAUX_UNMK_ECHEC=1
+cas "⭐ … en pose : INCOMPLET, et aucune régénération qui n'y changerait rien" \
+  test "$CODE:$(journal_n update-initramfs)" = "3:0"
 
 # Une pièce du disque que l'image ne porte pas : la date de l'image ne le dit pas,
 # son contenu si.
@@ -1118,6 +1142,14 @@ printf '#DROPBEAR_OPTIONS=\n' > "$R/etc/dropbear/initramfs/dropbear.conf"
 lancer "$R" ROOT_DEV="$BANC/l4-poste.img" J_ACCEPTE_SANS_SAUVEGARDE=oui
 cas "⭐ poste avec dropbear-initramfs et sans clé : parcours poste, TERMINÉ" \
   test "$CODE:$(dit 'parcours poste' && echo poste)" = "0:poste"
+
+# Le même poste, une clé dans id_ed25519.pub et pas d'authorized_keys : le crochet de
+# dropbear-initramfs l'embarque, et l'image est celle du disque.
+racine_l3c l4-poste-id 3b3b3b3b-banc-0000-0000-00000000003b
+printf '#DROPBEAR_OPTIONS=\n' > "$R/etc/dropbear/initramfs/dropbear.conf"
+cp "$BANC/cle.pub" "$R/etc/dropbear/initramfs/id_ed25519.pub"
+lancer "$R" ROOT_DEV="$BANC/l4-poste-id.img" J_ACCEPTE_SANS_SAUVEGARDE=oui
+cas "⭐ poste, clé dans id_ed25519.pub sans authorized_keys : TERMINÉ" code_est 0
 
 # Un Raspberry Pi à deux noyaux, le plus récent pas encore démarré : raspi-firmware
 # recopie l'image la plus récente après chaque régénération.
