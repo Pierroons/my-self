@@ -391,6 +391,21 @@ if [ -f "$ALLOWLIST" ]; then
   while IFS=$'\t' read -r glob _raison; do
     [ -z "${glob:-}" ] && continue
     case "$glob" in \#*) continue ;; esac
+    # 🔑 L'ancrage est EXIGÉ, et c'était un défaut vivant : `exclu()` compare
+    # sans ancre de début, donc une entrée `zxcvbn\.js$` écartait aussi
+    # `vendor/faux-zxcvbn.js` du grep de contenu, où qu'il soit — et les onze
+    # entrées réelles étaient toutes dans ce cas. Ancrer dans la comparaison
+    # aurait cassé leur usage légitime : l'audit relit tout l'historique, et un
+    # même fichier y a porté plusieurs chemins. On exige donc que l'intention
+    # soit écrite.
+    if [[ "$glob" != '^'* || "$glob" != *'$' ]]; then
+      red "✗ $ALLOWLIST : « $glob » n'est pas ancrée aux deux bouts."
+      echo "  Sans ancre, une entrée écarte tout chemin qui finit par elle :" >&2
+      echo "  « zxcvbn\\.js\$ » couvrait aussi « vendor/faux-zxcvbn.js »." >&2
+      echo "  Écris « ^(.*/)?zxcvbn\\.js\$ » pour ce nom de base où qu'il soit," >&2
+      echo "  ou « ^chemin/exact\$ » pour un seul fichier." >&2
+      exit 2
+    fi
     EXCLUDES+=("$glob")
   done < <(grep -vE '^\s*(#|$)' "$ALLOWLIST")
 fi

@@ -703,6 +703,62 @@ else
   nok "le gabarit de git fait rougir l'audit (code $RC) — la décision tombe"
 fi
 
+# ════════════════════════════════════════════════════════════════════════════
+# K. L'allowlist : une exception se NOMME, elle ne s'ouvre pas par la fin
+# ════════════════════════════════════════════════════════════════════════════
+# Défaut VIVANT au 28/11/2026, et le seul du lot qui l'était : `exclu()` compare
+# par `[[ "$f" =~ $e ]]`, sans ancre de début. Les onze entrées réelles étaient
+# toutes ancrées à DROITE seulement (`zxcvbn\.js$`), donc tout chemin finissant
+# par l'un de ces suffixes quittait le grep de contenu, où qu'il soit — mesuré :
+# `vendor/faux-zxcvbn.js` était écarté par `zxcvbn\.js$`.
+#
+# 🔑 Le correctif n'est pas d'ancrer dans la comparaison : l'audit relit TOUT
+# l'historique, et quatre des onze raisons disent « nom d'avant le rangement du
+# 17/08 » — un chemin complet perdrait les versions anciennes. On exige donc que
+# l'intention soit ÉCRITE : `^(.*/)?zxcvbn\.js$` dit « ce nom de base, où qu'il
+# soit » et refuse `faux-zxcvbn.js`.
+echo "▸ une entrée d'allowlist est ancrée aux deux bouts, ou l'audit refuse"
+
+monte_depot
+mkdir -p "$W/vendor"
+printf 'une ligne avec %s dedans\n' "$MOTIF_BANC" > "$W/vendor/liste-connue.js"
+printf 'une ligne avec %s dedans\n' "$MOTIF_BANC" > "$W/vendor/faux-liste-connue.js"
+g add -A
+
+printf '^(.*/)?liste-connue\.js$\tbibliotheque tierce du banc\n' > "$W/scripts/opsec-allowlist.txt"
+g add -A
+audit "$BAC/pat-bon.txt" --staged
+if ! contient "vendor/liste-connue.js — contient"; then
+  ok "témoin : l'entrée ancrée écarte bien le fichier qu'elle nomme"
+else
+  nok "témoin : liste-connue.js devrait être écarté (code $RC)"
+fi
+if contient "vendor/faux-liste-connue.js — contient"; then
+  ok "et elle n'écarte PAS un nom qui finit pareil"
+else
+  nok "faux-liste-connue.js est écarté à tort : l'exception s'ouvre par la fin"
+fi
+
+# C'est la forme des onze entrées réelles d'avant ce lot. Elle est désormais
+# refusée au chargement, parce qu'elle ne dit pas ce qu'elle écarte.
+printf 'liste-connue\.js$\tsans ancre a gauche\n' > "$W/scripts/opsec-allowlist.txt"
+g add -A
+audit "$BAC/pat-bon.txt" --staged
+if [ "$RC" = "2" ] && contient "ancrée" && contient '^(.*/)?'; then
+  ok "une entrée sans ancre à gauche fait REFUSER, et la forme à écrire est dite"
+else
+  nok "une entrée non ancrée à gauche est acceptée (code $RC)"
+fi
+
+printf '^vendor/liste-connue\.js\tsans ancre a droite\n' > "$W/scripts/opsec-allowlist.txt"
+g add -A
+audit "$BAC/pat-bon.txt" --staged
+if [ "$RC" = "2" ] && contient "ancrée"; then
+  ok "une entrée sans ancre à droite fait REFUSER aussi"
+else
+  nok "une entrée non ancrée à droite est acceptée (code $RC)"
+fi
+
 # ── Verdict ─────────────────────────────────────────────────────────────────
 echo
 echo "$reussites propriété(s) tiennent, $echecs en échec."
