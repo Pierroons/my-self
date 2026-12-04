@@ -828,6 +828,81 @@ else
   nok "le renvoi « voir contrôle 3 » est encore donné sans condition"
 fi
 
+# ════════════════════════════════════════════════════════════════════════════
+# M. Un compte annonce ce qui a été LU, jamais la longueur d'une liste
+# ════════════════════════════════════════════════════════════════════════════
+# Trois coches annonçaient un nombre pris AVANT les `continue` qui suivent :
+#   · « aucun secret dans les N fichier(s) en cours » comptait la liste des
+#     cibles, alors qu'une cible absente du disque — un `git rm --cached`, un
+#     renommage en cours — tombe dans un `continue` sans être scannée ;
+#   · « N orphelin(s), aucun ne porte de motif » comptait avant l'exclusion et
+#     avant le saut des chemins sans blob ;
+#   · « N document(s) lu(s) » comptait avant l'exclusion : 120 annoncés pour 74
+#     lus sur ce dépôt, relevé le 28/11/2026.
+#
+# Un compte juste n'est pas un détail de prose : c'est ce qui distingue un vert
+# qui a tout lu d'un vert qui n'a rien lu.
+echo "▸ chaque compte dit ce qui a été lu, et nomme l'écart s'il y en a un"
+
+docx_motif() {
+  python3 - "$1" "$2" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], 'w') as z:
+    z.writestr('word/document.xml',
+               '<?xml version="1.0"?><w:document xmlns:w="x"><w:body><w:p><w:r>'
+               '<w:t>note %s ici</w:t></w:r></w:p></w:body></w:document>' % sys.argv[2])
+PY
+}
+
+# 1. Une cible indexée mais absente du disque n'est pas scannée par gitleaks.
+monte_depot
+printf 'du texte\n' > "$W/present.txt"
+printf 'du texte\n' > "$W/parti.txt"
+g add -A
+rm -f "$W/parti.txt"
+# `--worktree`, et non `--staged` : en mode indexé, gitleaks scanne l'index d'un
+# seul appel et la coche ne porte aucun compte de fichiers. C'est le parcours
+# un-par-un du travail en cours qui portait le compte faux.
+audit "$BAC/pat-bon.txt" --worktree
+# L'assertion ne fixe pas les deux nombres : `monte_depot` indexe aussi l'audit
+# et sa configuration, et un cas qui compte les fichiers du montage casserait au
+# prochain fichier ajouté là-bas. Ce qui se mesure, c'est que l'écart soit DIT.
+if contient "fichier(s) lu(s) sur"; then
+  ok "le compte des secrets nomme l'écart entre la liste et ce qui est lu"
+else
+  nok "le compte des secrets annonce la longueur de la liste"
+fi
+
+# 2. Un orphelin écarté par l'allowlist ne compte pas parmi les lus.
+monte_depot
+mkdir -p "$W/vendor"
+printf 'une liste tierce\n' > "$W/vendor/liste-connue.js"
+printf 'un vrai orphelin\n' > "$W/ancien.txt"
+printf '^(.*/)?liste-connue\.js$\tbibliotheque tierce du banc\n' > "$W/scripts/opsec-allowlist.txt"
+g add -A && g commit -q -m "socle avec deux fichiers"
+rm -f "$W/vendor/liste-connue.js" "$W/ancien.txt"
+g add -A && g commit -q -m "suppression des deux"
+audit "$BAC/pat-bon.txt"
+if contient "1 orphelin(s) lu(s) sur 2"; then
+  ok "le compte des orphelins nomme ce que l'allowlist a écarté"
+else
+  nok "le compte des orphelins annonce le total d'avant exclusion"
+fi
+
+# 3. Un document écarté par l'allowlist ne compte pas parmi les lus.
+monte_depot
+mkdir -p "$W/docs"
+docx_motif "$W/docs/rapport.docx" "texte sain"
+docx_motif "$W/docs/diceware-method-fr.pdf" "texte sain aussi"
+printf '^(.*/)?diceware-method-(en|fr)\.pdf$\twordlist imprimee\n' > "$W/scripts/opsec-allowlist.txt"
+g add -A && g commit -q -m "deux documents"
+audit "$BAC/pat-bon.txt"
+if contient "1 document(s) lu(s) sur 2"; then
+  ok "le compte des documents nomme ce que l'allowlist a écarté"
+else
+  nok "le compte des documents annonce le total d'avant exclusion"
+fi
+
 # ── Verdict ─────────────────────────────────────────────────────────────────
 echo
 echo "$reussites propriété(s) tiennent, $echecs en échec."

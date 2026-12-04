@@ -650,12 +650,23 @@ elif [ "$MODE" = "worktree" ]; then
   # script écrit pour la traquer. `detect --no-git` est le seul mode qui
   # regarde un fichier tel qu'il est sur le disque, d'où le passage un par un.
   SEC=0
+  SCANNES=0
   for f in "${CIBLES[@]}"; do
     [ -f "$ROOT/$f" ] || continue
+    SCANNES=$((SCANNES + 1))
     gitleaks detect --no-git --source "$ROOT/$f" -c "$ROOT/.gitleaks.toml" \
       --no-banner --redact >/dev/null 2>&1 || { warn "$f — secret détecté"; SEC=1; }
   done
-  [ "$SEC" = "0" ] && ok "aucun secret dans les ${#CIBLES[@]} fichier(s) en cours"
+  # ⚠️ Le compte annonçait la longueur de la LISTE, pas les fichiers lus : une
+  # cible absente du disque — un `git rm --cached`, un renommage en cours —
+  # tombe dans le `continue` ci-dessus et comptait quand même.
+  if [ "$SEC" = "0" ]; then
+    if [ "$SCANNES" = "${#CIBLES[@]}" ]; then
+      ok "aucun secret dans les $SCANNES fichier(s) en cours"
+    else
+      ok "aucun secret dans les $SCANNES fichier(s) lu(s) sur ${#CIBLES[@]} en cours"
+    fi
+  fi
 else
   # Le périmètre de ce contrôle suit --range, comme les contrôles 2, 4 et 5.
   # Sans --log-opts, `detect` scanne l'historique COMPLET pendant que le reste du
@@ -1022,6 +1033,10 @@ if [ "$PAR_CIBLES" = "0" ]; then
         | sort -u) || true)
   ORPH_N=$(printf '%s' "$ORPH" | grep -c . || true)
   C5=0
+  # ⚠️ Le compte était pris AVANT l'exclusion et avant le saut des chemins sans
+  # blob : il annonçait un nombre d'orphelins « sans motif » dont une part
+  # n'avait jamais été ouverte.
+  ORPH_LUS=0
   if [ "${ORPH_N:-0}" != "0" ]; then
     while IFS= read -r f; do
       [ -z "$f" ] && continue
@@ -1035,6 +1050,7 @@ if [ "$PAR_CIBLES" = "0" ]; then
         | awk -v p="$f" 'index($0, " ") > 0 && substr($0, index($0, " ") + 1) == p { print $1 }' \
         | sort -u)
       [ ${#BLOBS[@]} -eq 0 ] && continue
+      ORPH_LUS=$((ORPH_LUS + 1))
       for blob in "${BLOBS[@]}"; do
         # Sans la redirection, `grep -qI` sort à la première ligne et le
         # `cat-file` prend SIGPIPE : `pipefail` rendait 141, le `|| continue`
@@ -1049,7 +1065,12 @@ if [ "$PAR_CIBLES" = "0" ]; then
       done
     done <<< "$ORPH"
   fi
-  [ "$C5" = "0" ] && ok_si_lu "$ORPH_N orphelin(s), aucun ne porte de motif" \
+  if [ "$ORPH_LUS" = "$ORPH_N" ]; then
+    LIBELLE_ORPH="$ORPH_N orphelin(s), aucun ne porte de motif"
+  else
+    LIBELLE_ORPH="$ORPH_LUS orphelin(s) lu(s) sur $ORPH_N, aucun ne porte de motif"
+  fi
+  [ "$C5" = "0" ] && ok_si_lu "$LIBELLE_ORPH" \
                               "aucun commit dans le périmètre — aucune suppression n'a été lue"
 fi
 
@@ -1143,13 +1164,24 @@ else
   if [ "${DOC_N:-0}" = "0" ]; then
     ok "aucun document bureautique dans l'historique"
   else
+    # ⚠️ Le compte était pris AVANT l'exclusion : 120 documents annoncés pour
+    # 74 réellement lus sur ce dépôt, relevé le 28/11/2026. Le lecteur croyait
+    # la surface couverte à un tiers près.
+    DOC_LUS=0
     while IFS=$'\t' read -r blob chemin; do
       [ -z "$blob" ] && continue
       exclu "$chemin" && continue
+      DOC_LUS=$((DOC_LUS + 1))
       motifs_du_texte "$chemin (blob ${blob:0:8})" \
         "$(git -C "$ROOT" cat-file blob "$blob" 2>/dev/null | texte_document)" || C6=1
     done <<< "$DOCS"
-    [ "$C6" = "0" ] && ok "$DOC_N document(s) lu(s), aucun ne porte de motif"
+    if [ "$C6" = "0" ]; then
+      if [ "$DOC_LUS" = "$DOC_N" ]; then
+        ok "$DOC_N document(s) lu(s), aucun ne porte de motif"
+      else
+        ok "$DOC_LUS document(s) lu(s) sur $DOC_N, aucun ne porte de motif"
+      fi
+    fi
   fi
 fi
 
