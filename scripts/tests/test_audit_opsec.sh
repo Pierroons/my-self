@@ -621,6 +621,88 @@ else
   nok "TMPDIR cassé : code $RC, et l'étage conclut quand même"
 fi
 
+# ════════════════════════════════════════════════════════════════════════════
+# J. Ce que l'audit lit de son entrée : les arguments, et le message entier
+# ════════════════════════════════════════════════════════════════════════════
+# Trois défauts relevés au canari le 28/11/2026 :
+#   · seul le premier argument était lu. `--range <plage> --staged` auditait la
+#     plage et ignorait l'index, EN SILENCE, pendant que l'appelant croyait
+#     avoir audité l'index ;
+#   · `[ -f "$MSGFILE" ] || exit 0` rendait 0 et une sortie vide sur un fichier
+#     absent, illisible, un répertoire ou un argument manquant — le seul étage
+#     qui ne distinguait pas « rien trouvé » de « rien lu », sur la seule
+#     surface qu'aucun scanner de secrets ne lit ;
+#   · les lignes `#` du message étaient écartées, alors que le `cleanup` par
+#     défaut de git est `whitespace` et non `strip` : avec `-m` ou `-F`, git les
+#     CONSERVE. Un motif écrit sur une ligne `#` était donc commité, code 0.
+#
+# 🔑 Le dernier cas porte son propre témoin, et c'est lui qui a permis de
+# trancher : le gabarit que git écrit quand l'éditeur s'ouvre ne contient que
+# des chemins RELATIFS du dépôt, un nom de branche et des phrases fixes. Passé
+# aux 36 motifs du socle avec les 775 chemins suivis et les 21 branches du
+# dépôt, il rend zéro déclenchement (mesuré le 04/12/2026). Auditer tout le
+# fichier ne coûte donc aucun faux positif, et le témoin ci-dessous l'ancre.
+echo "▸ l'audit lit TOUS ses arguments, et tout le fichier de message"
+
+monte_depot
+printf 'une ligne avec %s dedans\n' "$MOTIF_BANC" > "$W/fuite.txt"
+g add -A
+
+audit "$BAC/pat-bon.txt" --range "HEAD..HEAD" --staged
+if [ "$RC" = "2" ] && contient "en trop"; then
+  ok "un argument au-delà du mode est REFUSÉ, pas ignoré"
+else
+  nok "« --range X --staged » passe en silence : code $RC"
+fi
+
+audit "$BAC/pat-bon.txt" --message "$BAC/message-qui-n-existe-pas"
+if [ "$RC" = "2" ]; then
+  ok "un fichier de message absent fait refuser, pas verdir"
+else
+  nok "message absent : code $RC, attendu 2"
+fi
+
+mkdir -p "$BAC/un-repertoire"
+audit "$BAC/pat-bon.txt" --message "$BAC/un-repertoire"
+if [ "$RC" = "2" ]; then
+  ok "un répertoire passé pour un message fait refuser"
+else
+  nok "message = répertoire : code $RC, attendu 2"
+fi
+
+# `git commit -m` conserve les lignes `#`. Le motif est donc publié pour de bon,
+# et c'est le seul contrôle des messages de tout le dépôt.
+{ printf 'corrige la demo\n'
+  printf '#\n'
+  printf '# au passage, retire %s\n' "$MOTIF_BANC"
+} > "$BAC/msg-diese.txt"
+audit "$BAC/pat-bon.txt" --message "$BAC/msg-diese.txt"
+if [ "$RC" = "1" ] && contient "$MOTIF_BANC"; then
+  ok "un motif sur une ligne « # » bloque — git la conserve avec -m"
+else
+  nok "une ligne « # » porteuse passe : code $RC"
+fi
+
+# Témoin : le gabarit réel de git, tel qu'il l'écrit quand l'éditeur s'ouvre.
+# Sans ce cas, lire les lignes « # » serait un pari ; avec lui, c'est mesuré.
+{ printf 'un message honnete\n'
+  printf '\n'
+  printf '# Veuillez saisir le message de validation pour vos modifications. Les lignes\n'
+  printf "# commençant par '#' seront ignorées, et un message vide abandonne la validation.\n"
+  printf '#\n'
+  printf '# Sur la branche dev\n'
+  printf '#\n'
+  printf '# Modifications qui seront validées :\n'
+  printf '#\tmodifié :         scripts/audit-opsec.sh\n'
+  printf '#\n'
+} > "$BAC/msg-gabarit.txt"
+audit "$BAC/pat-bon.txt" --message "$BAC/msg-gabarit.txt"
+if [ "$RC" = "0" ]; then
+  ok "témoin : le gabarit de git ne déclenche aucun motif"
+else
+  nok "le gabarit de git fait rougir l'audit (code $RC) — la décision tombe"
+fi
+
 # ── Verdict ─────────────────────────────────────────────────────────────────
 echo
 echo "$reussites propriété(s) tiennent, $echecs en échec."

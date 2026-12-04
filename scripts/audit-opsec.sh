@@ -94,6 +94,21 @@ case "${1:-}" in
               exit 2 ;;
 esac
 
+# ⚠️ Le `case` ci-dessus ne lit que `$1`, et rien ne refusait les suivants :
+# `--range <plage> --staged` auditait la plage et ignorait l'index EN SILENCE,
+# pendant que l'appelant croyait l'avoir audité. Un seul mode par appel.
+case "${1:-}" in
+  --message|--range) ATTENDUS=2 ;;
+  "")                ATTENDUS=0 ;;
+  *)                 ATTENDUS=1 ;;
+esac
+if [ $# -gt "$ATTENDUS" ]; then
+  printf '\033[31m✗ Argument en trop : %s\033[0m\n' "${*:$((ATTENDUS + 1))}" >&2
+  echo "  Un seul mode par appel. Deux modes à la suite n'en jouaient qu'un," >&2
+  echo "  sans le dire : relance l'audit une fois par mode." >&2
+  exit 2
+fi
+
 # 🔑 Une plage INVALIDE ne vaut pas une plage vide, et rien ne les distinguait.
 #
 # Après une réécriture d'historique, le SHA que porte le distant n'existe plus
@@ -486,9 +501,29 @@ suspecte() {
 # endroit qu'AUCUN outil ne scanne — et le seul où l'on écrit spontanément ce
 # qu'on vient de masquer. « retire le nom X de la démo » publie X pour de bon.
 if [ "$MODE" = "message" ]; then
-  [ -f "$MSGFILE" ] || exit 0
-  # Ignorer les lignes de commentaire que git ajoute lui-même.
-  CORPS=$(grep -v '^#' "$MSGFILE" 2>/dev/null || true)
+  # ⚠️ Un fichier absent, illisible, un répertoire ou un argument manquant
+  # rendaient 0 et une sortie VIDE : c'était le seul étage qui ne distinguait
+  # pas « rien trouvé » de « rien lu », sur la seule surface qu'aucun scanner
+  # de secrets ne lit.
+  if [ -z "$MSGFILE" ]; then
+    red "✗ --message attend un fichier."
+    exit 2
+  fi
+  if [ ! -f "$MSGFILE" ] || [ ! -r "$MSGFILE" ]; then
+    red "✗ Message illisible : $MSGFILE"
+    echo "  Le message de commit est la seule surface qu'aucun scanner ne lit :" >&2
+    echo "  l'audit ne conclut pas sans l'avoir lue." >&2
+    exit 2
+  fi
+  # 🔑 Les lignes `#` SE LISENT, et c'est l'inverse de ce que faisait ce script.
+  # Le `cleanup` par défaut de git est `whitespace`, non `strip` : avec `-m` ou
+  # `-F`, git les CONSERVE, et un motif écrit sur une ligne `#` était commité en
+  # rendant 0. Ce qui retenait la correction, c'était la crainte de crier sur le
+  # gabarit que git ajoute quand l'éditeur s'ouvre. Mesuré : ce gabarit ne porte
+  # que des chemins RELATIFS du dépôt, un nom de branche et des phrases fixes —
+  # passé aux 36 motifs avec les 775 chemins suivis et les 21 branches, il rend
+  # zéro déclenchement. Le banc en garde le témoin.
+  CORPS=$(cat "$MSGFILE" 2>/dev/null || true)
   # Un message sans une ligne de contenu ne se greppe pas. Le dire plutôt que
   # rendre un vert, comme partout ailleurs — et ça ferme au passage le seul
   # endroit où la ligne vide que `<<<` ajoute atteindrait un motif : celui qui
