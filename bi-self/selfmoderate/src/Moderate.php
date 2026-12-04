@@ -10,10 +10,9 @@
  *
  * Le moteur ne connaît ni la langue ni l'interface de son hôte : il rend ses
  * messages à travers `setTranslator()`, et laisse l'appelant fournir la
- * connexion. Les noms de tables restent ceux du schéma du lab tant que le
- * déménagement se fait à comportement constant ; les paramétrer viendra avec
- * le deuxième hôte, pas avant — une abstraction écrite pour un seul appelant
- * se trompe de découpe une fois sur deux.
+ * connexion. Les noms de tables sont ceux du schéma de référence
+ * (`Schema.php`) : un hôte qui nomme autrement les siennes les expose par des
+ * vues (README, « Installer et monter »).
  */
 
 declare(strict_types=1);

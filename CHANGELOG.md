@@ -1248,6 +1248,50 @@ ayant renoncé aux contrôles qui touchent au système.
 
 ---
 
+## [SelfModerate v0.9.0] — 4 décembre 2026
+
+### SelfModerate 0.9.0 — chaque peine se conteste, et en service la machine signale sans sanctionner — 4 décembre 2026
+
+La 0.9.0 sépare le calcul de la sanction : en service, la machine calcule et signale, un arbitre sanctionne, et toute
+peine se conteste devant un arbitre. Elle change le schéma : `Moderate::monter()` le monte depuis la 0.8.0, avant que
+le code de la 0.9.0 ne soit servi.
+
+- **Le recours** : tout ban se conteste devant un arbitre dès son premier jour (`deposerRecours()`,
+  `repondreRecours()`), puis devant un second arbitre, distinct, contre une peine d'au moins 30 jours en service. Les
+  issues s'emboîtent sans jamais aggraver : la peine maintenue, le reste levé, le strike rendu, la réputation rendue.
+  Pendant un recours, la peine ne bouge pas ; la machine ne tranche jamais, et un recours sans réponse au-delà du délai
+  annoncé se signale pour tout le site (`recours_en_souffrance`). Le membre lit ses recours (`recoursDe()`), l'arbitre
+  la file (`recoursOuverts()`).
+- **Les arbitres sont ceux que l'hôte déclare**, par une vue `arbitres(account_id)` : sans elle, aucun geste d'arbitre
+  ne se signe. Un geste est signé de l'identifiant d'un compte, jamais celui qu'il vise ni un compte qu'un pair a
+  banni, et l'acte porte `arbitre_id`. Un jeton fait refuser un geste porté sur un état que l'arbitre n'a pas vu.
+- **Les deux régimes** : l'hôte déclare sa messagerie et son usage (`setConfig()`, sans lequel le moteur lève). En
+  service, la perte du droit de vote et le ban se signalent dus à l'arbitre, qui les prononce (`adminSuspendreVote()`,
+  `adminRendreVote()`, `adminBan()`), et une configuration de service plus faible que `Config::prod()` lève à sa
+  construction. La
+  démonstration garde le ban et le retrait du vote automatiques, sur des paliers bornés.
+- **Un lien n'annule plus aucun vote** : la perte du vote et le ban attendent un quorum de votants sans lien entre eux,
+  une chute sans quorum se signale (`chute_sans_quorum`), et les comptes récents pèsent ensemble comme un seul membre.
+  Aucun épisode de meute ne s'inscrit plus.
+- **La remise à zéro des strikes** : après 90 jours sans peine en service, une heure en démonstration
+  (`remiseStrikesSecondes`), `strikes` revient à zéro, avec son acte ; `strikes_admin` reste.
+- **L'historique des peines** (`mod_peines`, `mod_peine_causes`, `peinesDe()`) et **une horloge réglable**
+  (`setHorloge()`, `maintenant()`).
+- **Des lectures qui tiennent** : la connexion passe en mode exception le temps de chaque appel, puis retrouve son
+  mode ; les listes de l'arbitre gardent la ligne d'un compte que l'hôte supprime, avec un nom nul ; l'état du site dit
+  les dates de `dm` que le quorum ne lit pas (`dates_dm_illisibles`).
+
+**Pour un intégrateur** : appeler `Moderate::monter($pdo)` avant de servir le code, poser la vue
+`arbitres(account_id)`, déclarer sa messagerie et son usage, et passer aux gestes l'identifiant de l'arbitre. Un
+`Journal` qui filtre ses actes accepte `vote_retire`, `vote_rendu`, `recours_depose`, `recours_repondu`,
+`strikes_remis`, la cause `recours` de `ban_leve`, le motif `perte_droit_de_vote` et les clés `arbitre_id`,
+`recours_clos` et `strikes`. `Config` perd
+les réglages de la meute, `banAutomatique` et `signalPerteDuVote`. Le détail, et ce qui vient dans une version
+suivante : la section « Statut » de [`bi-self/selfmoderate/README.fr.md`](./bi-self/selfmoderate/README.fr.md).
+
+Mesuré : le banc du lab joue 371 cas, celui de l'installation 46, celui des promesses du README 107, sous PHP 8.1 à
+8.4 ; 34 canaris, chacun vu rouge sur les défauts qu'il plante.
+
 ## [SelfDataGuard v0.10.0] — 30 novembre 2026
 
 ### SelfDataGuard 0.10.0 — un poivre hors de la base, un frein requis, et le titulaire qui s'oppose sans session — 30 novembre 2026

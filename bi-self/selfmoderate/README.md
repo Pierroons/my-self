@@ -5,7 +5,7 @@
 **Autonomous community moderation engine through social reasoning**
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](../../LICENSE)
-[![Status: v0.8.0](https://img.shields.io/badge/status-v0.8.0-yellow.svg)](#status)
+[![Status: v0.9.0](https://img.shields.io/badge/status-v0.9.0-yellow.svg)](#status)
 [![Part of: Bi-Self](https://img.shields.io/badge/part%20of-Bi--Self-blue.svg)](../README.md)
 [![Companion of: SelfRecover](https://img.shields.io/badge/companion-SelfRecover-green.svg)](../selfrecover/)
 [![Self-hosted](https://img.shields.io/badge/self--hosted-yes-blue.svg)](#)
@@ -409,11 +409,11 @@ Dates in its messages, and the day of the reasons `reasonsFor()` returns, follow
 
 ## Status
 
-🟢 **v0.8.0** — the engine is here, under `src/`, and the lab imports it the way
+🟢 **v0.9.0** — the engine is here, under `src/`, and the lab imports it the way
 it imports SelfRecover and SelfDataGuard.
 
-**0.9.0 is being written.** The mute, the masking of a reason by the arbiter, the action that goes with deleting an
-account and an appeals board made of members come in a later version. Its foundation:
+The mute, the masking of a reason by the arbiter, the action that goes with deleting an account and an appeals
+board made of members come in a later version. 0.9.0 carries:
 - **the appeal to an arbiter**, then to a second one for the longest penalties, and its nested outcomes
   ([The appeal](#the-appeal)); the arbiters the host declares (`arbitres(account_id)`); the token that makes an action
   refuse when it would act on a state the arbiter has not seen;

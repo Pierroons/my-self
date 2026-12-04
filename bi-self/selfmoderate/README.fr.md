@@ -5,7 +5,7 @@
 **Moteur de modération communautaire autonome par raisonnement social**
 
 [![Licence : AGPL v3](https://img.shields.io/badge/Licence-AGPL_v3-blue.svg)](../../LICENSE)
-[![Status: v0.8.0](https://img.shields.io/badge/status-v0.8.0-yellow.svg)](#statut)
+[![Status: v0.9.0](https://img.shields.io/badge/status-v0.9.0-yellow.svg)](#statut)
 [![Part of: Bi-Self](https://img.shields.io/badge/part%20of-Bi--Self-blue.svg)](../README.fr.md)
 [![Companion of: SelfRecover](https://img.shields.io/badge/companion-SelfRecover-green.svg)](../selfrecover/)
 [![Self-hosted](https://img.shields.io/badge/self--hosted-yes-blue.svg)](#)
@@ -415,11 +415,11 @@ Les dates de ses messages, et le jour des motifs que `reasonsFor()` rend, suiven
 
 ## Statut
 
-🟢 **v0.8.0** — le moteur est ici, dans `src/`, et le lab l'importe comme il
+🟢 **v0.9.0** — le moteur est ici, dans `src/`, et le lab l'importe comme il
 importe SelfRecover et SelfDataGuard.
 
-**La 0.9.0 s'écrit.** La sourdine, le masquage d'un motif par l'arbitre, le geste qui accompagne la suppression d'un
-compte et une commission de recours formée de membres viennent dans une version suivante. Son socle :
+La sourdine, le masquage d'un motif par l'arbitre, le geste qui accompagne la suppression d'un compte et une
+commission de recours formée de membres viennent dans une version suivante. La 0.9.0 porte :
 - **le recours auprès d'un arbitre**, puis d'un second pour les peines les plus longues, et ses issues emboîtées
   ([Le recours](#le-recours)) ; les arbitres que l'hôte déclare (`arbitres(account_id)`) ; le jeton qui fait refuser un
   geste porté sur un état que l'arbitre n'a pas vu ;
