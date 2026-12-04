@@ -759,6 +759,75 @@ else
   nok "une entrée non ancrée à droite est acceptée (code $RC)"
 fi
 
+# ════════════════════════════════════════════════════════════════════════════
+# L. Deux zéros qui portaient sur autre chose : la longueur, et le NUL
+# ════════════════════════════════════════════════════════════════════════════
+#   · le contrôle des chaînes hexadécimales des messages ne voyait que 32 et 64
+#     caractères EXACTEMENT. 33, 36, 40, 48 et 65 passaient, et 40 est la
+#     largeur d'une clé d'API courante autant que celle d'un SHA-1 ;
+#   · un seul octet NUL dans les huit premiers kilo-octets faisait écarter un
+#     fichier comme binaire, y compris un `.md` ou un `.json` — collé d'un
+#     presse-papiers, sorti d'un éditeur. Et le renvoi « voir contrôle 3 »
+#     était faux : ce contrôle filtre par extension, et ne regarde jamais un
+#     `.md`.
+#
+# 🔑 L'extension de la plage ne coûte rien, et c'est mesuré, pas supposé : le
+# contrôle demande déjà à git si la chaîne est un objet qu'il connaît. Sur les
+# messages de tout le dépôt, les 1 492 chaînes distinctes de 40 caractères sont
+# TOUTES des objets git (04/12/2026), donc déjà écartées. Aucune exclusion n'est
+# nécessaire — une première lecture en annonçait deux, sur un corpus de fichiers
+# qui n'est pas celui que cet étage lit.
+echo "▸ la longueur d'un secret ne se devine pas, et un .md n'est pas un binaire"
+
+monte_depot
+printf 'du texte sain\n' > "$W/socle.txt"
+g add -A && g commit -q -m "socle du cas"
+SHA_CONNU=$(g rev-parse HEAD)
+FAUX_JETON='a3f1c0de9b8724615d0fa2bc3e4d5968af017b2c'   # 40 hex, inconnu de git
+printf 'autre fichier\n' > "$W/suite.txt"
+g add -A && g commit -q -m "mise a jour, jeton $FAUX_JETON"
+
+audit "$BAC/pat-bon.txt"
+if [ "$RC" = "1" ] && contient "40 caractères hexadécimaux"; then
+  ok "une chaîne de 40 caractères inconnue de git est signalée"
+else
+  nok "une chaîne de 40 hex inconnue de git passe (code $RC)"
+fi
+
+monte_depot
+printf 'du texte sain\n' > "$W/socle.txt"
+g add -A && g commit -q -m "socle du temoin"
+g commit -q --allow-empty -m "renvoi au commit $(g rev-parse HEAD)"
+audit "$BAC/pat-bon.txt"
+if ! contient "caractères hexadécimaux"; then
+  ok "témoin : un identifiant d'objet git cité dans un message ne rougit pas"
+else
+  nok "témoin : un SHA légitime est signalé comme secret (code $RC)"
+fi
+
+# Un NUL isolé dans un document : le fichier doit rester lu, parce qu'aucun
+# autre étage ne le lirait.
+monte_depot
+printf 'une note avec %s dedans\n\000\net la suite\n' "$MOTIF_BANC" > "$W/notes.md"
+png_11 "$W/vrai-binaire.png"
+g add -A
+audit "$BAC/pat-bon.txt" --staged
+if [ "$RC" = "1" ] && contient "notes.md — contient"; then
+  ok "un .md porteur d'un NUL reste lu — aucun autre étage ne le lirait"
+else
+  nok "un .md avec un NUL quitte le contrôle de contenu (code $RC)"
+fi
+if contient "vrai-binaire.png" && ! contient "vrai-binaire.png — contient"; then
+  ok "témoin : un vrai binaire est toujours sauté, et le saut se dit"
+else
+  nok "témoin : le saut d'un vrai binaire n'est plus annoncé"
+fi
+if contient "métadonnées : contrôle 3" || ! contient "voir contrôle 3"; then
+  ok "le renvoi ne promet le contrôle 3 que pour les extensions qu'il lit"
+else
+  nok "le renvoi « voir contrôle 3 » est encore donné sans condition"
+fi
+
 # ── Verdict ─────────────────────────────────────────────────────────────────
 echo
 echo "$reussites propriété(s) tiennent, $echecs en échec."

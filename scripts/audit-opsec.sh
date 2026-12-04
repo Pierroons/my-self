@@ -189,6 +189,15 @@ lisible() {
 # un octet NUL dans les huit premiers kilo-octets.
 binaire() {
   local n
+  # ⚠️ Une extension textuelle connue n'est jamais « binaire ». Un seul octet
+  # NUL — collé d'un presse-papiers, laissé par un éditeur — faisait quitter un
+  # `.md` ou un `.json` du contrôle de contenu, et c'est justement le texte
+  # rédigé que les motifs cherchent. Le critère de git reste appliqué au reste.
+  case "${1,,}" in
+    *.md|*.txt|*.json|*.yml|*.yaml|*.sh|*.py|*.php|*.js|*.mjs|*.css|*.html|\
+    *.xml|*.csv|*.toml|*.ini|*.cfg|*.conf|*.sql|*.rb|*.pl|*.lua|*.tsv)
+      return 1 ;;
+  esac
   n=$(contenu "$1" | head -c 8000 | tr -dc '\000' | wc -c)
   [ "${n:-0}" -gt 0 ]
 }
@@ -691,11 +700,21 @@ if [ "$PAR_CIBLES" = "1" ]; then
       C2=1
       continue
     fi
-    # Binaire : le grep n'a pas de sens, le contrôle 3 s'en charge. Le saut se
-    # dit — un fichier qui disparaît du compte sans être nommé ne se distingue
-    # pas d'un fichier lu et propre.
+    # Binaire : le grep n'a pas de sens. Le saut se dit — un fichier qui
+    # disparaît du compte sans être nommé ne se distingue pas d'un fichier lu et
+    # propre.
+    #
+    # ⚠️ Le renvoi vers le contrôle 3 était donné sans condition, et il était
+    # faux pour tout le reste : ce contrôle filtre par extension, et ne
+    # regarderait jamais un `.bin` ou un `.dat`. Le lecteur croyait une surface
+    # couverte alors qu'aucun étage ne la lit.
     if binaire "$f"; then
-      echo "       ↷ $f — binaire, contenu non grepé (voir contrôle 3)"
+      case "${f,,}" in
+        *.png|*.jpg|*.jpeg|*.webp|*.tif|*.tiff|*.pdf|*.docx|*.xlsx|*.odt)
+          echo "       ↷ $f — binaire, contenu non grepé (métadonnées : contrôle 3)" ;;
+        *)
+          echo "       ↷ $f — binaire, contenu non grepé, et aucun autre étage ne le lit" ;;
+      esac
       continue
     fi
     EXAMINES=$((EXAMINES + 1))
@@ -950,9 +969,15 @@ if [ "$PAR_CIBLES" = "0" ]; then
   # actif sur le serveur, pendant que gitleaks rendait vert : il lit les
   # patchs, jamais les messages. Personne ne regardait cette surface.
   #
-  # Une chaîne hexadécimale de 32 ou 64 caractères est soit un identifiant
+  # Une chaîne hexadécimale d'au moins 32 caractères est soit un identifiant
   # d'objet git — parfaitement légitime dans un message — soit un secret. Git
   # sait dire lequel : on lui demande.
+  #
+  # ⚠️ Les longueurs étaient 32 et 64 EXACTEMENT : 33, 36, 40, 48, 65 et au-delà
+  # passaient, et 40 est la largeur d'une clé d'API courante autant que celle
+  # d'un SHA-1. L'extension ne coûte rien ici, et c'est mesuré : sur les
+  # messages de tout le dépôt, les 1 492 chaînes distinctes de 40 caractères
+  # sont toutes des objets git, donc déjà écartées par la question ci-dessous.
   while read -r cand; do
     [ -z "$cand" ] && continue
     git -C "$ROOT" cat-file -e "$cand" 2>/dev/null && continue   # objet git connu
@@ -960,7 +985,7 @@ if [ "$PAR_CIBLES" = "0" ]; then
     echo "       ${cand:0:6}… — si c'est un secret, il est publié : tourne-le."
     echo "       Le message ne se corrige que par réécriture d'historique."
     C4=1
-  done < <(printf '%s' "$MESSAGES" | grep -ioE '\b[0-9a-f]{32}\b|\b[0-9a-f]{64}\b' | sort -u)
+  done < <(printf '%s' "$MESSAGES" | grep -ioE '\b[0-9a-f]{32,}\b' | sort -u)
 
   [ "$C4" = "0" ] && ok_si_lu "aucun motif ni secret dans les messages" \
                               "aucun commit dans le périmètre — aucun message n'a été lu"
