@@ -76,6 +76,7 @@ Recovery passphrase (entered once, remotely via boot SSH)
 | `genere-passphrase.py` | draws a diceware passphrase, printing both forms and their lengths |
 | `initramfs-post-update-verifie-selfrecover` | guard: checks the pieces, **the salt**, **the `keyfile-size` bound** and **the image the bootloader actually loads** after every initramfs build |
 | [`tests/test_installe_idempotent.sh`](./tests/test_installe_idempotent.sh) | bench: `install.sh` run again does only what is left, keeps what is local, and says TERMINÉ only when everything is in place — rootless, on a fake root |
+| [`tests/banc_root_install.sh`](./tests/banc_root_install.sh) | root bench, on demand: `install.sh` on a real root — real `cryptsetup`, real `update-initramfs` —, two passes; it writes to `/etc` and `/boot`, so only on a disposable machine (`SELFRECOVER_BANC_JETABLE=oui`) |
 | [`tests/test_verifie_slots.sh`](./tests/test_verifie_slots.sh) | bench: `verifie-slots.sh` tells the truth about what opens what, and tells a refusal from a test that could not run |
 | [`tests/test_format_slot.sh`](./tests/test_format_slot.sh) | bench: a keyscript is installed only on a slot of its own format, with the bound its key needs |
 | [`tests/test_preuve_binaire_boot.sh`](./tests/test_preuve_binaire_boot.sh) | bench: the slot is proven by the boot-time derivation binary, and INSTALL.md's reference vector holds the Argon2id profile of both the C and the Python |

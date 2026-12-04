@@ -1295,7 +1295,9 @@ sur un travail incomplet. Mettre à jour une machine demandait des gestes recons
 Bancs : `tests/test_installe_idempotent.sh` (neuf, 195 cas, sans root sur une racine factice), `test_verifie_slots.sh`
 (neuf, 18), `test_quorum_rnd.sh` (neuf, 12) ; `test_format_slot.sh` 44, `test_cle_amorcage.sh` 55,
 `test_sauvegardes.sh` 26, `test_secours_sans_shell.sh` 29, `test_label_derivation.sh` 4. Chaque correctif a son cas
-vu rouge sur le code d'avant.
+vu rouge sur le code d'avant. La CI joue les trois bancs neufs à chaque envoi, avec cinq canaris : trois pour
+l'idempotence (un slot ajouté à chaque relance, TERMINÉ sur un travail incomplet, une pièce retouchée écrasée), un
+pour la contre-épreuve de `verifie-slots.sh`, un pour la clé maîtresse du quorum.
 
 **Limites.** La version n'est pas encore éprouvée sur une machine en service : la mise à jour se fait machine par
 machine, `install.sh --verifier` d'abord, la sauvegarde d'en-tête refaite avant. Qu'une copie soit hors du bâtiment

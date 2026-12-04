@@ -78,6 +78,7 @@ Passphrase recover (saisie une fois, à distance via SSH d'amorçage)
 | `genere-passphrase.py` | tire une passphrase diceware, affiche les deux formes et leur longueur |
 | `initramfs-post-update-verifie-selfrecover` | garde-fou : vérifie les pièces, **le sel**, **la borne `keyfile-size`** et **l'image que l'amorceur charge** après chaque génération d'initramfs |
 | [`tests/test_installe_idempotent.sh`](./tests/test_installe_idempotent.sh) | banc : `install.sh` relancé ne fait que ce qui reste, garde ce qui est local, et ne dit TERMINÉ que si tout est en place — sans root, sur une racine factice |
+| [`tests/banc_root_install.sh`](./tests/banc_root_install.sh) | banc root, à la demande : `install.sh` sur une vraie racine — vrai `cryptsetup`, vrai `update-initramfs` —, deux passages ; il écrit dans `/etc` et `/boot`, donc seulement sur une machine jetable (`SELFRECOVER_BANC_JETABLE=oui`) |
 | [`tests/test_verifie_slots.sh`](./tests/test_verifie_slots.sh) | banc : `verifie-slots.sh` dit vrai sur ce qui ouvre quoi, et distingue un refus d'une épreuve impossible |
 | [`tests/test_format_slot.sh`](./tests/test_format_slot.sh) | banc : un keyscript ne se pose que sur un slot de son format, avec la borne qui va avec sa clé |
 | [`tests/test_preuve_binaire_boot.sh`](./tests/test_preuve_binaire_boot.sh) | banc : le slot se prouve par le dérivateur de l'amorçage, et le vecteur de référence d'INSTALL.md tient le profil Argon2id du C et du Python |
