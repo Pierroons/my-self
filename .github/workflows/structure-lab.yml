@@ -881,8 +881,8 @@ jobs:
         run: |
           sortie=$(php demo/lab/tests/sanity_moderate.php 2>&1) || { echo "$sortie"; exit 1; }
           echo "$sortie"
-          grep -qx '✅ 317/317 contrôles passés' <<< "$sortie" \
-            || { echo "::error::le banc de modération n'a pas joué ses 317 contrôles"; exit 1; }
+          grep -qx '✅ 371/371 contrôles passés' <<< "$sortie" \
+            || { echo "::error::le banc de modération n'a pas joué ses 371 contrôles"; exit 1; }
 
       - name: Canari — SelfModerate prolonge une peine en cours
         run: |
@@ -977,9 +977,9 @@ jobs:
           p = sys.argv[1]
           s = open(p, encoding='utf-8').read()
           avant, apres = {
-              'gracie': ("            self::designaler($pdo, $accountId, ...$tombent);\n",
-                         "            $pdo->prepare('UPDATE member_moderation SET strikes = 0, strikes_admin = 0 WHERE account_id = ?')->execute([$accountId]);\n"
-                         "            self::designaler($pdo, $accountId, ...$tombent);\n"),
+              'gracie': ("        self::designaler($pdo, $accountId, ...$tombent);\n",
+                         "        $pdo->prepare('UPDATE member_moderation SET strikes = 0, strikes_admin = 0 WHERE account_id = ?')->execute([$accountId]);\n"
+                         "        self::designaler($pdo, $accountId, ...$tombent);\n"),
               'auto':   ("            if ($etat['ban_origine'] !== 'admin') {", "            if (false) {"),
               'borne':  ("            if (!$sansFin && $seconds > self::DUREE_MAX) {", "            if (false) {"),
               'motif':  ("            if (($anticipee || $sansFin) && $motif === '') {", "            if ($anticipee && $motif === '') {"),
@@ -1273,8 +1273,8 @@ jobs:
           p = sys.argv[1]
           s = open(p, encoding='utf-8').read()
           avant, apres = {
-              'lecture': ("                if (!$contenir || $e instanceof LectureDansUneEcriture) {\n                    throw $e;\n                }\n",
-                          "                throw $e;\n"),
+              'lecture': ("        if (!$contenir || $e instanceof LectureDansUneEcriture) {\n            throw $e;\n        }\n",
+                          "        throw $e;\n"),
               'profil':  ("        if ($etat['banned']) {\n", "        if (false) {\n"),
           }[os.environ['CAS']]
           assert s.count(avant) == 1, 'plantation impossible'
@@ -1541,9 +1541,9 @@ jobs:
         run: |
           # @plante
           # Les gardes des gestes d'arbitre, retirées tour à tour : le refus
-          # quand aucun journal n'est branché — avec l'appel qui tolère un
-          # journal absent, sans quoi le geste échouerait au lieu de passer en
-          # silence ; le ban d'arbitre qui efface la revue ouverte ; la
+          # quand aucun journal n'est branché, à l'entrée et sous le verrou
+          # (`transactionDuGeste()`), puis sous le verrou seul, pour un journal
+          # débranché entre les deux ; le ban d'arbitre qui efface la revue ouverte ; la
           # transaction du balayage ; le verrou pris dans la transaction d'un
           # hôte ; le refus d'une peine qui attend sa fin ; la décision sur l'état
           # relu sous le verrou ; le refus des gestes dans la transaction d'un
@@ -1554,24 +1554,26 @@ jobs:
           # refuse hors d'une écriture du moteur — la garde le rend bruyant par
           # construction, et le canari « écrit sur une lecture » la plante.
           M=bi-self/selfmoderate/src/Moderate.php
-          for cas in journal revue balayage hote attente relecture hote-geste hote-vote inconnu enchaine compteur; do
+          for cas in journal journal_relu revue balayage hote attente relecture hote-geste hote-vote inconnu enchaine compteur; do
             cp "$M" /tmp/moderate.arbitrage.intact
             CAS="$cas" python3 - "$M" <<'PY'
           import os, sys
           p = sys.argv[1]
           s = open(p, encoding='utf-8').read()
           remplacements = {
-              'journal': [('        $sansTrace = self::refusSansJournal();\n', '        $sansTrace = null;\n', 8)],
+              'journal': [('        $sansTrace = self::refusSansJournal();\n', '        $sansTrace = null;\n', 10),
+                          ('self::refusSansJournal() ?? $ecriture()', '$ecriture()', 1)],
+              'journal_relu': [('self::refusSansJournal() ?? $ecriture()', '$ecriture()', 1)],
               'revue':   [("            )->execute([$jusqua, $maintenant, trim($motif), $episode, $maintenant, $accountId]);\n",
                            "            )->execute([$jusqua, $maintenant, trim($motif), $episode, $maintenant, $accountId]);\n            self::retirerDeLaFile($pdo, $accountId, $etat['signaux']);\n", 1)],
               'balayage': [("$close = self::transaction($pdo, static fn (): ?bool => self::rattraper($pdo, (int) $row['account_id'], contenir: true, clore: $refuse === null));",
                             "$close = self::rattraper($pdo, (int) $row['account_id'], contenir: true, clore: $refuse === null);", 1)],
               'hote':      [("                    self::ordonner($pdo, 'UPDATE member_moderation SET account_id = account_id WHERE 0');\n", '', 1)],
-              'attente':   [('$enAttente = self::refusFinEnAttente($etat);', '$enAttente = null;', 6),
+              'attente':   [('$enAttente = self::refusFinEnAttente($etat);', '$enAttente = null;', 7),
                             ('$enAttente  = self::refusFinEnAttente($etat);', '$enAttente  = null;', 1)],
-              'relecture': [('        self::rattraperSeul($pdo, $accountId);\n\n        return self::transaction($pdo, static function () use ($pdo, $accountId, $arbitreId, $motif, $seconds, $sansFin): array {\n            $etat = self::etat($pdo, $accountId);',
-                             '        self::rattraperSeul($pdo, $accountId);\n        $etatLu = self::getReputation($pdo, $accountId);\n\n        return self::transaction($pdo, static function () use ($pdo, $accountId, $arbitreId, $motif, $seconds, $sansFin, $etatLu): array {\n            self::etat($pdo, $accountId);\n            $etat = $etatLu;', 1)],
-              'hote-geste': [('$dansLHote = self::refusTransactionDeLHote($pdo);', '$dansLHote = null;', 8)],
+              'relecture': [('        self::rattraperSeul($pdo, $accountId);\n\n        return self::transactionDuGeste($pdo, static function () use ($pdo, $accountId, $arbitreId, $motif, $seconds, $sansFin): array {\n            $etat = self::etat($pdo, $accountId);',
+                             '        self::rattraperSeul($pdo, $accountId);\n        $etatLu = self::getReputation($pdo, $accountId);\n\n        return self::transactionDuGeste($pdo, static function () use ($pdo, $accountId, $arbitreId, $motif, $seconds, $sansFin, $etatLu): array {\n            self::etat($pdo, $accountId);\n            $etat = $etatLu;', 1)],
+              'hote-geste': [('$dansLHote = self::refusTransactionDeLHote($pdo);', '$dansLHote = null;', 10)],
               'hote-vote':  [('if (self::$journal === null || self::dansLaTransactionDeLHote($pdo)) {', 'if (self::$journal === null) {', 2)],
               'inconnu':    [("return $connu ? null : ['ok' => false, 'message' => static::t('Compte introuvable.')];", 'return null;', 1)],
               'enchaine':   [("                self::signaler($pdo, $accountId, 'bans_arbitre');\n", '', 1)],
@@ -1593,6 +1595,7 @@ jobs:
             fi
             case $cas in
               journal) attendu='passe sans journal' ;;
+              journal_relu) attendu='quand le journal se débranche avant sa transaction' ;;
               revue)   attendu="un ban d'arbitre efface la revue" ;;
               balayage) attendu='le balayage inscrit une fin de peine avant de tenir le verrou' ;;
               hote)      attendu="un acte s'inscrit dans la transaction d'un hôte sans le verrou" ;;
@@ -1602,6 +1605,93 @@ jobs:
               hote-vote)  attendu="un vote arme le ban automatique dans la transaction d'un hôte" ;;
               inconnu)    attendu="un geste sur un compte inexistant échoue autrement qu'en refus" ;;
               enchaine|compteur) attendu="les bans d'arbitre se perdent dans les strikes" ;;
+            esac
+            grep -qF "$attendu" <<< "$sortie" \
+              || { echo "$sortie"; echo "::error::rouge, mais pas sur le cas « $cas »"; exit 1; }
+            echo "✓ plantation « $cas » : le banc rougit, et sur son cas"
+          done
+
+      - name: Canari — SelfModerate, le recours
+        run: |
+          # @plante
+          # Chaque garde du recours, retirée une à une, doit faire rougir le banc
+          # sur son cas : la vue des arbitres, le jeton, le refus d'un geste
+          # pendant un recours, la grâce qui le clôt, chaque issue, la peine
+          # finie, la période, les récusations du second recours, la chaîne de
+          # peines, le recours en souffrance, la suspension visible.
+          M=bi-self/selfmoderate/src/Moderate.php
+          for cas in vue jeton attente grace leve strike reputation fini delai second chaine souffrance suspension gracie_peine decideurs gestes etats causes cast plancher rendue croisee convalescence ecart; do
+            cp "$M" /tmp/moderate.recours.intact
+            CAS="$cas" python3 - "$M" <<'PY'
+          import os, sys
+          p = sys.argv[1]
+          s = open(p, encoding='utf-8').read()
+          remplacements = {
+              'vue':        [("        if (!self::estArbitre($pdo, (int) $compte['id'])) {", "        if (false) {", 1)],
+              'jeton':      [("            if ($vu[$cle] !== (int) $etat[$cle]) {", "            if (false) {", 1)],
+              'attente':    [("        return self::recoursOuvertSurLaPeine($pdo, $accountId) === null ? null : ['ok' => false, 'message' => static::t(",
+                              "        return true ? null : ['ok' => false, 'message' => static::t(", 1)],
+              'grace':      [("            foreach ($recoursClos as $clos) {", "            foreach ([] as $clos) {", 1)],
+              'leve':       [("            $lever   = $issue >= self::ISSUE_RESTE_LEVE && $enCours;", "            $lever   = false;", 1)],
+              'strike':     [("            $strike  = $issue >= self::ISSUE_STRIKE_RENDU && $deja < self::ISSUE_STRIKE_RENDU && $etat['strikes'] > 0;", "            $strike  = false;", 1)],
+              'reputation': [("            $reputee = $issue >= self::ISSUE_REPUTATION_RENDUE && $deja < self::ISSUE_REPUTATION_RENDUE;", "            $reputee = false;", 1)],
+              'fini':       [("            if ($issue === self::ISSUE_RESTE_LEVE && !$enCours) {", "            if (false) {", 1)],
+              'delai':      [("        if ($rang > 0 && $peine['fin'] !== null && (int) $peine['fin'] <= $debut) {", "        if (false) {", 1)],
+              'second':     [("        return array_values(array_unique(array_map('intval', $ids)));", "        return [];", 1)],
+              'gracie_peine': [("        if ((int) $peine['id'] <= $gracie) {", "        if (false) {", 1)],
+              'decideurs':  [("SELECT arbitre_id FROM mod_peine_decideurs WHERE peine_id = ?", "SELECT arbitre_id FROM mod_peine_decideurs WHERE peine_id = ? AND 0", 1)],
+              'gestes':     [("    private const JETON = ['banned_until', 'strikes', 'vote_muted_until', 'gestes'];", "    private const JETON = ['banned_until', 'strikes', 'vote_muted_until'];", 1)],
+              'etats':      [("            $etatsLeves = $reputee ? self::deCause($etat['signaux'], ...self::ETATS_DE_REPUTATION) : [];", "            $etatsLeves = [];", 1)],
+              'causes':     [("                            AND id IN (SELECT vote_id FROM mod_peine_causes WHERE peine_id = ?)',",
+                              "                            AND (id IN (SELECT vote_id FROM mod_peine_causes WHERE peine_id = ?) OR 1)',", 1)],
+              'cast':       [("MAX(MIN(reputation + CAST(? AS INTEGER), CAST(? AS INTEGER)), CAST(? AS INTEGER))",
+                              "MAX(MIN(reputation + CAST(? AS INTEGER), CAST(? AS INTEGER)), ?)", 1)],
+              'plancher':   [("                $ecart   = self::config()->reputationInitiale - min($laissee['reputation'] + $rendu, self::config()->reputationMax);",
+                              "                $ecart   = 0;", 1)],
+              'croisee':    [("CASE WHEN effet < 0 AND blocked = 0 THEN -effet", "CASE WHEN effet < 0 THEN -effet", 1)],
+              'convalescence': [("                if ($laissee['convalescent']) {\n                    $toutEfface = true;",
+                              "                if (false) {\n                    $toutEfface = true;", 1)],
+              'ecart':      [("$comble[(int) $v['id']] = (int) $v['effet'] + $pris;", "$comble[(int) $v['id']] = 0;", 1)],
+              'rendue':     [("            $reputationRendue = $reputee && ($rendu > 0 || $auDepart",
+                              "            $reputationRendue = $reputee && (true || $auDepart", 1)],
+              'chaine':     [("            if ($debut - (int) $precedente['fin'] >= self::config()->chainePeinesSecondes) {", "            if (true) {", 1)],
+              'souffrance': [("        if ((int) $enRetard > 0) {", "        if (false) {", 1)],
+              'suspension': [("[$jusqua, $qui['id'], $qui['nom'], trim($motif), $maintenant, $maintenant, $accountId]",
+                              "[$jusqua, null, null, null, 0, $maintenant, $accountId]", 1)],
+          }[os.environ['CAS']]
+          for avant, apres, n in remplacements:
+              assert s.count(avant) == n, 'plantation impossible'
+              s = s.replace(avant, apres)
+          open(p, 'w', encoding='utf-8').write(s)
+          PY
+            [ $? -eq 0 ] || { cp /tmp/moderate.recours.intact "$M"; echo "::error::la plantation « $cas » n'a pas pris — ce canari ne prouve rien"; exit 1; }
+            if sortie=$(php demo/lab/tests/sanity_moderate.php 2>&1); then
+              cp /tmp/moderate.recours.intact "$M"; echo "$sortie"; echo "::error::le banc reste VERT avec la plantation « $cas »"; exit 1
+            fi
+            cp /tmp/moderate.recours.intact "$M"
+            cmp -s /tmp/moderate.recours.intact "$M" || { echo "::error::le fichier n'a pas été restauré à l'identique"; exit 1; }
+            if grep -qE 'Fatal error|Uncaught' <<< "$sortie"; then
+              echo "$sortie"; echo "::error::la plantation « $cas » casse le banc au lieu de le faire rougir — ce canari ne prouve rien"; exit 1
+            fi
+            case $cas in
+              vue)        attendu='un compte hors de la vue signe' ;;
+              jeton)      attendu='le jeton laisse passer un état changé' ;;
+              attente)    attendu='un geste change une peine dont le recours attend' ;;
+              grace)      attendu='la grâce le laisse ouvert' ;;
+              leve|strike|reputation) attendu='une issue fait plus ou moins que son degré' ;;
+              fini|delai) attendu="le recours d'une peine finie ne tient pas sa période" ;;
+              second|chaine) attendu='le second recours ne tient pas son seuil ou ses récusations' ;;
+              souffrance) attendu='un recours en souffrance se tait' ;;
+              suspension) attendu='une suspension du vote se cache aux autres arbitres' ;;
+              gracie_peine) attendu="une peine d'avant une grâce se conteste encore" ;;
+              decideurs)  attendu='un décideur de la peine répond au second recours' ;;
+              gestes)     attendu="un jeton d'avant passe" ;;
+              etats|causes|plancher) attendu="l'issue 3 rend trop ou trop peu" ;;
+              rendue)     attendu='la dit rendue sans rien changer' ;;
+              croisee)    attendu='une cause déjà croisée rend son point une seconde fois' ;;
+              convalescence) attendu="l'issue 3 compte deux fois la convalescence" ;;
+              ecart)      attendu='le plancher efface trop ou trop peu' ;;
+              cast)       attendu='un MAX ou un MIN du moteur prend une valeur liée sans la convertir' ;;
             esac
             grep -qF "$attendu" <<< "$sortie" \
               || { echo "$sortie"; echo "::error::rouge, mais pas sur le cas « $cas »"; exit 1; }
@@ -1773,7 +1863,7 @@ jobs:
               'relu':    (M, "            } catch (RepriseManquante $e) {\n                $sansReprise ??= $e;\n            }\n", "            } catch (\\DomainException $e) {\n                $sansReprise ??= $e;\n            }\n", 1),
               'relit':   (M, "        $sansReprise = self::relireQuorumsTenus($pdo, $limite, $sansReprise);\n", "        $sansReprise ??= self::relireQuorumsTenus($pdo, $limite, null);\n", 1),
               'tour':    (M, "                    (SELECT s.derniere_le FROM mod_signaux s WHERE s.account_id = m.account_id AND s.cause = 'journal_en_panne'),\n", "", 1),
-              'date':    (M, "                $pdo->prepare(\"UPDATE mod_signaux SET derniere_le = ? WHERE account_id = ? AND cause = 'journal_en_panne'\")\n                    ->execute([$t, $accountId]);\n", "", 1),
+              'date':    (M, "        $pdo->prepare(\"UPDATE mod_signaux SET derniere_le = ? WHERE account_id = ? AND cause = 'journal_en_panne'\")\n            ->execute([$t, $accountId]);\n", "", 1),
               'lisible': (M, "            if (is_string($valeur) && preg_match('//u', $valeur) !== 1) {\n", "            if (false) {\n", 1),
               'utf8':    (M, "        if (preg_match('//u', $texte) !== 1) {\n", "        if (false) {\n", 1),
               'ligne':   (M, "contenir: true, creer: false));", "contenir: true));", 1),
@@ -1887,8 +1977,8 @@ jobs:
         run: |
           sortie=$(php bi-self/selfmoderate/tests/sanity_installation.php 2>&1) || { echo "$sortie"; exit 1; }
           echo "$sortie"
-          grep -qx '✅ 44/44 contrôles passés' <<< "$sortie" \
-            || { echo "::error::le banc de l'installation n'a pas joué ses 44 contrôles"; exit 1; }
+          grep -qx '✅ 46/46 contrôles passés' <<< "$sortie" \
+            || { echo "::error::le banc de l'installation n'a pas joué ses 46 contrôles"; exit 1; }
 
       - name: Canari — SelfModerate oublie une étape de l'installation, écrit sans rien avoir à faire, ou avale un refus
         run: |
@@ -1925,10 +2015,10 @@ jobs:
                      constats_fin exige_refus a_blanc_reprises refus_sous_verrou check_valeur check_horloge comptes_dates \
                      doublons_filtre doublons_nuls doublons_colonnes double_temp filtre_lu drapeau_partiel casse declencheur \
                      ordre colonne_hote compte_tu ouvrir sonde_revenue arret marqueur_valide compagnon_vu vote_nomme cases_fermees \
-                     lecture_refusee r7_cause guillemets filtre_sans_s filtre_espace default_null defaut_zero cle_composee alias_rowid \
+                     garde_oubliee guillemets filtre_sans_s filtre_espace default_null defaut_zero cle_composee alias_rowid \
                      ligne_tue casse_doubles vue_temp casse_ailleurs casse_colonnes nommer_colonne reprise_brute enveloppe \
                      drapeau_seul commentaires sans_marqueur previous_perdu null_casse ouverture_avalee validation_avalee \
-                     requete_nue garde_absente signal_tu horloge_tue horloge_texte silencieux desc sans_rowid tranche mode \
+                     requete_nue garde_absente signal_tu horloge_tue horloge_texte desc sans_rowid tranche \
                      migrer_nomme ensure_nomme; do
             PLANTE=$(mktemp -d)
             cp -r bi-self/selfmoderate/src "$PLANTE/src"
@@ -1936,19 +2026,19 @@ jobs:
           import os, pathlib
           S, M = 'Schema.php', 'Moderate.php'
           plantations = {
-              'colonne':      [(S, "['strikes_admin', 'chute_soldee_le', 'chute_soldee_vote', 'soutien_lu_le']", "['strikes_admin', 'chute_soldee_le', 'chute_soldee_vote']")],
+              'colonne':      [(S, "'strikes_admin', 'chute_soldee_le', 'chute_soldee_vote', 'soutien_lu_le',\n", "'strikes_admin', 'chute_soldee_le', 'chute_soldee_vote',\n")],
               'index_unique': [(S, "'idx_signaux_compte'  => ['mod_signaux', ['account_id', 'cause'], true, null],", "'idx_signaux_compte'  => ['mod_signaux', ['account_id', 'cause'], false, null],")],
               'remplissage':  [(M, "if ($etape['objet'] === 'mod_votes.voter_created_at') {", "if (false) {")],
               'solde':        [(M, "if ($etape['objet'] === 'member_moderation.chute_soldee_vote') {", "if (false) {")],
               'reprise_signaux': [(M, "private const REPRISE_DE = ['mod_signaux' => 'signaux', 'mod_peines' => 'bans'];", "private const REPRISE_DE = ['mod_peines' => 'bans'];")],
               'reprise_bans':    [(M, "private const REPRISE_DE = ['mod_signaux' => 'signaux', 'mod_peines' => 'bans'];", "private const REPRISE_DE = ['mod_signaux' => 'signaux'];")],
-              'relecture':    [(M, "            return self::transaction($pdo, static function () use ($pdo): array {\n"
-                                   "                // Sous le verrou, la base se relit : une autre connexion a pu la monter entre-temps.\n"
-                                   "                $lu = Schema::lire($pdo);\n"
-                                   "                self::refuserLaMontee(self::empechementsDeMontee($pdo, $lu));\n",
-                                   "            return self::transaction($pdo, static function () use ($pdo, $lu): array {\n")],
-              'sans_verrou':  [(M, "            if ($complet && !$aBlanc) {\n                return [];\n            }\n", "")],
-              'a_blanc':      [(M, "            if ($aBlanc) {\n                $prevues = [];\n", "            if (false) {\n                $prevues = [];\n")],
+              'relecture':    [(M, "        return self::transaction($pdo, static function () use ($pdo): array {\n"
+                                   "            // Sous le verrou, la base se relit : une autre connexion a pu la monter entre-temps.\n"
+                                   "            $lu = Schema::lire($pdo);\n"
+                                   "            self::refuserLaMontee(self::empechementsDeMontee($pdo, $lu));\n",
+                                   "        return self::transaction($pdo, static function () use ($pdo, $lu): array {\n")],
+              'sans_verrou':  [(M, "        if ($complet && !$aBlanc) {\n            return [];\n        }\n", "")],
+              'a_blanc':      [(M, "        if ($aBlanc) {\n            $prevues = [];\n", "        if (false) {\n            $prevues = [];\n")],
               'refus_avale':  [(M, "        if ($empeche !== []) {\n            throw new \\LogicException(\n                'SelfModerate : monter() ne peut pas monter cette base",
                                    "        if (false) {\n            throw new \\LogicException(\n                'SelfModerate : monter() ne peut pas monter cette base")],
               'autoincrement': [(S, "                && preg_match('/\\bAUTOINCREMENT\\b/i', self::sansCommentaires((string) $objet['sql'])) !== 1) {", "                && false) {")],
@@ -1959,25 +2049,25 @@ jobs:
                                        "        if (false) {\n            throw new \\LogicException(\n                'SelfModerate : monter() ne se joue pas")],
               'marque':       [(M, "            if (!$schemaAcquis) {\n                foreach ([self::$schemaVerifie, self::$indexVerifie] as $marques) {\n",
                                    "            if (false) {\n                foreach ([self::$schemaVerifie, self::$indexVerifie] as $marques) {\n")],
-              'errmode':      [(M, "        $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);\n        try {\n            $lu      = Schema::lire($pdo);\n",
-                                   "        try {\n            $lu      = Schema::lire($pdo);\n")],
-              'mode_rendu':   [(M, "        } finally {\n            $pdo->setAttribute(PDO::ATTR_ERRMODE, $mode);\n        }\n", "        } finally {\n        }\n")],
+              'errmode':      [(M, "        $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);\n\n        return new class ($pdo, $mode) {",
+                                   "        return new class ($pdo, $mode) {")],
+              'mode_rendu':   [(M, "                $this->pdo->setAttribute(PDO::ATTR_ERRMODE, $this->mode);\n", "")],
               'exige_index':  [(S, "            if ($etape['etape'] === 'index' && !self::INDEX[$etape['objet']][2]) {\n", "            if ($etape['etape'] === 'index') {\n")],
               'exige_schema': [(M, "        if ($incomplet !== null) {\n            throw $incomplet;\n        }\n", "")],
               'constat':      [(M, "            'orpheline'  => 'des peines ouvertes n\\'ont plus de ban en cours, fermé hors du moteur : Moderate::migrerBans()',\n", "")],
               'prealable_config':  [(M, "            if (self::$config === null) {\n                $empeche[] = ['etape' => 'prealable', 'objet' => 'config',",
                                         "            if (false) {\n                $empeche[] = ['etape' => 'prealable', 'objet' => 'config',")],
               'prealable_comptes': [(M, "        if (in_array('mod_votes.voter_created_at', array_column($lu['a_faire'], 'objet'), true)) {\n", "        if (false) {\n")],
-              'constats_fin': [(M, "                return [...$faites, ...self::constatsDeMontee($pdo)];\n", "                return $faites;\n")],
+              'constats_fin': [(M, "            return [...$faites, ...self::constatsDeMontee($pdo)];\n", "            return $faites;\n")],
               'exige_refus':  [(S, "        $manque = array_column($lu['refus'], 'detail');\n", "        $manque = [];\n")],
-              'a_blanc_reprises': [(M, "                foreach (self::reprisesDeMontee($lu) as $reprise) {\n"
-                                       "                    $prevues[] = ['etape' => 'reprise', 'objet' => $reprise, 'fait' => false];\n"
-                                       "                }\n", "")],
-              'refus_sous_verrou': [(M, "                $lu = Schema::lire($pdo);\n                self::refuserLaMontee(self::empechementsDeMontee($pdo, $lu));\n",
-                                        "                $lu = Schema::lire($pdo);\n")],
+              'a_blanc_reprises': [(M, "            foreach (self::reprisesDeMontee($lu) as $reprise) {\n"
+                                       "                $prevues[] = ['etape' => 'reprise', 'objet' => $reprise, 'fait' => false];\n"
+                                       "            }\n", "")],
+              'refus_sous_verrou': [(M, "            $lu = Schema::lire($pdo);\n            self::refuserLaMontee(self::empechementsDeMontee($pdo, $lu));\n",
+                                        "            $lu = Schema::lire($pdo);\n")],
               'check_valeur':  [(S, "'INTEGER NOT NULL CHECK (value IN (-1, 1))'", "'INTEGER NOT NULL'")],
               'check_horloge': [(S, "'INTEGER PRIMARY KEY CHECK (id = 1)'", "'INTEGER PRIMARY KEY'")],
-              'comptes_dates': [(M, "                        $faite['comptes'] = (int) $pdo->query('SELECT COUNT(*) FROM mod_votes WHERE voter_created_at IS NOT NULL')->fetchColumn();\n", "")],
+              'comptes_dates': [(M, "                    $faite['comptes'] = (int) $pdo->query('SELECT COUNT(*) FROM mod_votes WHERE voter_created_at IS NOT NULL')->fetchColumn();\n", "")],
               'doublons_filtre':   [(S, '($filtre !== null ? " AND ($filtre)" : \'\')', "''")],
               'doublons_nuls':     [(S, "array_map(static fn (string $c): string => $c . ' IS NOT NULL', $sur)", "['1']")],
               'doublons_colonnes': [(S, "$doublons = $unique && in_array($table, $completes, true) ?", "$doublons = $unique && in_array($table, $presentes, true) ?")],
@@ -2013,9 +2103,9 @@ jobs:
               'arret':        [(M, "            self::$transactionOuverteSur = $pdo;\n            self::defaireALArret();\n", "            self::$transactionOuverteSur = $pdo;\n")],
               'vote_nomme':   [(M, "            return $stmt;\n        } catch (\\PDOException $e) {\n            throw self::nommer($pdo, $e);\n",
                                    "            return $stmt;\n        } catch (\\PDOException $e) {\n            throw $e;\n")],
-              'cases_fermees': [(M, "                        $faite['cases_fermees'] = max(0, $avant - $ouvertes());\n", "")],
-              'lecture_refusee': [(M, "            if (!$lue) {\n", "            if (false) {\n")],
-              'r7_cause':     [(M, "implode(' ', ($premier === false ? $pdo : $premier)->errorInfo())", "implode(' ', $pdo->errorInfo())")],
+              'cases_fermees': [(M, "                    $faite['cases_fermees'] = max(0, $avant - $ouvertes());\n", "")],
+              'garde_oubliee': [(M, "    public static function adminPardon(PDO $pdo, int $accountId, mixed $arbitre, ?string $motif = null, ?array $vu = null): array\n    {\n        $garde = self::enExceptions($pdo);\n",
+                                    "    public static function adminPardon(PDO $pdo, int $accountId, mixed $arbitre, ?string $motif = null, ?array $vu = null): array\n    {\n")],
               'guillemets':   [(S, "                return in_array(strtolower($nom), $colonnes, true) ? $nom : $m[0];\n", "                return $nom;\n")],
               'filtre_sans_s': [(S, "'/\\)\\s*WHERE\\b(.*)$/is'", "'/\\)\\s*WHERE\\b(.*)$/i'")],
               'filtre_espace': [(S, "'/\\)\\s*WHERE\\b(.*)$/is'", "'/\\)\\s+WHERE\\b(.*)$/is'")],
@@ -2032,7 +2122,7 @@ jobs:
               'casse_ailleurs': [(S, "WHERE lower(name) = ? LIMIT 1", "WHERE name = ? LIMIT 1")],
               'casse_colonnes': [(S, "            $colonnes[$table][] = strtolower((string) $l['c']);\n", "            $colonnes[$table][] = (string) $l['c'];\n")],
               'nommer_colonne': [(M, "'/no such (table|column)/'", "'/no such table/'")],
-              'reprise_brute': [(M, "                throw self::nommer($pdo, $e);\n            }\n            if (!$lue) {", "                throw $e;\n            }\n            if (!$lue) {")],
+              'reprise_brute': [(M, "                throw self::nommer($pdo, $e);\n            }\n            $compte = $premier->fetchColumn();", "                throw $e;\n            }\n            $compte = $premier->fetchColumn();")],
               'enveloppe':    [(M, "        return rtrim((string) preg_replace('/^SelfModerate : /', '', $message), '.');\n", "        return $message;\n")],
               'drapeau_seul': [(S, " && $lu['partiel'] === ($filtre !== null)", '')],
               'commentaires': [(S, "        return (string) preg_replace('~--[^\\n]*|/\\*.*?(?:\\*/|$)~s', ' ', $sql);", "        return (string) preg_replace(['~/\\*.*?\\*/~s', '~--[^\\n]*~'], ' ', $sql);")],
@@ -2045,12 +2135,11 @@ jobs:
               'garde_absente': [(M, "                    if (@$pdo->exec('ROLLBACK TO ' . self::GARDE) !== false) {\n                        @$pdo->exec('ROLLBACK');\n                    }\n", "                    @$pdo->exec('ROLLBACK');\n")],
               'signal_tu': [(M, "        if (self::inscrite($pdo, $pose, 'mod_signaux', ['account_id' => $accountId, 'cause' => $cause])) {", '        if ($pose->rowCount() === 1) {')],
               'horloge_tue': [(M, '        if ($avance->rowCount() === 0) {\n            self::inscrite(', '        if (false) {\n            self::inscrite(')],
-              'horloge_texte': [(M, '        $avance->bindValue(1, $t, PDO::PARAM_INT);\n        $avance->execute();\n', '        $avance->execute([$t]);\n')],
-              'silencieux': [(M, "        if ($pose->errorCode() !== '00000') {\n", '        if (false) {\n')],
+              'horloge_texte': [(M, "max(instant, CAST(? AS INTEGER))", "max(instant, ?)"),
+                                (M, '        $avance->bindValue(1, $t, PDO::PARAM_INT);\n        $avance->execute();\n', '        $avance->execute([$t]);\n')],
               'desc': [(S, "        $aliasDuRowid = $aliasDuRowid && !$sansRowid && !self::cleDecroissante($creation, (string) $l['c']);", '        $aliasDuRowid = $aliasDuRowid && !$sansRowid;')],
               'sans_rowid': [(S, "        $aliasDuRowid = $aliasDuRowid && !$sansRowid && !self::cleDecroissante($creation, (string) $l['c']);", "        $aliasDuRowid = $aliasDuRowid && !self::cleDecroissante($creation, (string) $l['c']);")],
               'tranche': [(M, "            if ($e->getCode() === '23000' && str_contains($e->getMessage(), 'UNIQUE constraint failed')) {", "            if ($e->getCode() === '23000') {")],
-              'mode': [(M, '        $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);\n        $e = null;\n', '        $e = null;\n')],
               'migrer_nomme': [(M, "        $avant = (int) self::lireOuNommer($pdo, 'SELECT COUNT(*) FROM mod_signaux', [])->fetchColumn();", "        $avant = (int) $pdo->query('SELECT COUNT(*) FROM mod_signaux')->fetchColumn();")],
               'ensure_nomme': [(M, '        } catch (\\PDOException $e) {\n            throw self::nommer($pdo, $e);\n        }\n        self::inscrite(', '        } catch (\\PDOException $e) {\n            throw $e;\n        }\n        self::inscrite(')],
           }[os.environ['CAS']]
@@ -2089,7 +2178,6 @@ jobs:
               sonde_revenue)     attendu="✗ ⭐ le moteur défait en silence une écriture de l'hôte encore en cours" ;;
               arret|compagnon_vu) attendu="✗ ⭐ la transaction du moteur survit au script qui meurt dedans" ;;
               marqueur_valide)   attendu="✗ ⭐ le moteur défait à l'arrêt une transaction de l'hôte, après avoir validé la sienne" ;;
-              r7_cause)          attendu="✗ ⭐ une lecture refusée se lit « aucun désaccord »" ;;
               guillemets|filtre_sans_s|filtre_espace|filtre_lu|drapeau_partiel)
                                  attendu="✗ ⭐ le filtre d'un index se lit autrement que SQLite le lit" ;;
               default_null|defaut_zero|cle_composee|alias_rowid|ligne_tue)
@@ -2101,9 +2189,9 @@ jobs:
               drapeau_seul|commentaires) attendu="✗ ⭐ le filtre d'un index se lit autrement que SQLite le lit" ;;
               sans_marqueur)     attendu="✗ ⭐ sous un PDO d'avant 8.4, le moteur prend sa propre transaction pour celle d'un hôte" ;;
               previous_perdu)    attendu="✗ ⭐ le moteur ne reconnaît pas la transaction qu'un hôte ouvre en SQL" ;;
-              null_casse|signal_tu|horloge_tue|silencieux|desc|sans_rowid|tranche)
+              null_casse|signal_tu|horloge_tue|desc|sans_rowid|tranche)
                                  attendu="✗ ⭐ une colonne de l'hôte qui interdit les lignes du moteur passe, ou une colonne inoffensive est refusée" ;;
-              ouverture_avalee|mode) attendu="✗ ⭐ sous un PDO silencieux ou qui avertit, la transaction invisible ne se nomme pas, ou quelque chose s'écrit" ;;
+              ouverture_avalee) attendu="✗ ⭐ sous un PDO silencieux ou qui avertit, la transaction invisible ne se nomme pas, ou quelque chose s'écrit" ;;
               validation_avalee) attendu="✗ ⭐ une validation refusée pendant le balayage est avalée, ou ne se nomme pas" ;;
               requete_nue)       attendu="✗ ⭐ le moteur défait en silence une écriture de l'hôte encore en cours" ;;
               garde_absente)     attendu="✗ ⭐ le moteur défait à l'arrêt une transaction que l'hôte a rouverte" ;;
@@ -2111,7 +2199,7 @@ jobs:
               migrer_nomme|ensure_nomme) attendu="✗ ⭐ une lecture de l'arbitre ou le balayage rend l'erreur de la base sur une base non montée" ;;
               vote_nomme)        attendu="✗ ⭐ un vote ou un geste d'arbitre sur une base non montée rend l'erreur de la base" ;;
               cases_fermees)     attendu="✗ la reprise des signaux referme une case sans le dire" ;;
-              lecture_refusee)   attendu="✗ ⭐ une lecture refusée se lit « aucun désaccord »" ;;
+              garde_oubliee)     attendu="✗ ⭐ une entrée publique lit ou écrit sans le garde du mode exception" ;;
               transaction_hote)  attendu="✗ monter() crée ses tables dans la transaction d'un hôte" ;;
               marque)            attendu="✗ ⭐ un échec en cours de passe laisse une trace, se tait, ou marque la connexion" ;;
               errmode|mode_rendu) attendu="✗ sous un PDO silencieux, un ordre refusé est validé, ou la connexion change de mode" ;;
@@ -2136,9 +2224,9 @@ jobs:
           S=bi-self/selfmoderate/src/Schema.php
           L=demo/lab/schema.sql
           sortie=$(php demo/lab/tests/sanity_moderate.php 2>&1) && rc=0 || rc=$?
-          grep -qx '✅ 317/317 contrôles passés' <<< "$sortie" \
+          grep -qx '✅ 371/371 contrôles passés' <<< "$sortie" \
             || { grep -m 5 -e '✗' <<< "$sortie" || true; tail -2 <<< "$sortie"
-                 echo "::error::le banc de modération intact ne joue pas ses 317 contrôles (rc=$rc) : ce canari ne prouverait rien"; exit 1; }
+                 echo "::error::le banc de modération intact ne joue pas ses 371 contrôles (rc=$rc) : ce canari ne prouverait rien"; exit 1; }
           cp "$S" /tmp/schemas.module.intact
           cp "$L" /tmp/schemas.lab.intact
           restaurer() { cp /tmp/schemas.module.intact "$S"; cp /tmp/schemas.lab.intact "$L"; }
@@ -2304,20 +2392,20 @@ jobs:
         run: |
           php -v | head -1
           sortie=$(php bi-self/selfmoderate/tests/sanity_installation.php 2>&1) || { echo "$sortie"; exit 1; }
-          grep -qx '✅ 44/44 contrôles passés' <<< "$sortie" \
-            || { echo "$sortie"; echo "::error::le banc de l'installation n'a pas joué ses 44 contrôles sous cette version"; exit 1; }
+          grep -qx '✅ 46/46 contrôles passés' <<< "$sortie" \
+            || { echo "$sortie"; echo "::error::le banc de l'installation n'a pas joué ses 46 contrôles sous cette version"; exit 1; }
 
       - name: Garde-fou — SelfModerate sous une version d'avant la 8.4, les promesses
         run: |
           sortie=$(php bi-self/selfmoderate/tests/sanity_promesses.php 2>&1) || { echo "$sortie"; exit 1; }
-          grep -qx '✅ 87/87 contrôles passés' <<< "$sortie" \
-            || { echo "$sortie"; echo "::error::le banc des promesses n'a pas joué ses 87 contrôles sous cette version"; exit 1; }
+          grep -qx '✅ 107/107 contrôles passés' <<< "$sortie" \
+            || { echo "$sortie"; echo "::error::le banc des promesses n'a pas joué ses 107 contrôles sous cette version"; exit 1; }
 
       - name: Garde-fou — SelfModerate sous une version d'avant la 8.4, le banc du lab
         run: |
           sortie=$(php demo/lab/tests/sanity_moderate.php 2>&1) || { tail -n 30 <<< "$sortie"; exit 1; }
-          grep -qx '✅ 317/317 contrôles passés' <<< "$sortie" \
-            || { tail -n 30 <<< "$sortie"; echo "::error::le banc de modération n'a pas joué ses 317 contrôles sous cette version"; exit 1; }
+          grep -qx '✅ 371/371 contrôles passés' <<< "$sortie" \
+            || { tail -n 30 <<< "$sortie"; echo "::error::le banc de modération n'a pas joué ses 371 contrôles sous cette version"; exit 1; }
 
   # Les quatre canaris les plus lourds de SelfModerate 0.9.0, tenus à part. Dans
   # `lab-3`, ils portaient le job à environ 120 minutes pour un plafond de 90 :
@@ -2350,9 +2438,9 @@ jobs:
           sortie=$(php demo/lab/tests/sanity_moderate.php 2>&1) && rc=0 || rc=$?
           # Recherches par here-string : sous `pipefail`, un `grep -q` qui sort tôt tue
           # l'`echo` d'une sortie de plus de 64 Ko, et le tube dirait « absent ».
-          grep -qx '✅ 317/317 contrôles passés' <<< "$sortie" \
+          grep -qx '✅ 371/371 contrôles passés' <<< "$sortie" \
             || { grep -m 5 -e '✗' <<< "$sortie" || true; tail -2 <<< "$sortie"
-                 echo "::error::le banc de modération intact ne joue pas ses 317 contrôles (rc=$rc) : ce canari ne prouverait rien"; exit 1; }
+                 echo "::error::le banc de modération intact ne joue pas ses 371 contrôles (rc=$rc) : ce canari ne prouverait rien"; exit 1; }
           # Des défauts plantés un à un — le moteur, la console, la route de balayage, la
           # règle du lab et sa migration —,
           # chaque fichier restauré avant le suivant ; chaque plantation est jugée, même
@@ -2391,7 +2479,7 @@ jobs:
               # avant X1 : construite depuis le code, pour chacun des six gestes.
               s = open(M, encoding='utf-8').read()
               i = s.index('    public static function ' + geste + '(')
-              debut = s.index('        self::rattraperSeul($pdo, $accountId);\n\n        return self::transaction(', i)
+              debut = s.index('        self::rattraperSeul($pdo, $accountId);\n\n        return self::transactionDuGeste(', i)
               qui = ("            $qui = self::arbitre($pdo, $arbitreId, $accountId);\n            if (is_string($qui)) {\n"
                      "                return ['ok' => false, 'message' => $qui];\n            }\n")
               fin = s.index(qui, debut) + len(qui)
@@ -2455,7 +2543,7 @@ jobs:
               'garde_auto':   (M, "        $signaux = self::signauxDe($pdo, $accountId);\n        self::exigerAucunePeineOuverte($pdo, $accountId);\n",
                                   "        $signaux = self::signauxDe($pdo, $accountId);\n", HIST),
               'fin_echeance': (M, "            self::fermerPeine($pdo, $accountId, $avance['fin']['jusqu_a'], 'echeance', null);\n", "", ORPH),
-              'fin_levee':    (M, "            self::fermerPeine($pdo, $accountId, $maintenant, 'levee', $qui);\n", "", ORPH),
+              'fin_levee':    (M, "        self::fermerPeine($pdo, $accountId, $t, $cause, $qui);\n", "", ORPH),
               'fin_grace':    (M, "                self::fermerPeine($pdo, $accountId, $maintenant, 'grace', $qui);\n", "", ORPH),
               'borne_prolonger': (M, "($secondes > self::DUREE_MAX || $etat['banned_until'] + $secondes - $maintenant > self::DUREE_MAX)",
                                   "($secondes >= self::SANS_FIN - $etat['banned_until'])",
@@ -2510,9 +2598,9 @@ jobs:
           # @plante
           # Témoin d'abord : le banc intact doit jouer tous ses contrôles.
           sortie=$(php demo/lab/tests/sanity_moderate.php 2>&1) && rc=0 || rc=$?
-          grep -qx '✅ 317/317 contrôles passés' <<< "$sortie" \
+          grep -qx '✅ 371/371 contrôles passés' <<< "$sortie" \
             || { grep -m 5 -e '✗' <<< "$sortie" || true; tail -2 <<< "$sortie"
-                 echo "::error::le banc de modération intact ne joue pas ses 317 contrôles (rc=$rc) : ce canari ne prouverait rien"; exit 1; }
+                 echo "::error::le banc de modération intact ne joue pas ses 371 contrôles (rc=$rc) : ce canari ne prouverait rien"; exit 1; }
           # Le croisement, sa trêve, ses plafonds, la convalescence, les motifs, la salve, les raisons qu'une page publique tait et la fin réelle
           # d'un ban dans le moteur ; la route de vote, la page
           # publique, les votes reçus, les fins de ban et le blocage dans le lab. Qu'un
@@ -2641,9 +2729,9 @@ jobs:
           # @plante
           # Témoin d'abord : le banc intact doit jouer tous ses contrôles.
           sortie=$(php demo/lab/tests/sanity_moderate.php 2>&1) && rc=0 || rc=$?
-          grep -qx '✅ 317/317 contrôles passés' <<< "$sortie" \
+          grep -qx '✅ 371/371 contrôles passés' <<< "$sortie" \
             || { grep -m 5 -e '✗' <<< "$sortie" || true; tail -2 <<< "$sortie"
-                 echo "::error::le banc de modération intact ne joue pas ses 317 contrôles (rc=$rc) : ce canari ne prouverait rien"; exit 1; }
+                 echo "::error::le banc de modération intact ne joue pas ses 371 contrôles (rc=$rc) : ce canari ne prouverait rien"; exit 1; }
           # La part elle-même, son solde net, les votes tombés qu'elle ne compte pas,
           # l'âge au moment du vote, sa fenêtre en jours, le signal qu'elle laisse voir et
           # la salve qu'elle ne relance pas ; ce qu'elle compte (l'effet des votes, et un
@@ -2888,9 +2976,9 @@ jobs:
           # @plante
           # Témoin d'abord : le banc intact doit jouer tous ses contrôles.
           sortie=$(php demo/lab/tests/sanity_moderate.php 2>&1) && rc=0 || rc=$?
-          grep -qx '✅ 317/317 contrôles passés' <<< "$sortie" \
+          grep -qx '✅ 371/371 contrôles passés' <<< "$sortie" \
             || { grep -m 5 -e '✗' <<< "$sortie" || true; tail -2 <<< "$sortie"
-                 echo "::error::le banc de modération intact ne joue pas ses 317 contrôles (rc=$rc) : ce canari ne prouverait rien"; exit 1; }
+                 echo "::error::le banc de modération intact ne joue pas ses 371 contrôles (rc=$rc) : ce canari ne prouverait rien"; exit 1; }
           # Ce que rend un vote que les votes des autres font tomber, la lecture des
           # comptes votés, le seuil des motifs par sens et sur les motifs rendus ; le droit
           # de vote relu sous le verrou, le motif jugé avant lui, l'auteur qui doit être un
@@ -2966,7 +3054,7 @@ jobs:
               'dm_cite':        ("                    if (is_numeric($ligne[0]) && (int) (float) $ligne[0] >= intdiv($l['t'], 2)) {", "                    if (false) {", ILLISIBLE),
               'dm_decide':      ("            || ($voix['illisibles'] === 0 && $voix['voix'] >= self::config()->voixPourSanction($seuil));",
                                  "            || $voix['voix'] >= self::config()->voixPourSanction($seuil);", DM),
-              'horloge_temoin': ("        $avance = $pdo->prepare('UPDATE mod_horloge SET instant = max(instant, ?) WHERE id = 1');",
+              'horloge_temoin': ("        $avance = $pdo->prepare('UPDATE mod_horloge SET instant = max(instant, CAST(? AS INTEGER)) WHERE id = 1');",
                                  "        $avance = $pdo->prepare('UPDATE mod_horloge SET instant = ? WHERE id = 1');", HORLOGE),
               'horloge_ecriture': ("            self::avancerHorloge($pdo);\n", "", HORLOGE),
               'horloge_etat':   ("        if ($inscrit > self::maintenant()) {", "        if (false) {", HORLOGE),
@@ -3038,9 +3126,9 @@ jobs:
           # @plante
           # Témoin d'abord : le banc intact doit jouer tous ses contrôles.
           sortie=$(php demo/lab/tests/sanity_moderate.php 2>&1) && rc=0 || rc=$?
-          grep -qx '✅ 317/317 contrôles passés' <<< "$sortie" \
+          grep -qx '✅ 371/371 contrôles passés' <<< "$sortie" \
             || { grep -m 5 -e '✗' <<< "$sortie" || true; tail -2 <<< "$sortie"
-                 echo "::error::le banc de modération intact ne joue pas ses 317 contrôles (rc=$rc) : ce canari ne prouverait rien"; exit 1; }
+                 echo "::error::le banc de modération intact ne joue pas ses 371 contrôles (rc=$rc) : ce canari ne prouverait rien"; exit 1; }
           # La déclaration de l'hôte et ce qu'elle décide : le repli sur la démonstration,
           # le ban et le retrait du vote en service, les bornes du service et de la
           # démonstration, `dm` sous HORS_MOTEUR ; la sanction due et la réponse de
@@ -3217,20 +3305,20 @@ jobs:
               'file':      (M, "              WHERE s.cause = ? AND s.vu_le IS NULL\n", "              WHERE s.cause = ?\n", 1),
               'comptes':   (M, "              WHERE s.vu_le IS NULL\n           GROUP BY s.account_id", "              WHERE 1\n           GROUP BY s.account_id", 1),
               'bans':      (M, "AND s.cause = 'ban_auto' AND s.vu_le IS NULL", "AND s.cause = 'ban_auto'", 1),
-              'reprise':   (M, "CASE WHEN needs_review = 0 THEN updated_at END\n               FROM member_moderation\n              WHERE ban_origine",
-                               "CASE WHEN needs_review = 0 THEN updated_at END\n               FROM member_moderation\n              WHERE 0 AND ban_origine", 1),
+              'reprise':   (M, "CASE WHEN needs_review = 0 THEN COALESCE(updated_at, ?) END\n               FROM member_moderation\n              WHERE ban_origine",
+                               "CASE WHEN needs_review = 0 THEN COALESCE(updated_at, ?) END\n               FROM member_moderation\n              WHERE 0 AND ban_origine", 1),
               'grace':     (M, "                $s['famille'] === 'etat' || ($s['cause'] === 'meute_recidive' && $rangEfface > 0) || $s['cause'] === 'bans_arbitre'));\n",
                                "                true));\n", 1),
-              'maintien':  (M, "            self::retirerDeLaFile($pdo, $accountId, [$vise]);\n\n            return ['ok' => true, 'message' => static::t('Ban maintenu",
-                               "            self::retirerDeLaFile($pdo, $accountId, $etat['signaux']);\n\n            return ['ok' => true, 'message' => static::t('Ban maintenu", 1),
+              'maintien':  (M, "            self::retirerDeLaFile($pdo, $accountId, [$vise]);\n\n            self::compterGeste($pdo, $accountId);\n\n            return ['ok' => true, 'message' => static::t('Ban maintenu",
+                               "            self::retirerDeLaFile($pdo, $accountId, $etat['signaux']);\n\n            self::compterGeste($pdo, $accountId);\n\n            return ['ok' => true, 'message' => static::t('Ban maintenu", 1),
               'resume':    (M, "        $pdo->prepare('UPDATE member_moderation SET needs_review = ?, review_reason = ?, updated_at = ? WHERE account_id = ?')\n            ->execute([$cause === null ? 0 : 1, $cause, self::maintenant(), $accountId]);\n",
                                "        $pdo->prepare('UPDATE member_moderation SET needs_review = ?, review_reason = ?, updated_at = ? WHERE account_id = ?')\n            ->execute([$cause === null ? 0 : 1, null, self::maintenant(), $accountId]);\n", 1),
               'migration': (D, "if (self::$pdo->query(\"SELECT 1 FROM lab_migrations WHERE nom = 'signaux-en-table'\")->fetchColumn() === false) {", "if (true) {", 2),
               'lecture':   (M, "        if ($row !== false && (int) $row['needs_review'] && !(int) $row['signale']) {\n", "        if (false) {\n", 1),
               'pose':      (M, "        self::exigerReprise($pdo, $accountId);\n        $maintenant = self::maintenant();\n", "        $maintenant = self::maintenant();\n", 1),
               'arbitre':   (M, "convalescent = 1 AND (banned_until = 0 OR ban_origine IS NOT 'auto')", "convalescent = 1 AND banned_until = 0", 1),
-              'debut':     (M, "'ban_auto', COALESCE(NULLIF(ban_debut, 0), updated_at), COALESCE(NULLIF(ban_debut, 0), updated_at),",
-                               "'ban_auto', ban_debut, ban_debut,", 1),
+              'debut':     (M, "'ban_auto', COALESCE(NULLIF(ban_debut, 0), updated_at, ?), COALESCE(NULLIF(ban_debut, 0), updated_at, ?),",
+                               "'ban_auto', ban_debut + 0 * ?, ban_debut + 0 * ?,", 1),
               'illisible': (M, "JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR);\n    }\n\n    /**\n     * Les signaux qu'un acte",
                                "JSON_THROW_ON_ERROR);\n    }\n\n    /**\n     * Les signaux qu'un acte", 1),
               'balayage':  (M, "($neuf && !in_array($cause, ['votant_etendu', 'comptes_recents'], true))",

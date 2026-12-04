@@ -93,11 +93,12 @@ document.getElementById('btn-detecter').addEventListener('click', detecter);
     <table style="width:100%;border-collapse:collapse;font-size:12.5px">
       <thead><tr style="text-align:left;color:var(--muted)"><th style="padding:6px 8px"><?= h(t('mod.col.date')) ?></th><th><?= h(t('mod.col.voter')) ?></th><th><?= h(t('mod.col.target')) ?></th><th><?= h(t('mod.col.type')) ?></th><th><?= h(t('mod.col.reason')) ?></th></tr></thead>
       <tbody>
+      <?php $nom = static fn (?string $u): string => $u === null ? '<span style="color:var(--muted)">' . h(t('mod.compte_supprime')) . '</span>' : '@' . h($u); ?>
       <?php foreach ($blocked as $b): ?>
         <tr style="border-top:1px solid var(--border)">
           <td style="padding:6px 8px"><?= date('d/m H:i', (int) $b['created_at']) ?></td>
-          <td>@<?= h($b['voter']) ?></td>
-          <td>@<?= h($b['cible']) ?></td>
+          <td><?= $nom($b['voter']) ?></td>
+          <td><?= $nom($b['cible']) ?></td>
           <td><?= $b['value'] == 1 ? '▲' : '▼' ?> <?= h($b['target_type']) ?></td>
           <td><span style="color:var(--danger)"><?= h($b['blocked_reason']) ?></span></td>
         </tr>

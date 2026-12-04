@@ -40,6 +40,14 @@ final class Schema
             'convalescent'      => 'INTEGER NOT NULL DEFAULT 0',
             'last_regen_at'     => 'INTEGER NOT NULL DEFAULT 0',
             'vote_muted_until'  => 'INTEGER NOT NULL DEFAULT 0',
+            'vote_retire_par_id'  => 'INTEGER',
+            'vote_retire_par_nom' => 'TEXT',
+            'vote_retire_motif'   => 'TEXT',
+            'vote_retire_le'      => 'INTEGER NOT NULL DEFAULT 0',
+            'gracie_peine'      => 'INTEGER NOT NULL DEFAULT 0',
+            'strikes_remis_peine' => 'INTEGER NOT NULL DEFAULT 0',
+            'strikes_repris_le' => 'INTEGER NOT NULL DEFAULT 0',
+            'gestes'            => 'INTEGER NOT NULL DEFAULT 0',
             'chute_soldee_le'   => 'INTEGER NOT NULL DEFAULT 0',
             'chute_soldee_vote' => 'INTEGER NOT NULL DEFAULT 0',
             'soutien_lu_le'     => 'INTEGER NOT NULL DEFAULT 0',
@@ -114,6 +122,36 @@ final class Schema
             'effet'    => 'INTEGER NOT NULL',
             'vote_le'  => 'INTEGER NOT NULL',
         ],
+        // Un recours par ligne : le premier devant un arbitre (rang 1), le second
+        // devant un autre (rang 2). `fenetre_debut` est l'instant où s'ouvre la
+        // fenêtre de six mois qui le porte : la dernière décision sur la peine, plus
+        // autant de fenêtres pleines que la peine en a déjà courues.
+        'mod_recours' => [
+            'id'            => 'INTEGER PRIMARY KEY AUTOINCREMENT',
+            'peine_id'      => 'INTEGER NOT NULL',
+            'account_id'    => 'INTEGER NOT NULL',
+            'rang'          => 'INTEGER NOT NULL CHECK (rang IN (1, 2))',
+            'fenetre_debut' => 'INTEGER NOT NULL',
+            'depose_le'     => 'INTEGER NOT NULL',
+            'texte'         => 'TEXT NOT NULL',
+            'repondu_le'    => 'INTEGER',
+            'arbitre_id'    => 'INTEGER',
+            'arbitre_nom'   => 'TEXT',
+            'issue'         => 'INTEGER CHECK (issue BETWEEN 0 AND 3)',
+            'reponse'       => 'TEXT',
+            'clos_cause'    => "TEXT CHECK (clos_cause IN ('reponse', 'sans_objet'))",
+            // Ce que la réponse a réellement appliqué : rien de ce qui était déjà
+            // accordé, ou déjà à zéro, ne s'y compte.
+            'leve'              => 'INTEGER',
+            'strike_rendu'      => 'INTEGER',
+            'reputation_rendue' => 'INTEGER',
+        ],
+        // Chaque arbitre qui a décidé d'une peine — l'a prononcée ou prolongée — : tous
+        // sont récusés au second recours.
+        'mod_peine_decideurs' => [
+            'peine_id'   => 'INTEGER NOT NULL',
+            'arbitre_id' => 'INTEGER NOT NULL',
+        ],
     ];
 
     /** Les contraintes de table, là où une table en porte. */
@@ -122,11 +160,22 @@ final class Schema
             'PRIMARY KEY (peine_id, vote_id)',
             'FOREIGN KEY (peine_id) REFERENCES mod_peines(id) ON DELETE CASCADE',
         ],
+        'mod_recours' => [
+            'FOREIGN KEY (peine_id) REFERENCES mod_peines(id) ON DELETE CASCADE',
+        ],
+        'mod_peine_decideurs' => [
+            'PRIMARY KEY (peine_id, arbitre_id)',
+            'FOREIGN KEY (peine_id) REFERENCES mod_peines(id) ON DELETE CASCADE',
+        ],
     ];
 
     /** Les colonnes ajoutées depuis la 0.6 : celles qu'une table plus ancienne reçoit. */
     private const AJOUTEES = [
-        'member_moderation' => ['strikes_admin', 'chute_soldee_le', 'chute_soldee_vote', 'soutien_lu_le'],
+        'member_moderation' => [
+            'strikes_admin', 'chute_soldee_le', 'chute_soldee_vote', 'soutien_lu_le',
+            'vote_retire_par_id', 'vote_retire_par_nom', 'vote_retire_motif', 'vote_retire_le', 'gracie_peine', 'strikes_remis_peine',
+            'strikes_repris_le', 'gestes',
+        ],
         'mod_votes'         => ['voter_created_at'],
     ];
 
@@ -143,6 +192,10 @@ final class Schema
         'idx_signaux_file'    => ['mod_signaux', ['cause', 'ouvert_le'], false, null],
         'idx_peines_ouverte'  => ['mod_peines', ['account_id'], true, 'fin IS NULL'],
         'idx_peines_compte'   => ['mod_peines', ['account_id', 'id'], false, null],
+        'idx_recours_ouvert'  => ['mod_recours', ['peine_id'], true, 'clos_cause IS NULL'],
+        'idx_recours_parcours' => ['mod_recours', ['peine_id', 'fenetre_debut', 'rang'], true, null],
+        'idx_recours_compte'  => ['mod_recours', ['account_id', 'id'], false, null],
+        'idx_recours_file'    => ['mod_recours', ['depose_le'], false, 'clos_cause IS NULL'],
         'idx_modmod_revue'    => ['member_moderation', ['account_id'], false, 'needs_review = 1'],
         'idx_modmod_ban'      => ['member_moderation', ['banned_until'], false, 'banned_until > 0'],
     ];
