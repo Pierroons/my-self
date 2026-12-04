@@ -699,8 +699,8 @@ jobs:
           # `N/N` suffirait à dire que les cas joués ont réussi, jamais qu'aucun
           # n'a disparu. Ajouter un cas au banc demande donc de le monter ici —
           # cette friction est le contrôle.
-          echo "$sortie" | grep -qE '^✅ 26/26 ' \
-            || { echo "::error::le banc du garde-fou n'a pas joué ses 26 cas"; exit 1; }
+          echo "$sortie" | grep -qE '^✅ 35/35 ' \
+            || { echo "::error::le banc du garde-fou n'a pas joué ses 35 cas"; exit 1; }
 
       - name: Canari — le banc du garde-fou rougit quand le correctif disparaît
         run: |
@@ -793,8 +793,8 @@ jobs:
           echo "$sortie"
           # ⚠️ Le compte est écrit en dur : un `N/N` dirait que les cas joués ont
           # réussi, jamais qu'aucun n'a disparu.
-          echo "$sortie" | grep -qE '^✅ 26/26 ' \
-            || { echo "::error::le banc des sauvegardes n'a pas joué ses 26 cas"; exit 1; }
+          echo "$sortie" | grep -qE '^✅ 29/29 ' \
+            || { echo "::error::le banc des sauvegardes n'a pas joué ses 29 cas"; exit 1; }
 
       - name: Canari — le contrôle des sauvegardes rougit quand il cesse de mordre
         run: |
@@ -948,8 +948,8 @@ jobs:
           echo "$sortie"
           # Compte en dur : un `N/N` dirait que les cas joués passent, jamais
           # qu'aucun n'a disparu.
-          echo "$sortie" | grep -qE '^✅ 29/29 ' \
-            || { echo "::error::le banc du secours n'a pas joué ses 29 cas"; exit 1; }
+          echo "$sortie" | grep -qE '^✅ 31/31 ' \
+            || { echo "::error::le banc du secours n'a pas joué ses 31 cas"; exit 1; }
 
       - name: Canari — le banc du secours rougit si le shell revient
         run: |
@@ -987,8 +987,8 @@ jobs:
           echo "$sortie"
           # Compte en dur : un `N/N` dirait que les cas joués passent, jamais
           # qu'aucun n'a disparu.
-          echo "$sortie" | grep -qE '^✅ 55/55 ' \
-            || { echo "::error::le banc de la clé d'amorçage n'a pas joué ses 55 cas"; exit 1; }
+          echo "$sortie" | grep -qE '^✅ 48/48 ' \
+            || { echo "::error::le banc de la clé d'amorçage n'a pas joué ses 48 cas"; exit 1; }
 
       - name: Canari — le banc de la clé d'amorçage rougit si la virgule revient
         run: |
@@ -1007,7 +1007,7 @@ jobs:
             echo "::error::le banc reste VERT alors que la virgule est revenue"
             exit 1
           fi
-          echo "$sortie" | grep -q '❌ clé nue : les options, UNE espace' \
+          echo "$sortie" | grep -q "❌ la clé à poser s'ajoute en fin, bornée" \
             || { echo "$sortie"
                  echo "::error::rouge, mais pas sur la ligne à virgule"
                  exit 1; }
@@ -1047,8 +1047,8 @@ jobs:
           echo "$sortie"
           # Compte en dur : un `N/N` dirait que les cas joués passent, jamais qu'aucun
           # n'a disparu.
-          echo "$sortie" | grep -qE '^✅ 199/199 ' \
-            || { echo "::error::le banc d'idempotence n'a pas joué ses 199 cas"; exit 1; }
+          echo "$sortie" | grep -qE '^✅ 206/206 ' \
+            || { echo "::error::le banc d'idempotence n'a pas joué ses 206 cas"; exit 1; }
 
       # Trois canaris pour ce banc, un par défaut d'origine de la 0.7.0. Chacun le relance
       # en entier (environ deux minutes) dans un job qui tourne à chaque envoi : les autres
@@ -1132,8 +1132,8 @@ jobs:
           # « refusée ». Doublure de cryptsetup, ni root ni device-mapper.
           sortie=$(bash self-security/selfrecover-luks/tests/test_verifie_slots.sh)
           echo "$sortie"
-          echo "$sortie" | grep -qE '^✅ 18/18 ' \
-            || { echo "::error::le banc de verifie-slots n'a pas joué ses 18 cas"; exit 1; }
+          echo "$sortie" | grep -qE '^✅ 22/22 ' \
+            || { echo "::error::le banc de verifie-slots n'a pas joué ses 22 cas"; exit 1; }
 
       - name: Canari — le banc de verifie-slots rougit sans la contre-épreuve
         run: |

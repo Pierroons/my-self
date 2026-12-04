@@ -30,8 +30,11 @@ NAME="${CRYPTTAB_NAME:-disque}"
 # options? » puis redemande : l'invite dit alors laquelle des deux phrases elle attend,
 # la native ne passant pas par ici. En ASCII, comme tout texte de cette console.
 ESSAI=""
+# Seul un entier sans zero en tete et de quatre chiffres au plus entre dans le calcul :
+# `08` (octal invalide) ou un nombre au-dela de 2^63 arretaient dash ici, avant
+# l'invite, et la voie Recover se taisait.
 case "${CRYPTTAB_TRIED:-0}" in
-  ''|*[!0-9]*|0) ;;
+  ''|*[!0-9]*|0*|?????*) ;;
   *) ESSAI=" - essai $((CRYPTTAB_TRIED + 1)) : la precedente n'a pas ouvert, c'est la phrase Recover qui est demandee" ;;
 esac
 INVITE="Passphrase Recover-LUKS ($NAME)$ESSAI : "

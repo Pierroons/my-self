@@ -72,7 +72,7 @@ Recovery passphrase (entered once, remotely via boot SSH)
 | `selfrecover-secours.sh` | `command=` of the boot SSH key: offers the recovery passphrase **or** the native passphrase, **never a shell** |
 | `verifie-initramfs.sh` | compares the images in `/boot` with the fingerprint recorded on the encrypted volume — makes an image modified off-machine visible |
 | `verifie-sauvegardes.sh` | checks that the LUKS header and the salt have a copy **off the volume** and **current** with its slots |
-| `verifie-slots.sh` | tells whether the recovery passphrase opens each enrolled volume **today** (`--eprouve`), and which secret opens which slot (`--inventaire`) — without opening or writing anything |
+| `verifie-slots.sh` | tells whether the recovery passphrase opens each enrolled volume in crypttab **today** (`--eprouve`), and which secret opens which slot (`--inventaire`) — without opening or writing anything |
 | `genere-passphrase.py` | draws a diceware passphrase, printing both forms and their lengths |
 | `initramfs-post-update-verifie-selfrecover` | guard: checks the pieces, **the salt**, **the `keyfile-size` bound** and **the image the bootloader actually loads** after every initramfs build |
 | [`tests/test_installe_idempotent.sh`](./tests/test_installe_idempotent.sh) | bench: `install.sh` run again does only what is left, keeps what is local, and says TERMINÉ only when everything is in place — rootless, on a fake root |

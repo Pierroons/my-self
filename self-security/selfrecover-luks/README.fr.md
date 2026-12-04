@@ -72,7 +72,7 @@ Passphrase recover (saisie une fois, à distance via SSH d'amorçage)
 | `selfrecover-secours.sh` | `command=` de la clé du SSH d'amorçage : propose la passphrase recover **ou** la passphrase native, **jamais un shell** |
 | `verifie-initramfs.sh` | compare les images de `/boot` à l'empreinte consignée sur le volume chiffré — rend visible une image modifiée hors de la machine |
 | `verifie-sauvegardes.sh` | vérifie que l'en-tête LUKS et le sel ont une copie **hors du volume** et **à jour** de ses slots |
-| `verifie-slots.sh` | dit si la phrase Recover ouvre **aujourd'hui** chaque volume enrôlé (`--eprouve`), et quel secret ouvre quel slot (`--inventaire`) — sans rien ouvrir ni écrire |
+| `verifie-slots.sh` | dit si la phrase Recover ouvre **aujourd'hui** chaque volume enrôlé de la crypttab (`--eprouve`), et quel secret ouvre quel slot (`--inventaire`) — sans rien ouvrir ni écrire |
 | `install.sh` | installateur : chaque étape se juge avant de se faire ; relancé, il ne fait que ce qui reste, et `--verifier` le dit sans rien écrire (cf. INSTALL.md) |
 | `pieces-avant-manifeste.sha256` | les sommes des pièces publiées avant le manifeste : sur une machine posée avant la 0.7.0, `install.sh` y distingue une pièce d'origine d'une retouche |
 | `genere-passphrase.py` | tire une passphrase diceware, affiche les deux formes et leur longueur |

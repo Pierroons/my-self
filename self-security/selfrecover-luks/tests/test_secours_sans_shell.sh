@@ -139,6 +139,13 @@ verifier "keyscript, premier essai : l'invite ne parle pas d'essai" "non" \
 find "$TRACE" -mindepth 1 -delete
 verifier "keyscript, CRYPTTAB_TRIED illisible : invite simple, clé dérivée" "non:o" \
   "$(grep -q essai <<<"$(invite_repli x)" && echo oui || echo non):$(cat "$TRACE/derive.brut" 2>/dev/null)"
+# Deux valeurs que l'arithmétique de dash refuse : un zéro en tête (octal invalide) et
+# un nombre au-delà de 2^63. Le keyscript doit dériver quand même.
+for _v in 08 99999999999999999999; do
+  find "$TRACE" -mindepth 1 -delete
+  verifier "⭐ keyscript, CRYPTTAB_TRIED=$_v : invite simple, clé dérivée" "non:o" \
+    "$(grep -q essai <<<"$(invite_repli "$_v")" && echo oui || echo non):$(cat "$TRACE/derive.brut" 2>/dev/null)"
+done
 cat > "$T/bin/askpass-temoin" <<'EOF'
 #!/bin/sh
 printf '%s' "$1" > "$TRACE/invite"

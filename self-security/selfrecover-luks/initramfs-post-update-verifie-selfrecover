@@ -27,9 +27,17 @@ CRYPTTAB="${CRYPTTAB:-/etc/crypttab}"
 FW="${FW:-/boot/firmware}"
 AK="${AK:-/etc/dropbear/initramfs/authorized_keys}"
 # SELFRECOVER_GARDE_JUGE=oui : install.sh le consulte pour juger une image deja
-# produite. Le verdict est le meme ; seule l'empreinte n'est pas consignee, car un
-# juge n'ecrit rien.
+# produite. Le verdict est le meme, a deux differences : l'empreinte n'est pas
+# consignee, car un juge n'ecrit rien ; et un controle qui n'a pas pu se faire sort
+# en 3, car un juge qui n'a pas pu juger n'est pas d'accord. Le crochet, lui, sort
+# en 0 dans ce cas : faire echouer update-initramfs pour une capacite manquante
+# pousserait a desinstaller le crochet.
+# SELFRECOVER_JUGE_OUTILS=<rep> (mode juge seulement) : ou lire format-slot.sh et
+# cle-amorcage.sh. install.sh y met le depot : sur une machine pas encore mise a
+# jour, ceux de $SKG sont d'une version anterieure.
 JUGE="${SELFRECOVER_GARDE_JUGE:-non}"
+OUTILS="$SKG"
+if [ "$JUGE" = oui ] && [ -n "${SELFRECOVER_JUGE_OUTILS:-}" ]; then OUTILS="$SELFRECOVER_JUGE_OUTILS"; fi
 
 [ -f "$INITRD" ] || exit 0
 # Une ligne active, pas un commentaire : le controle de la crypttab embarquee
@@ -169,6 +177,7 @@ NOMS_ECART=""
 CT_ECART=""
 PERIMEES=""
 AK_ECART=""
+AK_SAUTE=""
 KS_AMBIGU=""
 # Un crochet de deverrouillage qui n'est pas celui du module (clevis, yubikey, mandos,
 # tpm2) repond a la meme invite : il coute des essais avant que la phrase Recover ne
@@ -224,14 +233,25 @@ else
       done
       # La cle d'amorcage embarquee : dropbear-initramfs la copie sous un nom de
       # dossier tire au hasard, elle se trouve donc par son nom. Elle doit etre celle
-      # du disque, et lisible comme le serveur SSH la lira : illisible, la machine
-      # serait injoignable au demarrage.
+      # du disque — un fichier absent du disque se compare comme vide —, et lisible
+      # comme le serveur SSH la lira : illisible, la machine serait injoignable au
+      # demarrage. Le crochet de dropbear-initramfs l'ecrit toujours, vide quand le
+      # disque n'a pas de cle (un poste) : vide des deux cotes, il n'y a rien a relire.
       AK_IMAGE=$(find "$TMP" -name authorized_keys -type f 2>/dev/null | head -1)
+      _ak_disque="$AK"; [ -e "$AK" ] || _ak_disque=/dev/null
       if [ -n "$AK_IMAGE" ]; then
-        if [ -r "$AK" ] && ! cmp -s "$AK_IMAGE" "$AK"; then PERIMEES="$PERIMEES authorized_keys"; fi
-        if [ -r "$SKG/cle-amorcage.sh" ] && ! bash "$SKG/cle-amorcage.sh" verifier "$AK_IMAGE" >/dev/null 2>&1; then
-          AK_ECART="oui"
+        if ! cmp -s "$AK_IMAGE" "$_ak_disque"; then
+          PERIMEES="$PERIMEES authorized_keys"
+        elif grep -q '^[[:space:]]*[^#[:space:]]' "$AK_IMAGE"; then
+          if [ ! -r "$OUTILS/cle-amorcage.sh" ]; then
+            AK_SAUTE="$OUTILS/cle-amorcage.sh absent"
+          elif ! bash "$OUTILS/cle-amorcage.sh" verifier "$AK_IMAGE" >/dev/null 2>&1; then
+            AK_ECART="oui"
+          fi
         fi
+      elif [ -n "$(find "$TMP" -path '*/sbin/dropbear' 2>/dev/null | head -1)" ] \
+           && grep -q '^[[:space:]]*[^#[:space:]]' "$_ak_disque"; then
+        PERIMEES="$PERIMEES authorized_keys(absente-de-l-image)"
       fi
 
       # Chaque ligne a keyscript SelfRecover de l'image, jugee avec le keyscript
@@ -251,8 +271,8 @@ else
         # volume. cryptsetup-initramfs ecarte en effet une entree dont une option est
         # invalide — keyfile-size=0 ou vide, keyscript non executable.
         CT_ECART="oui"
-      elif [ ! -r "$SKG/format-slot.sh" ]; then
-        BORNE_SAUTE="$SKG/format-slot.sh absent"
+      elif [ ! -r "$OUTILS/format-slot.sh" ]; then
+        BORNE_SAUTE="$OUTILS/format-slot.sh absent"
       else
         _IFS=$IFS; IFS='
 '
@@ -264,7 +284,7 @@ else
             continue
           fi
           _RC=0
-          BORNE_DIT=$(bash "$SKG/format-slot.sh" borne "$_nom" "$KS_IMAGE" "$CT_IMAGE" 2>&1) || _RC=$?
+          BORNE_DIT=$(bash "$OUTILS/format-slot.sh" borne "$_nom" "$KS_IMAGE" "$CT_IMAGE" 2>&1) || _RC=$?
           case "$_RC" in
             0|3) ;;
             1) BORNE_ECART="$BORNE_ECART
@@ -350,7 +370,7 @@ else
   CIBLE="image chargee par l amorceur verifiee et concordante : $CHARGEE"
 fi
 
-if [ -n "$SEL_SAUTE" ] || [ -n "$BORNE_SAUTE" ]; then
+if [ -n "$SEL_SAUTE" ] || [ -n "$BORNE_SAUTE" ] || [ -n "$AK_SAUTE" ]; then
   # Pas d'exit 1 : une capacite manquante n'est pas une image cassee, et faire
   # echouer update-initramfs pousserait a desinstaller le hook. Mais la sortie
   # part sur stderr et ne dit pas "complet" — elle nomme ce qui reste a etablir.
@@ -361,6 +381,9 @@ if [ -n "$SEL_SAUTE" ] || [ -n "$BORNE_SAUTE" ]; then
          "$SEL_SAUTE" >&2
   [ -n "$BORNE_SAUTE" ] && printf '  BORNE NON VERIFIEE : %s. L accord de la borne keyfile-size et du keyscript reste a etablir.\n' \
          "$BORNE_SAUTE" >&2
+  [ -n "$AK_SAUTE" ] && printf '  CLE D AMORCAGE NON VERIFIEE : %s. La lecture de l authorized_keys embarque par le serveur SSH reste a etablir.\n' \
+         "$AK_SAUTE" >&2
+  [ "$JUGE" = oui ] && exit 3
 else
   echo "SelfRecover-LUKS : initramfs $VER complet (${PRESENTES#, })."
   echo "  $CIBLE"

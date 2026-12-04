@@ -42,8 +42,10 @@ CRYPTTAB="${CRYPTTAB:-/etc/crypttab}"
 KEYSCRIPT="$SKG/selfrecover-keyscript.sh"
 SALT="$SKG/selfrecover_salt"
 BIN="$SKG/selfrecover_derive_c"
-# La table des formats : celle que la machine porte, sinon celle du dépôt.
-FMT="$SKG/format-slot.sh"; [ -r "$FMT" ] || FMT="$HERE/format-slot.sh"
+# La table des formats : celle qui accompagne cet outil, sinon celle de la machine.
+# Celle qu'une version antérieure a posée dans $SKG ne connaît pas les verbes lus
+# ici, et l'outil sortait en 2 sur la machine même où il sert avant une mise à jour.
+FMT="$HERE/format-slot.sh"; [ -r "$FMT" ] || FMT="$SKG/format-slot.sh"
 MODE="${1:---eprouve}"
 case "$MODE" in --eprouve|--inventaire) ;; *) fin "usage : $0 [--eprouve|--inventaire]" ;; esac
 
@@ -120,17 +122,26 @@ while read -r nom src kf _; do
     continue
   fi
   VOLUMES+=("$nom|$dev|${kf:-none}")
+  UUIDS_VUS="${UUIDS_VUS:-} $(cryptsetup luksUUID "$dev" 2>/dev/null)"
 done < "$CRYPTTAB"
 [ "${#VOLUMES[@]}" -gt 0 ] || fin "aucun volume LUKS lisible dans $CRYPTTAB."
 
 echo "label de dérivation : $LABEL · keyscript : format $FORMAT_KS · table : $FMT"
+# Un volume inscrit au marqueur sans ligne dans la crypttab n'est ni ouvert au
+# démarrage ni visité ici : il se nomme, pour qu'aucun verdict ne parle de lui.
+if [ -r "$SKG/format-slot" ]; then
+  while read -r u _; do
+    [ -n "$u" ] || continue
+    case " ${UUIDS_VUS:-} " in *" $u "*) ;; *) echo "  NON VISITÉ : le volume UUID=$u est inscrit au marqueur, absent de $CRYPTTAB" ;; esac
+  done < "$SKG/format-slot"
+fi
 echo
 
 # ---------------------------------------------------------------- --eprouve
 if [ "$MODE" = --eprouve ]; then
   PASS="$(lire_secret "Passphrase Recover-LUKS à éprouver")"
   ok=0; total=0; faux_ouvre=""; sans_epreuve=""
-  echo "=== la phrase Recover ouvre-t-elle chaque volume enrôlé ? ==="
+  echo "=== la phrase Recover ouvre-t-elle chaque volume enrôlé de la crypttab ? ==="
   for v in "${VOLUMES[@]}"; do
     IFS='|' read -r nom dev _ <<<"$v"
     # Un volume se juge s'il est au marqueur, ou si une ligne de la crypttab le donne
@@ -168,7 +179,7 @@ if [ "$MODE" = --eprouve ]; then
   echo "  refusée partout : le test discrimine."
   echo
   if [ "$total" -gt 0 ] && [ "$ok" = "$total" ]; then
-    echo "RÉSULTAT : $ok/$total — la phrase Recover ouvre chaque volume enrôlé."
+    echo "RÉSULTAT : $ok/$total — la phrase Recover ouvre chaque volume enrôlé de la crypttab."
     exit 0
   fi
   echo "RÉSULTAT : $ok/$total — NE PAS se fier au redémarrage en l'état."

@@ -28,6 +28,7 @@ mkdir -p "$BANC/bin" "$BANC/skg"
 # Un volume : « FAUX-LUKS <uuid> <luks1|luks2> », puis une ligne par slot — l'empreinte
 # sha256 de la clé qui l'ouvre, ou « - » pour un slot vide. FAUX_TOUT_OUVRE=<nom de
 # fichier> : ce volume accepte n'importe quelle clé (un test qui répond toujours oui).
+# FAUX_OPEN_CODE=<n> : `open` sort en n, la clé lue (une panne, pas un refus).
 cat > "$BANC/bin/cryptsetup" <<'EOF'
 #!/usr/bin/env bash
 set -u
@@ -70,6 +71,7 @@ case "$cmd" in
     if [ -z "$kf" ] || [ "$kf" = - ]; then src=/dev/stdin; else src="$kf"; fi
     if [ -n "$kfs" ]; then e="$(head -c "$kfs" "$src" | sha256sum | cut -c1-64)"
     else e="$(sha256sum < "$src" | cut -c1-64)"; fi
+    [ -z "${FAUX_OPEN_CODE:-}" ] || exit "$FAUX_OPEN_CODE"
     [ "$(basename "$dev")" != "${FAUX_TOUT_OUVRE:-//}" ] || exit 0
     # Comme le vrai : 2 pour une phrase refusée, rien d'autre.
     if [ -n "$slot" ]; then [ "$(sed -n "$((slot + 2))p" "$dev")" = "$e" ] || exit 2
@@ -198,6 +200,24 @@ volume "$BANC/donnees.img" bbbb-donnees luks2 "$N0" "$(empreinte < "$BANC/data.k
 lancer --eprouve "$RECOVER\n"
 cas "slot retiré depuis l'enrôlement : le marqueur reste, l'épreuve refuse (code 1)" 1 "donnees : refuse"
 volume "$BANC/donnees.img" bbbb-donnees luks2 "$N0" "$(empreinte < "$BANC/data.key")" "$(cle_recover "$RECOVER" hex)"
+# Une épreuve que cryptsetup n'a pas pu faire (1 : un argument, la mémoire ; 3 : le
+# périphérique) n'est pas un refus : seul le code 2 en est un.
+for _c in 1 3; do
+  lancer --eprouve "$RECOVER\n" FAUX_OPEN_CODE=$_c
+  cas "cryptsetup open en $_c : ÉPREUVE IMPOSSIBLE, jamais « refuse » (code 2)" 2 "ÉPREUVE IMPOSSIBLE"
+done
+# Une table de formats d'avant la 0.7.0 dans SKG ne connaît pas les verbes lus ici :
+# l'outil prend celle qui l'accompagne.
+cp "$S/format-slot.sh" "$BANC/format-slot.machine"
+printf '#!/bin/sh\necho "usage : format-slot.sh verifier|borne|taille" >&2\nexit 2\n' > "$S/format-slot.sh"
+lancer --eprouve "$RECOVER\n"
+cas "⭐ une table de formats antérieure dans SKG : celle du dépôt sert, 2/2" 0 "RÉSULTAT : 2/2"
+cp "$BANC/format-slot.machine" "$S/format-slot.sh"
+# Un volume inscrit au marqueur, absent de la crypttab : ni ouvert au démarrage, ni visité.
+printf 'cccc-ailleurs hex\n' >> "$S/format-slot"
+lancer --eprouve "$RECOVER\n"
+cas "⭐ un volume inscrit au marqueur, absent de la crypttab : nommé NON VISITÉ" 0 "NON VISITÉ : le volume UUID=cccc-ailleurs"
+sed -i '/^cccc-ailleurs /d' "$S/format-slot"
 
 echo
 echo "▸ L'inventaire : quel secret ouvre quel slot"

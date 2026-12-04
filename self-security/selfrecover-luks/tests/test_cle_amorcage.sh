@@ -51,23 +51,11 @@ for outil in mktemp rm; do ln -s "$(command -v "$outil")" "$T/sans-keygen/$outil
 BASH_BIN="$(command -v bash)"
 sans_keygen() { PATH="$T/sans-keygen" "$BASH_BIN" "$CLE" "$@"; }
 
-echo "▸ borner — la ligne que pose install.sh"
+echo "▸ la ligne bien formée — les options, UNE espace, puis la clé"
 printf '%s\n' "$A" > "$T/nue"
-bash "$CLE" borner "$T/nue" "$O" > "$T/bornee" 2>/dev/null
-verifier "clé nue : les options, UNE espace, puis la clé" "$O $A" "$(head -1 "$T/bornee")"
-verifier "clé nue bornée : lue par OpenSSH" LUE "$(lue_par_openssh "$T/bornee")"
-verifier "clé nue bornée : acceptée par verifier" 0 "$(rc bash "$CLE" verifier "$T/bornee")"
-
-printf '# deux clés\n%s\n\n%s\n' "$A" "$B" > "$T/deux"
-bash "$CLE" borner "$T/deux" "$O" > "$T/deux-bornees" 2>/dev/null
-verifier "deux clés nues : deux lignes bornées" 2 "$(grep -c '^command=' "$T/deux-bornees")"
-verifier "commentaire et ligne vide passent tels quels" "# deux clés|" "$(sed -n '1p' "$T/deux-bornees")|$(sed -n '3p' "$T/deux-bornees")"
-verifier "deux clés bornées : acceptées par verifier" 0 "$(rc bash "$CLE" verifier "$T/deux-bornees")"
-
-printf 'no-pty %s\n' "$A" > "$T/munie"
-bash "$CLE" borner "$T/munie" "$O" > "$T/munie-bornee" 2>/dev/null
-verifier "clé déjà munie d'options : une virgule entre les options" "$O,no-pty $A" "$(cat "$T/munie-bornee")"
-verifier "clé munie bornée : lue par OpenSSH" LUE "$(lue_par_openssh "$T/munie-bornee")"
+printf '%s %s\n' "$O" "$A" > "$T/bornee"
+verifier "ligne à espace : lue par OpenSSH" LUE "$(lue_par_openssh "$T/bornee")"
+verifier "ligne à espace : acceptée par verifier" 0 "$(rc bash "$CLE" verifier "$T/bornee")"
 
 echo "▸ verifier — ce qui est refusé avant de remplacer le fichier"
 printf '%s,%s\n' "$O" "$A" > "$T/virgule"
@@ -86,7 +74,7 @@ printf '%s %s\n' "$O" "${A%???????????}" > "$T/tronquee"
 verifier "clé tronquée : refusée par la lecture OpenSSH" 1 "$(rc bash "$CLE" verifier "$T/tronquee")"
 printf '# rien\n\n' > "$T/sans-cle"
 verifier "fichier sans aucune clé : refusé" 1 "$(rc bash "$CLE" verifier "$T/sans-cle")"
-verifier "mal appelé : code 2" 2 "$(rc bash "$CLE" borner "$T/nue")"
+verifier "mal appelé : code 2" 2 "$(rc bash "$CLE" fusionner "$T/nue")"
 
 echo "▸ fusionner — la clé ajoutée si elle manque, les autres lignes gardées"
 printf '# réglage local\n%s\n' "$B" > "$T/en-place"
@@ -138,9 +126,6 @@ bash "$CLE" fusionner "$T/virgule-062" "$T/nue" "$O" > "$T/f10" 2> "$T/f10.bilan
 verifier "⭐ la ligne à virgule de la 0.6.2 est remplacée par la clé bien formée" "# local|$O $A" \
   "$(sed -n 1p "$T/f10")|$(sed -n 2p "$T/f10")"
 verifier "… le résultat passe la relecture" 0 "$(rc bash "$CLE" verifier "$T/f10" --toutes-bornees)"
-printf 'command="cryptroot-unlock" %s\n' "$B" > "$T/deja-bornee"
-bash "$CLE" borner "$T/deja-bornee" "$O" > "$T/b2" 2>/dev/null
-verifier "⭐ borner : une clé qui porte déjà command= passe telle quelle" "command=\"cryptroot-unlock\" $B" "$(cat "$T/b2")"
 printf 'restrict %s\n' "$B" > "$T/restrict"
 bash "$CLE" fusionner "$T/restrict" "$T/nue" "$O" > "$T/f12" 2>/dev/null
 verifier "⭐ restrict (qui coupe le PTY comme no-pty) ôté de la clé qu'on borne" "$O $B" "$(sed -n 1p "$T/f12")"

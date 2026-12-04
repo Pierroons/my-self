@@ -120,9 +120,17 @@ printf 'sel-de-banc\n' > "$BANC/skg/selfrecover_salt"
 printf 'cryptroot UUID=banc none luks,keyscript=/etc/selfkeyguard/selfrecover-keyscript.sh\n' \
   > "$BANC/crypttab"
 
+# L'authorized_keys du disque est celui du banc, jamais celui du poste.
 lancer() {  # lancer <image-generee> — les variables de décor viennent de l'appelant
   PATH="$BANC/bin:$PATH" \
-  SKG="$BANC/skg" CRYPTTAB="$BANC/crypttab" FW="$BANC/firmware" \
+  SKG="$BANC/skg" CRYPTTAB="$BANC/crypttab" FW="$BANC/firmware" AK="$BANC/authorized_keys" \
+    "$GARDE" "$VER" "$1"
+}
+# Le même, consulté comme juge par install.sh ; JUGE_OUTILS : le répertoire des outils.
+lancer_juge() {  # lancer_juge <image-generee>
+  PATH="$BANC/bin:$PATH" \
+  SKG="$BANC/skg" CRYPTTAB="$BANC/crypttab" FW="$BANC/firmware" AK="$BANC/authorized_keys" \
+  SELFRECOVER_GARDE_JUGE=oui SELFRECOVER_JUGE_OUTILS="${JUGE_OUTILS:-}" \
     "$GARDE" "$VER" "$1"
 }
 
@@ -244,6 +252,7 @@ cat > "$BANC/bin/unmkinitramfs" <<'STUB'
 # keyfile-size=64 par défaut ; « raw » donne un keyscript raw sous 32, « borne32 »
 # une borne 32, « sansborne » aucune borne, « deuxlignes » une seconde ligne sous 32,
 # « sansligne » aucune ligne à keyscript, « sanscrypttab » pas de crypttab du tout.
+case "$1" in *illisible*) exit 1 ;; esac
 case "$1" in
   *microcode*) racine="$2/main"; mkdir -p "$2/early" ;;
   *)           racine="$2" ;;
@@ -263,6 +272,15 @@ case "$1" in
   *sansborne*) borne="" ;;
   *raw*)       borne=",keyfile-size=32" ;;
   *)           borne=",keyfile-size=64" ;;
+esac
+# BANC_DROPBEAR=1 embarque dropbear ; BANC_AK_IMAGE=<fichier> copie la clé d'amorçage
+# sous un dossier au nom quelconque, « vide » l'écrit vide (le crochet de
+# dropbear-initramfs, sans clé sur le disque).
+if [ -n "${BANC_DROPBEAR:-}" ]; then mkdir -p "$racine/usr/sbin"; : > "$racine/usr/sbin/dropbear"; fi
+case "${BANC_AK_IMAGE:-}" in
+  '') ;;
+  vide) mkdir -p "$racine/root-x/.ssh"; : > "$racine/root-x/.ssh/authorized_keys" ;;
+  *) mkdir -p "$racine/root-x/.ssh"; cp "$BANC_AK_IMAGE" "$racine/root-x/.ssh/authorized_keys" ;;
 esac
 [ -z "${1##*sanscrypttab*}" ] && exit 0
 case "$1" in
@@ -382,6 +400,46 @@ printf '# cryptroot UUID=banc none luks,keyscript=/etc/selfkeyguard/selfrecover-
 verdict "ligne à keyscript commentée : module inactif" VERT "--" \
   lancer "$GEN_SANS_LIGNE"
 mv "$BANC/crypttab.actif" "$BANC/crypttab"
+
+# ---------------------------------------------------------------------------
+echo
+echo "▸ La clé d'amorçage embarquée, et le juge qui n'a pas pu juger"
+GEN_AK="$BANC/boot/initrd.img-$VER.complete.plat.ak"
+: > "$GEN_AK"
+cp "$MODULE/cle-amorcage.sh" "$BANC/skg/cle-amorcage.sh"
+ssh-keygen -q -t ed25519 -N '' -C banc-gf -f "$BANC/k" || { echo "❌ ssh-keygen"; exit 1; }
+rm -f "$BANC/authorized_keys"
+export BANC_DROPBEAR=1 BANC_AK_IMAGE=vide
+verdict "⭐ un poste : dropbear embarqué, authorized_keys vide, aucun sur le disque" VERT "complet" \
+  lancer "$GEN_AK"
+cp "$BANC/k.pub" "$BANC/authorized_keys"
+export BANC_AK_IMAGE=''
+verdict "⭐ dropbear embarqué sans authorized_keys, le disque en porte une" ROUGE "authorized_keys" \
+  lancer "$GEN_AK"
+rm -f "$BANC/authorized_keys"
+export BANC_AK_IMAGE="$BANC/k.pub"
+verdict "⭐ une clé embarquée que le disque ne porte plus : image périmée" ROUGE "authorized_keys" \
+  lancer "$GEN_AK"
+cp "$BANC/k.pub" "$BANC/authorized_keys"
+verdict "la clé embarquée est celle du disque : complet" VERT "complet" \
+  lancer "$GEN_AK"
+mv "$BANC/skg/cle-amorcage.sh" "$BANC/cle-amorcage.sh.ecarte"
+verdict "⭐ sans cle-amorcage.sh dans SKG : la clé embarquée n'est pas dite lue" VERT "CLE D AMORCAGE NON VERIFIEE" \
+  lancer "$GEN_AK"
+verdict "⭐ … consulté en juge : il n'est pas d'accord (code 3)" ROUGE "CLE D AMORCAGE NON VERIFIEE" \
+  lancer_juge "$GEN_AK"
+mv "$BANC/skg/format-slot.sh" "$BANC/format-slot.sh.ecarte"
+JUGE_OUTILS="$MODULE" verdict "⭐ juge : les outils du dépôt servent quand SKG ne les a pas" VERT "complet" \
+  lancer_juge "$GEN_AK"
+mv "$BANC/cle-amorcage.sh.ecarte" "$BANC/skg/cle-amorcage.sh"
+mv "$BANC/format-slot.sh.ecarte" "$BANC/skg/format-slot.sh"
+export BANC_DROPBEAR='' BANC_AK_IMAGE=''
+GEN_ILL="$BANC/boot/initrd.img-$VER.complete.illisible"
+: > "$GEN_ILL"
+verdict "image qui ne s'extrait pas : le crochet le dit, sans faire échouer la génération" VERT "SEL NON VERIFIE" \
+  lancer "$GEN_ILL"
+verdict "⭐ … consulté en juge : il n'est pas d'accord (code 3)" ROUGE "SEL NON VERIFIE" \
+  lancer_juge "$GEN_ILL"
 
 echo
 if [ "$echec" -eq 0 ]; then

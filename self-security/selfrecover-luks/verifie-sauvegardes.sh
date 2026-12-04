@@ -37,6 +37,8 @@
 #            ./verifie-sauvegardes.sh <volume-luks> [répertoire-selfkeyguard]
 #   VOLUMES_LOCAUX="<vol> …" : les autres volumes chiffrés de la machine, dont aucune
 #                              copie ne doit descendre (install.sh y met DATA_DEV) ;
+#                              chaque volume de la crypttab s'y ajoute ;
+#   CRYPTTAB=<fichier>       : la crypttab lue (défaut : /etc/crypttab) ;
 #   SANS_SEL=oui             : l'en-tête seul (un volume secondaire n'a pas de sel) ;
 #   NOM_ENTETE=<nom>         : le nom de la variable de l'en-tête, dans les messages.
 # Sortie : 0 si les sauvegardes tiennent, 1 sinon (avec la raison).
@@ -55,6 +57,15 @@ SEL_SAUVEGARDE="${SEL_SAUVEGARDE:-}"
 NOM_ENTETE="${NOM_ENTETE:-ENTETE_SAUVEGARDE}"
 VOLUMES_LOCAUX="${VOLUMES_LOCAUX:-}"
 case " $VOLUMES_LOCAUX " in *" $ROOT_DEV "*) ;; *) VOLUMES_LOCAUX="$ROOT_DEV $VOLUMES_LOCAUX" ;; esac
+# Chaque volume que la crypttab ouvre au démarrage est un volume de cette machine : son
+# nœud ouvert (/dev/mapper/<nom>) est l'ascendant de tout ce qu'on range dedans.
+CRYPTTAB="${CRYPTTAB:-/etc/crypttab}"
+if [ -r "$CRYPTTAB" ]; then
+  while read -r _nom _; do
+    case "$_nom" in ''|\#*) continue ;; esac
+    VOLUMES_LOCAUX="$VOLUMES_LOCAUX /dev/mapper/$_nom"
+  done < "$CRYPTTAB"
+fi
 
 ok()  { printf '  \033[32m✓\033[0m %s\n' "$*"; }
 ko()  { printf '\033[31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
@@ -92,21 +103,32 @@ support_inutilisable() {
   src="${src%%\[*}"
   # Réseau, overlay, ce qui n'est pas un périphérique bloc : ce n'est pas notre volume.
   case "$src" in /dev/*) ;; *) return 1 ;; esac
-  # `-r` : une ligne « NOM TYPE » par ascendant, sans le dessin d'arbre de `-s`.
-  if ! anc="$(lsblk -nsr -o NAME,TYPE "$src" 2>/dev/null)"; then
+  # `-r` : une ligne « NOM TYPE » par ascendant, sans le dessin d'arbre de `-s`. Le nom
+  # noyau (KNAME : dm-3, sda2), car c'est sous ce nom que readlink -f nomme un nœud
+  # device-mapper : le nom d'affichage d'un volume LUKS sur LVM est « vg-lv », et la
+  # comparaison ne le rapprochait jamais du volume de données nommé par son chemin.
+  if ! anc="$(lsblk -nsr -o KNAME,TYPE "$src" 2>/dev/null)"; then
     MOTIF="lsblk ne dit pas d'où descend $src — injugeable, donc refusé"
     return 0
   fi
   for v in $VOLUMES_LOCAUX; do
-    rv="$(basename "$(readlink -f "$v")")"
+    rv="$(lsblk -ndo KNAME "$v" 2>/dev/null)" || rv=""
+    [ -n "$rv" ] || rv="$(basename "$(readlink -f "$v")")"
     if grep -qxF -- "$rv" <<<"$(awk '{ print $1 }' <<<"$anc")"; then
       MOTIF="son support descend de $v — un volume chiffré de cette machine, fermé quand on en a besoin"
       return 0
     fi
   done
+  # Aucun disque parmi les ascendants : une image montée en boucle, un volume posé sur
+  # une boucle. Le fichier qui la porte vit quelque part, peut-être dans un volume
+  # chiffré de cette machine, et lsblk ne dit pas où.
+  if ! awk '$2 == "disk" { d = 1 } END { exit !d }' <<<"$anc"; then
+    MOTIF="aucun disque parmi les ascendants de $src (une boucle ?) : on ne sait pas où vit le fichier qui le porte — injugeable, donc refusé"
+    return 0
+  fi
   # Le même disque physique que le volume : une panne du disque emporte les deux. Un
   # volume en fichier (banc) n'a pas de disque à nommer ; un vrai volume, si.
-  if disques_vol="$(lsblk -nsr -o NAME,TYPE "$ROOT_DEV" 2>/dev/null)"; then
+  if disques_vol="$(lsblk -nsr -o KNAME,TYPE "$ROOT_DEV" 2>/dev/null)"; then
     for d in $(awk '$2 == "disk" { print $1 }' <<<"$disques_vol"); do
       if grep -qxF -- "$d" <<<"$(awk '$2 == "disk" { print $1 }' <<<"$anc")"; then
         MOTIF="il vit sur $d, le disque physique de $ROOT_DEV : une panne du disque emporte la copie avec le volume"

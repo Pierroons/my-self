@@ -27,5 +27,8 @@ et l'import de `keyguard-luks-unlock.py` sans root ni volume réel.
   `KEYGUARD_DIR`), ses valeurs sont prises brutes (ni guillemets ni commentaire de fin de ligne), son
   propriétaire et ses droits ne sont pas contrôlés, et une variable d'environnement du même nom
   l'emporte. Qui peut l'écrire choisit les témoins interrogés et le volume ouvert.
+- **Le repli SelfRecover dérive en brut.** Quand le quorum tombe, `keyguard-luks-unlock.py` passe à
+  `cryptsetup` les 32 octets bruts de la dérivation, alors que `setup-add-selfrecover-slot.sh` enrôle
+  la clé hexadécimale : ce repli n'ouvre aucun slot posé par le module.
 
 *MySelf / Self-Security — AGPL-3.0-or-later.*

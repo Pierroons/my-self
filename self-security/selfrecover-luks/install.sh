@@ -666,7 +666,7 @@ etat_sauvegardes() {
   if [ "${J_ACCEPTE_SANS_SAUVEGARDE:-non}" = oui ]; then
     RAISON="contrôle DÉSARMÉ par J_ACCEPTE_SANS_SAUVEGARDE=oui"; return 0
   fi
-  ENTETE_SAUVEGARDE="$ENTETE_SAUVEGARDE" SEL_SAUVEGARDE="$SEL_SAUVEGARDE" VOLUMES_LOCAUX="$DATA_DEV" \
+  ENTETE_SAUVEGARDE="$ENTETE_SAUVEGARDE" SEL_SAUVEGARDE="$SEL_SAUVEGARDE" VOLUMES_LOCAUX="$DATA_DEV" CRYPTTAB="$CT" \
     bash "$HERE/verifie-sauvegardes.sh" "$ROOT_DEV" "$S" > "$TMP/sauvegardes.txt" 2>&1 \
     && return 0
   RAISON="$(grep -m1 '✗' "$TMP/sauvegardes.txt" | sans_couleur)"
@@ -693,7 +693,7 @@ etat_sauvegardes_donnees() {
     RAISON="contrôle DÉSARMÉ par J_ACCEPTE_SANS_SAUVEGARDE=oui"; return 0
   fi
   ENTETE_SAUVEGARDE="$ENTETE_SAUVEGARDE_DONNEES" NOM_ENTETE=ENTETE_SAUVEGARDE_DONNEES SANS_SEL=oui \
-    VOLUMES_LOCAUX="$ROOT_DEV" \
+    VOLUMES_LOCAUX="$ROOT_DEV" CRYPTTAB="$CT" \
     bash "$HERE/verifie-sauvegardes.sh" "$DATA_DEV" "$S" > "$TMP/sauvegardes-donnees.txt" 2>&1 \
     && return 0
   RAISON="$(grep -m1 '✗' "$TMP/sauvegardes-donnees.txt" | sans_couleur)"
@@ -741,7 +741,7 @@ etat_slot() {
   # la prouve — sous un verdict TERMINÉ. Elle se fait à la main.
   if [ "$1" = "$ROOT_DEV" ] && [ -e "$S/selfrecover-keyscript.sh" ] && ks_actif; then
     actif="$(bash "$HERE/format-slot.sh" format "$S/selfrecover-keyscript.sh" 2>/dev/null)" \
-      || { RAISON="le keyscript actif de la racine ne dit pas quel format il produit, et aucun marqueur ne l'inscrit"; return 2; }
+      || { RAISON="le keyscript actif de la racine ne dit pas quel format il produit, et aucun marqueur ne l'inscrit — INSTALL.md §15, étape 0 bis : inscris le format du slot (format-slot.sh inscrire), puis relance"; return 2; }
     depot="$(bash "$HERE/format-slot.sh" format "$HERE/selfrecover-keyscript.sh")"
     if [ "$actif" != "$depot" ]; then
       RAISON="la racine porte un keyscript actif en $actif et aucun marqueur : une machine équipée avant lui. install.sh ne fait pas la migration vers $depot — INSTALL.md §15 (étape 0 bis : inscris le format, puis suis la migration)"
@@ -752,14 +752,15 @@ etat_slot() {
 }
 faire_slot() {
   confirm "Ajouter le slot recover sur $1 ?"
-  if [ "$1" = "$ROOT_DEV" ] && [ "${J_ACCEPTE_SANS_SAUVEGARDE:-non}" = oui ]; then
+  if [ "${J_ACCEPTE_SANS_SAUVEGARDE:-non}" = oui ]; then
     # Une alarme sans porte de sortie se contourne en éditant le script, et ce
-    # contournement-là ne laisse aucune trace. Celle-ci se nomme et s'inscrit.
-    warn "CONTRÔLE DÉSARMÉ par J_ACCEPTE_SANS_SAUVEGARDE=oui."
-    warn "Perdre l'en-tête LUKS ou le sel rend ce volume DÉFINITIVEMENT inouvrable,"
-    warn "y compris avec la bonne passphrase. Aucune récupération n'existe."
+    # contournement-là ne laisse aucune trace. Celle-ci se nomme et s'inscrit, pour
+    # chaque volume qui reçoit un slot sous elle.
+    warn "CONTRÔLE DÉSARMÉ par J_ACCEPTE_SANS_SAUVEGARDE=oui ($1)."
+    warn "Perdre l'en-tête LUKS (ou le sel, pour la racine) rend ce volume DÉFINITIVEMENT"
+    warn "inouvrable, y compris avec la bonne passphrase. Aucune récupération n'existe."
     install -d -m 0755 "$S"
-    ajouter_ligne "$S/renoncements.log" "$(date -Is)  install.sh  controle des sauvegardes desarme (J_ACCEPTE_SANS_SAUVEGARDE=oui)"
+    ajouter_ligne "$S/renoncements.log" "$(date -Is)  install.sh  controle des sauvegardes desarme (J_ACCEPTE_SANS_SAUVEGARDE=oui) : $1"
     ok "choix inscrit dans $SKG/renoncements.log - trace, pas invisible"
   fi
   SKG="$S" SELFRECOVER_SALT="$(cat "$S/selfrecover_salt")" bash "$HERE/setup-add-selfrecover-slot.sh" "$1"
@@ -1286,19 +1287,35 @@ MOTIFS="selfrecover-keyscript selfrecover_derive_c selfrecover_salt libargon2 li
 [ "$DROPBEAR" = oui ] && MOTIFS="$MOTIFS sbin/dropbear selfkeyguard/selfrecover-secours"
 # Ce que l'image embarque : un seul de ces fichiers plus récent qu'elle, et elle est
 # à régénérer. Les dates ne suffisent pas (horloge reculée, chmod seul) : le
-# garde-fou compare aussi le contenu.
+# garde-fou compare le contenu des pièces, et ce passage régénère toute image dont
+# une entrée a changé depuis son début — le port de dropbear, IP= ou les modules,
+# que le garde-fou ne compare pas, entrent ainsi dans l'image quelle que soit sa date.
 ENTREES_IMAGE=("$CT" "$S/selfrecover-keyscript.sh" "$S/selfrecover_derive_c" "$S/selfrecover_salt"
   "$S/selfrecover-secours.sh" "$HOOK" "$AK" "$DBI/dropbear.conf" "$ITC/initramfs.conf"
   "$ITC/modules" "$ITC/etc/motd" "$RACINE/etc/default/raspi-extra-cmdline")
+contenu_entrees() {
+  local f
+  for f in "${ENTREES_IMAGE[@]}"; do
+    if [ -e "$f" ]; then printf '%s %s\n' "$(sha256sum < "$f" | cut -c1-64)" "$f"; else printf 'absent %s\n' "$f"; fi
+  done | sha256sum | cut -c1-64
+}
+ENTREES_AU_DEBUT="$(contenu_entrees)"
+declare -A ENTREES_A_LA_GENERATION=()
 # juge_image <version> : pose RAISON ; 0 si l'image est à jour et que le garde-fou
 # l'accepte. Le garde-fou est consulté comme juge (il n'écrit rien) : c'est lui qui
 # voit ce que la liste des pièces ne dit pas — le contenu de chaque pièce contre le
 # disque, le sel, la borne, la clé d'amorçage embarquée, et l'image que l'amorceur
 # charge vraiment (Raspberry Pi). Sans lui, une relance disait TERMINÉ sur l'image
-# qu'il venait de refuser.
+# qu'il venait de refuser. C'est celui du dépôt, avec les outils du dépôt : celui
+# qu'une version antérieure a posé ne connaît pas le mode juge, et consignerait
+# l'empreinte de l'image à chaque --verifier — celle-là même qui témoigne d'une
+# altération de /boot.
 juge_image() {
-  local v="$1" img="$RACINE/boot/initrd.img-$1" f contenu m manquent="" g
+  local v="$1" img="$RACINE/boot/initrd.img-$1" f contenu m manquent="" rc=0
   [ -f "$img" ] || { RAISON="initrd.img-$v absente"; return 1; }
+  if [ "$(contenu_entrees)" != "${ENTREES_A_LA_GENERATION[$v]:-$ENTREES_AU_DEBUT}" ]; then
+    RAISON="une entrée de l'image a changé pendant ce passage : à régénérer"; return 1
+  fi
   for f in "${ENTREES_IMAGE[@]}"; do
     if [ -e "$f" ] && [ "$f" -nt "$img" ]; then RAISON="plus ancienne que ${f#"$RACINE"} : à régénérer"; return 1; fi
   done
@@ -1310,14 +1327,17 @@ juge_image() {
     grep -q -- "$m" <<<"$contenu" || manquent="$manquent $m"
   done
   [ -z "$manquent" ] || { RAISON="pièces absentes de l'image :$manquent — NE PAS redémarrer avant de comprendre"; return 1; }
-  g="$GARDE"; [ -f "$g" ] || g="$HERE/initramfs-post-update-verifie-selfrecover"
-  if ! SKG="$S" CRYPTTAB="$CT" FW="$RACINE/boot/firmware" AK="$AK" SELFRECOVER_GARDE_JUGE=oui \
-       sh "$g" "$v" "$img" > "$TMP/garde.txt" 2>&1; then
-    RAISON="le garde-fou la refuse — $(awk '/Image concernee/ { f = 1; next } /Le keyscript est actif/ { f = 0 } f && NF' "$TMP/garde.txt" \
-      | sed 's/^ *//' | paste -sd' ' | cut -c1-500)"
-    return 1
-  fi
-  return 0
+  SKG="$S" CRYPTTAB="$CT" FW="$RACINE/boot/firmware" AK="$AK" SELFRECOVER_GARDE_JUGE=oui \
+    SELFRECOVER_JUGE_OUTILS="$HERE" sh "$HERE/initramfs-post-update-verifie-selfrecover" "$v" "$img" \
+    > "$TMP/garde.txt" 2>&1 || rc=$?
+  case "$rc" in
+    0) return 0 ;;
+    3) RAISON="NON JUGÉE : le garde-fou n'a pas pu la comparer au disque — $(grep 'NON VERIFIE' "$TMP/garde.txt" \
+         | sed 's/^ *//' | paste -sd' ' | cut -c1-500)" ;;
+    *) RAISON="le garde-fou la refuse — $(awk '/Image concernee/ { f = 1; next } /Le keyscript est actif/ { f = 0 } f && NF' "$TMP/garde.txt" \
+         | sed 's/^ *//' | paste -sd' ' | cut -c1-500)" ;;
+  esac
+  return 1
 }
 etat_image() {
   local v reste=""
@@ -1340,6 +1360,11 @@ faire_image() {
   local v img aregen="" n
   for v in $VERSIONS; do RAISON=""; juge_image "$v" || aregen="$aregen $v"; done
   [ -n "$aregen" ] || aregen=" $KR"
+  # Du noyau le plus récent au plus ancien : sur un Raspberry Pi, raspi-firmware copie
+  # l'image la plus récente vers la partition d'amorçage après CHAQUE régénération.
+  # Le noyau en marche d'abord, c'était l'image neuve, encore sans pièces, que le
+  # garde-fou trouvait chargée — une ALERTE en chemin sur une machine qui finissait saine.
+  aregen=" $(printf '%s\n' $aregen | sort -V -r | paste -sd' ')"
   # ⚠️ Le filet ne reste PAS dans /boot. Sur un Raspberry Pi, raspi-firmware balaie
   # /boot et copie les images vers la partition d'amorçage : le 13/09 il a promu une
   # de ces sauvegardes .bak.* en IMAGE D'AMORÇAGE, et la machine a démarré sur un
@@ -1359,6 +1384,7 @@ faire_image() {
     if ! update-initramfs -u -k "$v"; then
       warn "update-initramfs -k $v a échoué — le garde-fou l'a peut-être refusée : voir ci-dessus."
     fi
+    ENTREES_A_LA_GENERATION[$v]="$(contenu_entrees)"
   done
 }
 

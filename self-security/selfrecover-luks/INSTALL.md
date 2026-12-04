@@ -131,8 +131,12 @@ change, et le récapitulatif nomme chacune.
 Chaque noyau sur lequel la machine peut démarrer — celui qui tourne, et chaque image de
 `/boot` dont le noyau a ses modules — est régénéré et jugé à part
 (`update-initramfs -u -k <version>`), après une copie de son image dans
-`/root/selfrecover-filets/`. Le juge est le garde-fou du §11, consulté sans qu'il écrive
-rien.
+`/root/selfrecover-filets/`, du noyau le plus récent au plus ancien. Le juge est le
+garde-fou du §11 tel que le dépôt le livre, consulté sans qu'il écrive rien : celui qu'une
+version antérieure a posé sur la machine ne connaît pas le mode juge. Une image qu'il n'a
+pas pu comparer au disque (elle ne s'extrait pas, un outil manque) est dite NON JUGÉE, et
+le verdict reste INCOMPLET. Une image dont une entrée a changé pendant le passage — le port
+de dropbear, `IP=`, les modules — est régénérée, quelle que soit sa date.
 
 ### Avant de te fier au système
 
@@ -140,12 +144,13 @@ TERMINÉ dit chaque slot **prouvé le jour de son enrôlement** : il ne dit pas 
 aujourd'hui. Avant de redémarrer :
 
 ```bash
-bash verifie-slots.sh --eprouve      # la phrase Recover ouvre-t-elle chaque volume enrôlé ?
+bash verifie-slots.sh --eprouve      # la phrase Recover ouvre-t-elle chaque volume enrôlé de la crypttab ?
 ```
 
 Il demande la phrase Recover sans écho, n'ouvre rien et n'écrit rien ; une phrase fausse
 doit être refusée sur chaque volume, sans quoi il dit que le test ne vaut rien.
-`bash verifie-slots.sh --inventaire` dit quel secret ouvre quel slot (§6).
+`bash verifie-slots.sh --inventaire` dit quel secret ouvre quel slot (§6). Un volume inscrit
+au marqueur sans ligne dans la crypttab n'est pas visité : l'outil le nomme « NON VISITÉ ».
 
 ---
 
@@ -212,15 +217,17 @@ Sel **unique** à ta machine, indispensable à toute dérivation (à **sauvegard
 ## 3. Déployer le keyscript et le hook initramfs
 
 Copie `selfrecover-keyscript.sh` et `initramfs-hook-selfrecover` (fournis dans ce dépôt),
-`selfrecover-secours.sh`, que le hook embarque et que la clé dropbear lance (§8b), et
+`selfrecover-secours.sh`, que le hook embarque et que la clé dropbear lance (§8b),
 `format-slot.sh`, que le garde-fou du §11 appelle pour juger la borne `keyfile-size`
-(§8a) de chaque image :
+(§8a) de chaque image, et `cle-amorcage.sh`, avec lequel il relit la clé d'amorçage
+embarquée :
 
 ```bash
 install -m 0755 selfrecover-keyscript.sh        "$SKG/selfrecover-keyscript.sh"
 install -m 0755 selfrecover-secours.sh          "$SKG/selfrecover-secours.sh"
 install -m 0755 initramfs-hook-selfrecover      /etc/initramfs-tools/hooks/selfrecover
 install -m 0755 format-slot.sh                  "$SKG/format-slot.sh"
+install -m 0755 cle-amorcage.sh                 "$SKG/cle-amorcage.sh"
 ```
 
 Les deux parcours le posent : dès que `dropbear-initramfs` est installé, l'image embarque
@@ -307,8 +314,9 @@ Il vérifie ce qui est mesurable :
   d'avant rendrait l'ancienne phrase ;
 - son support est un disque qu'il sait nommer, et ce n'est ni une mémoire volatile, ni la
   partition d'amorçage (`/boot`, `/boot/efi`, `/boot/firmware`), ni le disque physique du
-  volume, ni un support qui descend d'un volume chiffré de la machine (`VOLUMES_LOCAUX`
-  nomme les autres). Un support qu'il ne sait pas rapporter à un disque est refusé.
+  volume, ni un support qui descend d'un volume chiffré de la machine : chaque volume de la
+  crypttab, et ceux que `VOLUMES_LOCAUX` nomme. Un support qu'il ne sait pas rapporter à un
+  disque — une image montée en boucle, par exemple — est refusé.
 
 `install.sh` le lance pour la racine, et pour le volume secondaire avec
 `ENTETE_SAUVEGARDE_DONNEES`, **avant l'ajout de leur slot** — le premier geste
@@ -402,7 +410,7 @@ chemin voisin — voir l'encadré plus bas.
 > §15) :
 >
 > ```bash
-> bash verifie-slots.sh --eprouve      # 0 chaque volume enrôlé ouvre · 1 l'un refuse · 2 rien n'est prouvé (test sans valeur, outil en échec, configuration illisible)
+> bash verifie-slots.sh --eprouve      # 0 chaque volume enrôlé de la crypttab ouvre · 1 l'un refuse · 2 rien n'est prouvé (test sans valeur, outil en échec, configuration illisible)
 > bash verifie-slots.sh --inventaire   # quel secret ouvre quel slot : native, Recover, fichier-clé, ou rien de connu
 > ```
 >
@@ -568,12 +576,15 @@ chmod 0600 /etc/dropbear/initramfs/authorized_keys
 bash cle-amorcage.sh verifier /etc/dropbear/initramfs/authorized_keys
 
 # dropbear sur un port dédié : seule la ligne DROPBEAR_OPTIONS est la nôtre, le reste du
-# fichier se garde
+# fichier se garde. Le port que la machine emploie déjà se garde aussi : relancé, ce bloc
+# ne la remet pas sur 2222.
 DB=/etc/dropbear/initramfs/dropbear.conf
+PORT="$(sed -n 's/^DROPBEAR_OPTIONS=.*-p \([^ "]*\).*/\1/p' "$DB" 2>/dev/null | tail -1)"
+PORT="${PORT:-2222}"
 if grep -q '^DROPBEAR_OPTIONS=' "$DB" 2>/dev/null; then
-  sed -i 's/^DROPBEAR_OPTIONS=.*/DROPBEAR_OPTIONS="-p 2222 -s -j -k -I 300"/' "$DB"
+  sed -i "s/^DROPBEAR_OPTIONS=.*/DROPBEAR_OPTIONS=\"-p $PORT -s -j -k -I 300\"/" "$DB"
 else
-  echo 'DROPBEAR_OPTIONS="-p 2222 -s -j -k -I 300"' >> "$DB"
+  echo "DROPBEAR_OPTIONS=\"-p $PORT -s -j -k -I 300\"" >> "$DB"
 fi
 ```
 
@@ -642,7 +653,8 @@ un choix inscrit.
 >
 > ```bash
 > # ── amorceur GRUB (x86, la plupart des serveurs) ──
-> sed -i 's/^GRUB_CMDLINE_LINUX_DEFAULT="\(.*\)"$/GRUB_CMDLINE_LINUX_DEFAULT="\1 rootdelay=60"/' /etc/default/grub
+> grep -q '^GRUB_CMDLINE_LINUX_DEFAULT=.*rootdelay=' /etc/default/grub \
+>   || sed -i 's/^GRUB_CMDLINE_LINUX_DEFAULT="\(.*\)"$/GRUB_CMDLINE_LINUX_DEFAULT="\1 rootdelay=60"/' /etc/default/grub
 > update-grub
 > ```
 >
@@ -652,8 +664,13 @@ un choix inscrit.
 > # chaque mise à jour de noyau et à chaque update-initramfs. Ta ligne tiendrait
 > # jusqu'au prochain noyau, puis disparaîtrait sans un mot — sur la seule voie
 > # d'entrée d'une machine sans écran.
-> # La source durable, documentée par /etc/default/raspi-firmware lui-même :
-> echo 'rootdelay=60' >> /etc/default/raspi-extra-cmdline   # une seule ligne, aucun commentaire
+> # La source durable, documentée par /etc/default/raspi-firmware lui-même. Elle tient sur
+> # UNE ligne, sans commentaire : rootdelay=60 s'ajoute au bout de cette ligne, une fois.
+> F=/etc/default/raspi-extra-cmdline
+> if ! grep -qw 'rootdelay=[0-9]*' "$F" 2>/dev/null; then
+>   printf '%s rootdelay=60\n' "$(tr '\n' ' ' 2>/dev/null < "$F")" | tr -s ' ' | sed 's/^ //' > "$F.nouveau" \
+>     && mv "$F.nouveau" "$F"
+> fi
 > update-initramfs -u
 > grep rootdelay /boot/firmware/cmdline.txt                 # MESURE À L'ARRIVÉE : il doit y être
 > ```
@@ -761,11 +778,15 @@ F="/root/selfrecover-filets/avant.$(date +%s)"
 install -d -m 0700 "$F" && cp -a /boot/initrd.img-* "$F"/
 update-initramfs -u -k all
 
-# vérifie que tout est embarqué, image par image :
+# vérifie que tout est embarqué, image par image. La liste se lit d'abord : un
+# lsinitramfs en échec rendrait une liste vide, et un « | grep » ne le dirait pas.
+# Parcours serveur : ajoute sbin/dropbear et selfkeyguard/selfrecover-secours à M.
+M="selfrecover-keyscript selfrecover_derive_c selfrecover_salt libargon2 libgcc usr/sbin/cryptsetup"
 for img in /boot/initrd.img-*; do
   case "$img" in *.bak*|*.dpkg-*|*.old-dkms) continue ;; esac
   echo "== $img"
-  lsinitramfs "$img" | grep -E "selfrecover-keyscript|selfrecover_derive_c|libargon2|libgcc|sbin/dropbear"
+  liste="$(lsinitramfs "$img")" || { echo "   ✗ lsinitramfs ne la lit pas"; continue; }
+  for m in $M; do grep -q -- "$m" <<<"$liste" || echo "   ✗ absente : $m"; done
 done
 ```
 
@@ -842,6 +863,7 @@ install -d -m 0755 /etc/initramfs/post-update.d          # absent de certaines D
 install -m 0755 initramfs-post-update-verifie-selfrecover \
         /etc/initramfs/post-update.d/zz-verifie-selfrecover
 install -m 0755 format-slot.sh "$SKG/format-slot.sh"     # il juge la borne avec lui
+install -m 0755 cle-amorcage.sh "$SKG/cle-amorcage.sh"   # il relit la clé embarquée avec lui
 ```
 
 **`/etc/initramfs/post-update.d/` et non `/etc/kernel/postinst.d/`** : `update-initramfs`
@@ -861,9 +883,13 @@ Quand l'image s'extrait, il compare aussi le **contenu** de chaque pièce embarq
 dérivateur, keyscript, script de secours, `authorized_keys` d'amorçage — à celle du
 disque : une pièce présente mais d'une autre version dit une image à régénérer. Il relit
 l'`authorized_keys` embarqué comme le serveur SSH le lira (`cle-amorcage.sh verifier`) :
-illisible, la machine serait injoignable au démarrage. Il refuse un keyscript embarqué qui
+illisible, la machine serait injoignable au démarrage. Vide sur le disque comme dans l'image
+— un poste où `dropbear-initramfs` est installé sans clé, et l'embarque vide —, il n'y a rien
+à relire ; une image qui embarque dropbear sans la clé que le disque porte est refusée. Sans
+`cle-amorcage.sh` dans `$SKG`, il dit « CLE D AMORCAGE NON VERIFIEE ». Il refuse un keyscript embarqué qui
 porte deux `--format` hors commentaires, car la clé qu'il présenterait est alors
-indéterminée. Et il signale, sans échouer, un autre crochet de déverrouillage présent dans
+indéterminée — un commentaire en fin de ligne qui cite l'autre format compte : une retouche
+locale de cette forme est refusée. Et il signale, sans échouer, un autre crochet de déverrouillage présent dans
 l'image (`clevis`, `ykluks`, `mandos`, `tpm2-initramfs`) : il répond à la même invite, et
 chaque essai qu'il consomme passe avant la phrase Recover.
 
@@ -899,10 +925,13 @@ SELFRECOVER_GARDE_JUGE=oui \
   /etc/initramfs/post-update.d/zz-verifie-selfrecover "$(uname -r)" "/boot/initrd.img-$(uname -r)"   # 0 et une ligne verte
 ```
 
-`SELFRECOVER_GARDE_JUGE=oui` le fait juger sans rien écrire. Lancé sans elle, il consigne
-l'empreinte de l'image dans `$SKG/initramfs.sha256`, comme après une régénération : une
-image modifiée dans `/boot` d'une façon que ses contrôles ne voient pas serait dès lors
-acceptée par `verifie-initramfs.sh`. `install.sh` le consulte de la même façon.
+`SELFRECOVER_GARDE_JUGE=oui` le fait juger sans rien écrire, et un contrôle qu'il n'a pas
+pu faire (l'image ne s'extrait pas, un outil manque) le fait sortir en 3 : un juge qui n'a
+pas pu juger n'est pas d'accord. Lancé sans elle, il consigne l'empreinte de l'image dans
+`$SKG/initramfs.sha256`, comme après une régénération : une image modifiée dans `/boot`
+d'une façon que ses contrôles ne voient pas serait dès lors acceptée par
+`verifie-initramfs.sh`. `install.sh` le consulte de la même façon, avec le garde-fou et les
+outils du dépôt : celui qu'une version antérieure a posé ignore cette variable.
 
 Puis recommence sur un initrd volontairement incomplet : il doit rendre 1 et lister
 ce qui manque.
@@ -1044,8 +1073,10 @@ de passe** (pas sur la machine) :
 
 ### Faut-il migrer ?
 
-**Rien ne presse : une machine en `raw` qui démarre aujourd'hui continuera de
-démarrer.** L'hexadécimal a été retenu pour la portabilité — une clé hex survit aussi
+**Pour démarrer, rien ne presse : une machine en `raw` qui démarre aujourd'hui continuera
+de démarrer.** Pour la mettre à jour, si : `install.sh` refuse une racine équipée en `raw`
+sans marqueur, et aucune de ses pièces (garde-fou, script de secours) ne se met à jour
+avant la migration. L'hexadécimal a été retenu pour la portabilité — une clé hex survit aussi
 à une lecture *en tant que passphrase*, ce que ne fait pas une clé brute contenant un
 `0x0A` (§6 et [`docs/cryptsetup-lecture-cle.md`](docs/cryptsetup-lecture-cle.md)).
 Cela couvre un secours tapé à la main, un `cryptsetup open` sans `--key-file=-`, un
@@ -1189,14 +1220,14 @@ ressusciterait l'ancien slot brut si on la restaurait (§4).
 | `selfrecover-secours.sh` | `command=` de la clé dropbear : propose la passphrase recover **ou** la native, **jamais un shell** (§8b) |
 | `setup-add-selfrecover-slot.sh` | ajoute un slot recover à un volume LUKS, et inscrit son format |
 | `format-slot.sh` | inscrit le format enrôlé par volume, refuse de poser un keyscript d'un autre format, et donne la borne `keyfile-size` d'un keyscript, qu'il vérifie ou corrige dans crypttab ; posé dans `$SKG` pour le garde-fou |
-| `cle-amorcage.sh` | pose le `command=` devant les clés du dropbear d'amorçage (une espace devant une clé nue) et relit chaque ligne comme le serveur SSH la lira ; appelé par `install.sh`, et au §8b |
+| `cle-amorcage.sh` | fusionne la clé d'amorçage dans `authorized_keys` — chaque ligne gardée, le `command=` du secours devant chaque clé qui n'en a pas, une espace devant une clé nue — et relit chaque ligne comme le serveur SSH la lira ; appelé par `install.sh`, au §8b, et par le garde-fou pour la clé embarquée ; posé dans `$SKG` |
 | `selfrecover_derive.py` | implémentation de référence (Python) pour usage userspace |
 | `genere-passphrase.py` | tire une passphrase diceware et affiche les deux formes avec leur longueur (§5) |
 | `initramfs-post-update-verifie-selfrecover` | garde-fou : vérifie les pièces, **le sel**, **la borne `keyfile-size`** et **l'image que l'amorceur charge** après chaque génération d'initramfs (§11) |
 | `install.sh` | fait les §1 à §11 ; relancé, ne fait que ce qui reste ; `--verifier` le dit sans rien écrire (le chemin court) |
 | `pieces-avant-manifeste.sha256` | les sommes de chaque version publiée des pièces avant le manifeste : `install.sh` y distingue, sur une machine posée avant la 0.7.0, une pièce d'origine d'une retouche |
-| `verifie-slots.sh` | la phrase Recover ouvre-t-elle chaque volume enrôlé aujourd'hui (`--eprouve`), et quel secret ouvre quel slot (`--inventaire`) (§6) |
-| `verifie-sauvegardes.sh` | la copie d'en-tête et celle du sel se lisent, appartiennent au volume, ne sont pas périmées, et leur support n'est ni volatil, ni la partition d'amorçage, ni le disque du volume, ni un volume chiffré de la machine (§4) |
+| `verifie-slots.sh` | la phrase Recover ouvre-t-elle aujourd'hui chaque volume enrôlé de la crypttab (`--eprouve`), et quel secret ouvre quel slot (`--inventaire`) (§6) |
+| `verifie-sauvegardes.sh` | la copie d'en-tête et celle du sel se lisent, appartiennent au volume, ne sont pas périmées, et leur support n'est ni volatil, ni la partition d'amorçage, ni le disque du volume, ni un volume chiffré de la machine (crypttab, `VOLUMES_LOCAUX`), ni une boucle (§4) |
 | `verifie-initramfs.sh` | compare les images de `/boot` à l'empreinte consignée sur le volume chiffré (§8b) |
 | `selfrecover-unlock.sh` | déverrouillage de secours autonome, hors de l'amorçage |
 

@@ -141,10 +141,16 @@ if [ -f "$R/etc/initramfs-tools/hooks/selfrecover" ]; then
 fi
 : > "$D/usr/sbin/cryptsetup"
 grep -E '^[[:space:]]*[^#[:space:]].*keyscript=' "$R/etc/crypttab" > "$D/cryptroot/crypttab" 2>/dev/null || true
+# Comme le crochet de dropbear-initramfs de Debian 13 : dropbear.conf copié, et
+# authorized_keys toujours écrit — vide quand le disque n'en a pas.
 if [ -f "$R/etc/dropbear/initramfs/dropbear.conf" ]; then
   : > "$D/usr/sbin/dropbear"
+  mkdir -p "$D/etc/dropbear" "$D/root-banc/.ssh"
+  cp -p "$R/etc/dropbear/initramfs/dropbear.conf" "$D/etc/dropbear/"
   if [ -f "$R/etc/dropbear/initramfs/authorized_keys" ]; then
-    mkdir -p "$D/root-banc/.ssh"; cp "$R/etc/dropbear/initramfs/authorized_keys" "$D/root-banc/.ssh/"
+    cp "$R/etc/dropbear/initramfs/authorized_keys" "$D/root-banc/.ssh/"
+  else
+    : > "$D/root-banc/.ssh/authorized_keys"
   fi
 fi
 if [ -n "${FAUX_CONCURRENT:-}" ]; then mkdir -p "$D/scripts/local-top"; : > "$D/scripts/local-top/$FAUX_CONCURRENT"; fi
@@ -154,7 +160,9 @@ find "$D" -mindepth 1 -delete; rmdir "$D"
 printf 'update-initramfs %s\n' "$v" >> "$FAUX_JOURNAL"
 if [ -n "${FAUX_RASPI:-}" ]; then
   fw="$R/boot/firmware"; mkdir -p "$fw"
-  cp -p "$(printf '%s\n' "$R"/boot/initrd.img-* | sort -V | tail -1)" "$fw/initramfs8"
+  # Comme z50-raspi-firmware : l'image la plus récente par version, hors .dpkg-bak et
+  # .old-dkms (un .bak.* y entre), copiée sans garder sa date.
+  cp "$(printf '%s\n' "$R"/boot/initrd.img-* | grep -Ev '\.(dpkg-bak|old-dkms)$' | sort -V -r | head -1)" "$fw/initramfs8"
   printf 'initramfs initramfs8 followkernel\n' > "$fw/config.txt"
   printf 'console=serial0,115200 root=/dev/mapper/racine_crypt %s\n' "$(cat "$R/etc/default/raspi-extra-cmdline" 2>/dev/null)" > "$fw/cmdline.txt"
 fi
@@ -175,8 +183,10 @@ l="$(tar -tf "$1" 2>/dev/null)" || exit 1
 printf '%s\n' "$l" | sed 's|^\./||'
 seq 1 6000 | sed 's|^|usr/lib/modules/banc/kernel/drivers/module-|; s|$|.ko|'
 EOF
+# FAUX_UNMK_ECHEC=1 : l'image ne s'extrait pas.
 cat > "$BANC/bin/unmkinitramfs" <<'EOF'
 #!/bin/sh
+[ -z "${FAUX_UNMK_ECHEC:-}" ] || exit 1
 mkdir -p "$2" && tar -xf "$1" -C "$2"
 EOF
 # Comme grub-mkconfig : /etc/default/grub, puis chaque grub.d/*.cfg, sourcés ; la ligne
@@ -1022,6 +1032,13 @@ chmod 0644 "$BANC/deux-cles.pub"   # sous un umask 002, cat la laisserait écriv
 lancer "$R" "${HOR[@]}" SSH_PUBKEY="$BANC/deux-cles.pub"
 cas "⭐ image datée dans le futur, clé ajoutée : régénérée quand même (le contenu, pas la date)" \
   test "$CODE:$(journal_n "update-initramfs $KR")" = "0:1"
+# Le port changé par la relance, l'image toujours datée dans le futur : le garde-fou ne
+# compare pas dropbear.conf, et la date ne dit rien. Le passage qui l'écrit, si.
+touch -d '+2 hours' "$R/boot/initrd.img-$KR"
+: > "$JOURNAL"
+lancer "$R" "${HOR[@]}" SSH_PUBKEY="$BANC/deux-cles.pub" DROPBEAR_PORT=4748
+cas "⭐ port changé par la relance, image datée dans le futur : régénérée, et l'image porte le port" \
+  test "$CODE:$(journal_n "update-initramfs $KR"):$(tar -xOf "$R/boot/initrd.img-$KR" ./etc/dropbear/dropbear.conf 2>/dev/null | grep -c -- '-p 4748')" = "0:1:1"
 
 # Deux noyaux installés : chaque image se juge et se régénère.
 racine_l3c l4-noyaux 35353535-banc-0000-0000-000000000035
@@ -1042,6 +1059,21 @@ mv "$BANC/l4-empreinte" "$EMP"
 lancer "$R" ROOT_DEV="$BANC/l4-noyaux.img" DROPBEAR=non J_ACCEPTE_SANS_SAUVEGARDE=oui FAUX_LSINITRAMFS_ECHEC=1 -- --verifier
 cas "lsinitramfs en échec : l'image n'est pas dite à jour (code 3)" code_est 3
 cas "… et le verdict dit que lsinitramfs ne la lit pas" dit "lsinitramfs ne la lit pas"
+# Un garde-fou posé par une version antérieure ignore le mode juge : consulté par
+# --verifier, il consignait l'empreinte de chaque image, et une image altérée dans /boot
+# redevenait « concordante ». Le juge est celui du dépôt.
+GF="$R/etc/initramfs/post-update.d/zz-verifie-selfrecover"
+cp -p "$GF" "$BANC/l4-gf"
+sed 's/^JUGE=.*/JUGE=non/' "$BANC/l4-gf" > "$GF"
+EMP_AVANT="$(sha256sum < "$EMP")"
+lancer "$R" ROOT_DEV="$BANC/l4-noyaux.img" DROPBEAR=non J_ACCEPTE_SANS_SAUVEGARDE=oui -- --verifier
+cas "⭐ --verifier sur une machine au garde-fou antérieur : l'empreinte des images n'est pas réécrite" \
+  test "$(sha256sum < "$EMP")" = "$EMP_AVANT"
+cp -p "$BANC/l4-gf" "$GF"
+# L'image qui ne s'extrait pas : le garde-fou n'a rien comparé, le juge n'est pas d'accord.
+lancer "$R" ROOT_DEV="$BANC/l4-noyaux.img" DROPBEAR=non J_ACCEPTE_SANS_SAUVEGARDE=oui FAUX_UNMK_ECHEC=1 -- --verifier
+cas "⭐ image qui ne s'extrait pas : NON JUGÉE, pas « d'accord » (code 3)" \
+  test "$CODE:$(dit 'NON JUGÉE' && echo dit)" = "3:dit"
 
 # Une pièce du disque que l'image ne porte pas : la date de l'image ne le dit pas,
 # son contenu si.
@@ -1078,6 +1110,37 @@ SORTIE="$(env PATH="$BANC/bin:$PATH" SELFRECOVER_RACINE="$R" FAUX_JOURNAL="$JOUR
   timeout 60 "$BANC/bin/update-initramfs" -u -k "$KR" 2>&1)"; CODE=$?
 cas "⭐ un keyscript embarqué à deux formats : le garde-fou refuse la régénération" test "$CODE" = 1
 cas "… et dit pourquoi" dit "deux formats"
+
+# Un poste où dropbear-initramfs est installé sans clé : son crochet embarque un
+# authorized_keys vide. Vide sur le disque comme dans l'image, rien n'y est à relire.
+racine_l3c l4-poste 39393939-banc-0000-0000-000000000039
+printf '#DROPBEAR_OPTIONS=\n' > "$R/etc/dropbear/initramfs/dropbear.conf"
+lancer "$R" ROOT_DEV="$BANC/l4-poste.img" J_ACCEPTE_SANS_SAUVEGARDE=oui
+cas "⭐ poste avec dropbear-initramfs et sans clé : parcours poste, TERMINÉ" \
+  test "$CODE:$(dit 'parcours poste' && echo poste)" = "0:poste"
+
+# Un Raspberry Pi à deux noyaux, le plus récent pas encore démarré : raspi-firmware
+# recopie l'image la plus récente après chaque régénération.
+racine_l3c l4-rpi2 3a3a3a3a-banc-0000-0000-00000000003a
+rm "$R/etc/default/grub"
+mkdir -p "$R/boot/firmware" "$R/lib/modules/99.9.9-neuf"
+cp -p "$R/boot/initrd.img-$KR" "$R/boot/initrd.img-99.9.9-neuf"
+lancer "$R" ROOT_DEV="$BANC/l4-rpi2.img" DROPBEAR=non J_ACCEPTE_SANS_SAUVEGARDE=oui FAUX_RASPI=1
+cas "⭐ Raspberry Pi, noyau neuf pas encore démarré : aucune ALERTE en chemin, TERMINÉ" \
+  test "$CODE:$(dit 'ALERTE SelfRecover-LUKS' && echo alerte)" = "0:"
+
+# Un keyscript actif qui ne nomme aucun format, sans marqueur : le refus dit le geste
+# qui en sort.
+R="$BANC/ancienne-muette"; mkdir -p "$R"
+volume "$BANC/racine-muette.img" 42424242-banc-0000-0000-000000000042
+nouvelle_racine "$R" 42424242-banc-0000-0000-000000000042
+sed -i 's|^racine_crypt .*|&,keyscript=/etc/selfkeyguard/selfrecover-keyscript.sh|' "$R/etc/crypttab"
+mkdir -p "$R/etc/selfkeyguard"
+printf '%s' "$SEL_E" > "$R/etc/selfkeyguard/selfrecover_salt"
+sed 's/ --format hex$//' "$MODULE/selfrecover-keyscript.sh" > "$R/etc/selfkeyguard/selfrecover-keyscript.sh"
+lancer "$R" ROOT_DEV="$BANC/racine-muette.img" DROPBEAR=non J_ACCEPTE_SANS_SAUVEGARDE=oui
+cas "⭐ keyscript actif qui ne nomme aucun format : refus (code 1), le geste nommé (§15, étape 0 bis)" \
+  test "$CODE:$(dit 'étape 0 bis' && echo dit)" = "1:dit"
 
 # ======================================================================
 # Chaque cas ⭐ de cette section rougit sur l'install.sh du lot 4 : 3 bis n'y jugeait
@@ -1122,6 +1185,12 @@ sed -i "2s/.*/$(cat "$BANC/l5-autre")/" "$BANC/l5.img"
 lancer "$R" "${L5[@]}" -- --verifier
 cas "⭐ phrase changée sur la racine, même compte de slots : la copie est dite périmée (code 3)" code_est 3
 cas "… et le slot nommé dans le verdict" dit "phrase changée depuis la copie : 0"
+# Le contrôle désarmé : chaque volume qui reçoit un slot sous lui s'inscrit au journal.
+racine_l3c l5-renonce 53535353-banc-0000-0000-000000000053
+volume "$BANC/l5-renonce-donnees.img" 54545454-banc-0000-0000-000000000054
+lancer "$R" ROOT_DEV="$BANC/l5-renonce.img" DATA_DEV="$BANC/l5-renonce-donnees.img" DROPBEAR=non J_ACCEPTE_SANS_SAUVEGARDE=oui
+cas "⭐ contrôle désarmé : le volume secondaire s'inscrit au journal, comme la racine" \
+  test "$(grep -c "desarme.*: $BANC/l5-renonce-donnees.img\$" "$R/etc/selfkeyguard/renoncements.log"):$(grep -c "desarme.*: $BANC/l5-renonce.img\$" "$R/etc/selfkeyguard/renoncements.log")" = "1:1"
 
 echo
 if [ "$echec" -eq 0 ]; then

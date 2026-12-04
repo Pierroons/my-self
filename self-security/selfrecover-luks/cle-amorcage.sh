@@ -13,13 +13,6 @@
 # contre-témoin d'`install.sh`, qui comptait des motifs, la laissait passer. Un seul
 # fichier assemble désormais la ligne, et rien ne la remplace sans l'avoir relue.
 #
-#   borner <authorized_keys> <options>
-#       écrit sur la sortie le fichier avec <options> devant chaque clé : une espace
-#       devant une clé nue, une virgule devant des options déjà présentes. Une clé qui
-#       porte déjà un `command=` passe telle quelle : lui en ajouter un second ferait
-#       rejeter la ligne par le serveur. Les commentaires et les lignes vides passent
-#       tels quels.
-#
 #   fusionner <authorized_keys en place> <clés à poser> [<options>]
 #       écrit sur la sortie le fichier en place, chaque ligne gardée, puis chaque clé à
 #       poser qui n'y est pas encore. Une clé se reconnaît à son type et à sa partie
@@ -40,7 +33,9 @@
 #       blanc hors guillemets, une espace, un type de clé connu, la clé en base64 —,
 #       puis sa lecture par `ssh-keygen` quand il est installé. Refuse un fichier sans
 #       aucune clé : personne n'entrerait au démarrage. Avec --toutes-bornees, refuse
-#       aussi toute clé dont les options n'ont pas de `command=`.
+#       aussi toute clé dont les options n'ont pas de `command=`. « Bornée » dit qu'elle
+#       porte une commande, pas laquelle : une clé bornée sur `/bin/sh` y passe, et c'est
+#       `bornees-ailleurs` qui la nomme — install.sh en demande alors le choix.
 #
 # Les options se lisent comme le serveur SSH les lit : séparées par des virgules hors
 # des guillemets, leur nom sans casse. `from="10.0.0.1,command=x"` n'a pas de commande.
@@ -50,8 +45,7 @@ set -uo pipefail
 
 refus() { printf '❌ %s\n' "$*" >&2; exit 1; }
 usage() {
-  echo "usage : $0 borner <authorized_keys> <options>" >&2
-  echo "        $0 fusionner <authorized_keys en place> <clés à poser> [<options>]" >&2
+  echo "usage : $0 fusionner <authorized_keys en place> <clés à poser> [<options>]" >&2
   echo "        $0 bornees-ailleurs <authorized_keys> <options>" >&2
   echo "        $0 verifier <authorized_keys> [--toutes-bornees]" >&2
   exit 2
@@ -129,19 +123,6 @@ borne_ligne() {  # borne_ligne <ligne> <options>
   else
     printf '%s,%s\n' "$options" "$ligne"
   fi
-}
-
-borner() {
-  local fichier="$1" options="$2" ligne
-  [ -r "$fichier" ] || refus "illisible : $fichier"
-  [ -n "$options" ] || refus "options vides : rien à poser."
-  while IFS= read -r ligne || [ -n "$ligne" ]; do
-    if [[ "$ligne" =~ $VIDE_OU_COMMENTAIRE ]] || { decoupe "$ligne" && a_commande; }; then
-      printf '%s\n' "$ligne"
-    else
-      borne_ligne "$ligne" "$options"
-    fi
-  done < "$fichier"
 }
 
 fusionner() {
@@ -239,7 +220,6 @@ verifier() {
 VERBE="${1:-}"
 [ $# -ge 1 ] && shift
 case "$VERBE" in
-  borner)    [ $# -eq 2 ] || usage; borner "$1" "$2" ;;
   fusionner) [ $# -eq 2 ] || [ $# -eq 3 ] || usage; fusionner "$@" ;;
   bornees-ailleurs) [ $# -eq 2 ] || usage; bornees_ailleurs "$1" "$2" ;;
   verifier)

@@ -34,7 +34,8 @@ verdict() {  # verdict <libellé> <ACCEPTE|REFUSE> <motif attendu|--> -- <env...
   local libelle="$1" attendu="$2" motif="$3"; shift 3
   local sortie obtenu
   total=$((total + 1))
-  sortie="$(env "$@" "$VERIF" "$DISQUE" "$SKG" 2>&1)"
+  [ "${1:-}" = -- ] && shift
+  sortie="$(env CRYPTTAB="$BANC/crypttab" "$@" "$VERIF" "$DISQUE" "$SKG" 2>&1)"
   if [ $? -eq 0 ]; then obtenu=ACCEPTE; else obtenu=REFUSE; fi
   if [ "$obtenu" != "$attendu" ]; then
     printf '  ❌ %-50s %s (attendu %s)\n' "$libelle" "$obtenu" "$attendu"
@@ -66,6 +67,8 @@ echo
 PHRASE='phrase-de-banc-jamais-reelle'
 DISQUE="$BANC/disque.img"
 SKG="$BANC/skg"; mkdir -p "$SKG"
+# La crypttab du banc, vide : celle du poste nommerait ses propres volumes.
+: > "$BANC/crypttab"
 
 truncate -s 32M "$DISQUE"
 printf '%s' "$PHRASE" | cryptsetup luksFormat --type luks2 \
@@ -173,7 +176,9 @@ DISQUE="$RACINE2"
 # Le support, par des doublures de findmnt et lsblk : leur forme est celle mesurée sur
 # un poste Debian 13 le 03/12 (`lsblk -nsr -o NAME,TYPE` : « nom type » par ascendant,
 # jusqu'au disque ; un nom à crochet → « n'est pas un périphérique bloc », code 32).
-# FAUX_FINDMNT="SOURCE|FSTYPE|TARGET", ou « echec ». La table de lsblk : « chemin|nom type|… ».
+# FAUX_FINDMNT="SOURCE|FSTYPE|TARGET", ou « echec ». La table de lsblk : « chemin|NAME TYPE
+# [KNAME]|… », de l'appareil à son disque ; KNAME (dm-N pour un nœud device-mapper) vaut
+# NAME quand il n'est pas écrit. `-d` : l'appareil seul.
 mkdir -p "$BANC/outils"
 cat > "$BANC/outils/findmnt" <<'DOUBLURE'
 #!/bin/sh
@@ -190,11 +195,23 @@ printf '%s\n' "$out"
 DOUBLURE
 cat > "$BANC/outils/lsblk" <<'DOUBLURE'
 #!/bin/sh
-dev=""; noms_seuls=oui
-for a in "$@"; do case "$a" in NAME,TYPE) noms_seuls=non ;; -*|NAME) ;; *) dev="$a" ;; esac; done
+dev=""; cols=NAME; seul=non; attend=non
+for a in "$@"; do
+  if [ "$attend" = oui ]; then cols="$a"; attend=non; continue; fi
+  case "$a" in
+    -*) case "$a" in *d*) seul=oui ;; esac; case "$a" in *o) attend=oui ;; esac ;;
+    *) dev="$a" ;;
+  esac
+done
 ligne="$(grep -F -- "$dev|" "$FAUX_LSBLK_TABLE" | head -1)"
 [ -n "$ligne" ] || { echo "lsblk: $dev : n'est pas un périphérique bloc" >&2; exit 32; }
-printf '%s\n' "$ligne" | cut -d'|' -f2- | tr '|' '\n' | if [ "$noms_seuls" = oui ]; then cut -d' ' -f1; else cat; fi
+printf '%s\n' "$ligne" | cut -d'|' -f2- | tr '|' '\n' | if [ "$seul" = oui ]; then head -1; else cat; fi \
+  | awk -v c="$cols" '{ n = split(c, k, ","); o = ""
+      for (i = 1; i <= n; i++) {
+        v = (k[i] == "NAME") ? $1 : (k[i] == "TYPE") ? $2 : (k[i] == "KNAME") ? (NF >= 3 ? $3 : $1) : ""
+        o = o (i > 1 ? " " : "") v
+      }
+      print o }'
 DOUBLURE
 chmod 0755 "$BANC/outils/findmnt" "$BANC/outils/lsblk"
 cat > "$BANC/lsblk.table" <<TABLE
@@ -204,6 +221,9 @@ $DISQUE|disque.img part|nvme0n1 disk
 /dev/nvme0n1p4|nvme0n1p4 part|nvme0n1 disk
 /dev/mapper/racine|racine crypt|disque.img part|nvme0n1 disk
 /dev/mapper/donnees|donnees crypt|donnees.img part|sda disk
+/dev/mapper/vg-data_crypt|vg-data_crypt crypt dm-8|vg-data lvm dm-7|sdd1 part|sdd disk
+/dev/loop0|loop0 loop
+/dev/mapper/tiers|tiers crypt dm-9|sde1 part|sde disk
 TABLE
 O=(SELFRECOVER_OUTILS="$BANC/outils" FAUX_LSBLK_TABLE="$BANC/lsblk.table")
 echo
@@ -217,6 +237,16 @@ verdict "⭐ la partition d'amorçage (/boot/efi)" REFUSE "amorçage" -- "$E" "$
 verdict "⭐ une autre partition du disque du volume" REFUSE "disque physique" -- "$E" "$S" "${O[@]}" "FAUX_FINDMNT=/dev/nvme0n1p4|ext4|/srv"
 verdict "⭐ le support descend du volume de données" REFUSE "descend de" -- "$E" "$S" "${O[@]}" \
   "VOLUMES_LOCAUX=$BANC/donnees.img" "FAUX_FINDMNT=/dev/mapper/donnees|ext4|/srv"
+# Un volume de données en LUKS sur LVM, nommé par son chemin : readlink -f le rend dm-7,
+# lsblk l'affiche « vg-data ». Les deux se comparent par le nom noyau.
+mkdir -p "$BANC/vg"; ln -sf ../dm-7 "$BANC/vg/data"
+verdict "⭐ le support descend d'un volume de données en LUKS sur LVM (nœud dm)" REFUSE "descend de" -- "$E" "$S" "${O[@]}" \
+  "VOLUMES_LOCAUX=$BANC/vg/data" "FAUX_FINDMNT=/dev/mapper/vg-data_crypt|ext4|/data"
+verdict "⭐ une image montée en boucle : aucun disque parmi ses ascendants, refusée" REFUSE "aucun disque" -- "$E" "$S" "${O[@]}" \
+  "FAUX_FINDMNT=/dev/loop0|ext4|/mnt/image"
+printf '# <nom> <source> <clé> <options>\ntiers UUID=0000 /etc/cle-tiers luks\n' > "$BANC/crypttab-tiers"
+verdict "⭐ un troisième volume chiffré de la crypttab : refusé" REFUSE "descend de /dev/mapper/tiers" -- "$E" "$S" "${O[@]}" \
+  "CRYPTTAB=$BANC/crypttab-tiers" "FAUX_FINDMNT=/dev/mapper/tiers|ext4|/archives"
 
 echo
 echo "▸ Ce que ce banc N'ÉPROUVE PAS, et qui doit se savoir"
