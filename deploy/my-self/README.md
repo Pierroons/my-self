@@ -56,7 +56,8 @@ de SelfJustice, en `775 www-data`.
 **Les deux sorties possibles**, et aucune n'appartient à ce lot seul :
 
 1. **Donner à bi-self son propre répertoire de sessions** — `SELFRECOVER_SESSIONS_DIR` vers
-   `/var/lib/selfrecover/demo-sessions`, possédé par `php-biself`. C'est le geste propre : après lui,
+   `/var/lib/selfrecover-demo/demo-sessions`, possédé par `php-biself` (➕ 1er décembre 2026 : **pas**
+   sous `/var/lib/selfrecover`, voir l'étape 3). C'est le geste propre : après lui,
    bi-self ne touche plus du tout à `/var/lib/selfjustice`. Prix : copier `.banned_ips` et
    `.counters/`, et les sessions en cours tombent (TTL 30 min). **Décision du module, conv Recover.**
 2. **Reprendre le propriétaire de `/var/lib/selfjustice`** vers `php-justice`. Les trois minuteries de
@@ -166,10 +167,15 @@ lecture du code — il ferme l'accès à l'**état**.
    l'accès ; les précédents ne font que préparer.
 
    ```
-   sudo chown -R php-biself:php-biself   /var/lib/selfrecover
+   sudo install -d -o php-biself -g php-biself -m 700 /var/lib/selfrecover-demo /var/lib/selfrecover-demo/demo-sessions
    sudo chown -R php-dataguard:php-dataguard /var/lib/selfdataguard
-   sudo chmod 700 /var/lib/selfrecover /var/lib/selfdataguard
+   sudo chmod 700 /var/lib/selfdataguard
    ```
+
+   🔑 **Le parent se nomme aussi.** `install -d` crée les dossiers intermédiaires à `root`, en `755` :
+   sans `/var/lib/selfrecover-demo` dans la commande, chaque compte de la machine pourrait lister et
+   traverser ce dossier, où vit le jeton de contournement. Le README de la démo (§4.2) veut un parent
+   à elle seule.
 
    ⚠️ **`/var/lib/selfjustice` ne se reprend PAS par un `chown -R`.**
    Cinq de ses dix-sept entrées de premier
@@ -189,6 +195,23 @@ lecture du code — il ferme l'accès à l'**état**.
    `644`. Posé à l'envers — la base au compte servant, `db/` laissé à
    `root` —, le processus qui consulte ne peut créer ni `-shm` ni `-wal`, et la
    recherche échoue.
+
+   ➕ **1er décembre 2026 — le cycle complet mesuré, et il ajoute une condition
+   à la pose.** Observé pendant et après une reconstruction de l'index de
+   jurisprudence : la tâche planifiée, qui tourne en `root`, crée des `-wal` et
+   `-shm` à **son** nom pendant son passage, puis **les supprime** en terminant,
+   la copie de sauvegarde avec. La base reste alors seule, à `root`, en `644`.
+   C'est le **premier lecteur** qui les recrée — donc au nom du compte servant,
+   dans un `db/` dont il est propriétaire. La règle ci-dessus est confirmée : ce
+   qui décide est bien l'inscriptibilité du répertoire.
+
+   ⚠️ **La condition** : à l'instant de la pose, ces deux fichiers existent et
+   appartiennent au **compte sortant**. Les laisser tels quels donnerait au
+   compte entrant une base en WAL dont il ne peut écrire ni le `-wal` ni le
+   `-shm` — et une base en WAL se referme pour un tel lecteur. Le `chown` ciblé
+   porte donc aussi sur `db/judilibre_index.sqlite-wal` et `-shm`, ou ils se
+   suppriment après avoir vérifié qu'aucun processus ne tient la base. Un `-wal`
+   vide ne dit pas qu'il est inutile : il dit qu'il vient d'être vidé.
 
    ⚠️ **Deux des trois outils de synchronisation ne posent aucun
    propriétaire** : `update_legi.sh` hérite de celui de la base en place depuis

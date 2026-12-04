@@ -144,12 +144,22 @@ plantation glissée dans un `run:` d'une ligne, où le marqueur ne tiendrait pas
 
 🔑 **Un workflow trop gros ne rougit pas : il ne démarre pas.** Le 29/11/2026,
 `structure.yml` a dépassé 500 KB et la forge a cessé de le lancer, sans un job —
-le contrôle exigé sur `main` s'est tu sur `dev`. Les jobs du groupe
-`selfdataguard` vivent depuis dans `structure-selfdataguard.yml`, que
-`structure.yml` appelle par un job du nom du groupe : le job final et
-`ci-modules.sh --verifier` le rangent comme ses lots `<groupe>-N`. Sortir un
+le contrôle exigé sur `main` s'est tu sur `dev`. Les groupes `selfdataguard` et
+`lab` vivent depuis dans `structure-selfdataguard.yml` et `structure-lab.yml`,
+que `structure.yml` appelle par un job du nom du groupe : le job final et
+`ci-modules.sh --verifier` les rangent comme leurs lots `<groupe>-N`. Sortir un
 autre groupe suit la même forme, et `scripts/tests/test_ci_vue.sh` dit ce que la
-vue accepte.
+vue accepte. Un job déplacé perd ses `needs:` et son `if:`, que la vue lui rend
+depuis l'appelant, et garde son `timeout-minutes:`, qui ne se reporte pas.
+
+🔑 **Un job trop long se découpe, il ne s'attend pas plus longtemps.** Le
+30/11/2026, les canaris de SelfModerate 0.9.0 ont porté `lab-3` à environ deux
+heures pour un plafond de 90 minutes : l'exécution a été annulée, et `dev` s'est
+retrouvée sans son contrôle exigé. Relever le plafond aurait fait attendre deux
+heures tout envoi qui touche au lab ; les quatre canaris les plus lourds ont donc
+leur propre job. Le plafond, lui, suit la règle énoncée dans `transverse` — 2,4
+fois le pire relevé — et se resserre dès que le premier passage complet l'a
+mesuré.
 
 🔑 **Un contrôle de prose se borne, ou il crie.** `check-source-profil.sh` est le
 premier à juger une phrase et non un nombre, et sa première version exigeait de
