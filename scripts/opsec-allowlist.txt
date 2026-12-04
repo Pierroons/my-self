@@ -2,6 +2,17 @@
 #
 # Format :   <regex du chemin>  <TAB>  <raison>
 #
+# L'expression s'ancre aux DEUX bouts, et l'audit refuse de tourner sinon.
+# Sans ancre de début, une entrée écarte tout chemin qui finit par elle :
+# « zxcvbn\.js$ » couvrait aussi « vendor/faux-zxcvbn.js », silencieusement.
+# Deux formes, selon l'intention :
+#
+#   ^(.*/)?zxcvbn\.js$      ce nom de fichier, où qu'il soit dans l'arbre
+#   ^demo/lab/zxcvbn\.js$   ce chemin exact, et lui seul
+#
+# La première est celle qu'il faut quand le fichier a changé de place au fil
+# de l'historique, que l'audit relit en entier.
+#
 # La raison n'est pas décorative. Une exclusion sans justification devient
 # indistinguable d'un oubli, et six mois plus tard personne ne sait si le
 # fichier est légitimement là ou s'il est passé entre les mailles. Si tu
