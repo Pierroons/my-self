@@ -1068,10 +1068,9 @@ marqueur dont la clé hex ouvre déjà un slot, il inscrit le marqueur et n'ajou
 pour son volume ; un keyscript posé qu'aucune ligne ne nomme est orphelin, et se remplace.
 `tests/test_format_slot.sh` et `tests/test_installe_idempotent.sh` l'éprouvent.
 
-`install.sh` ne fait pas cette migration. **Sur une machine équipée en `raw` avant le
-marqueur, inscris le format (étape 0 bis ci-dessous) avant de relancer `install.sh`** :
-c'est le marqueur qui le fait refuser le keyscript hex. La migration se fait à la main,
-dans cet ordre.
+`install.sh` ne fait pas cette migration. Sur une racine sans marqueur dont le keyscript
+**actif** est en `raw` — une machine équipée avant le marqueur —, il refuse lui aussi avant
+tout geste, et renvoie ici. La migration se fait à la main, dans cet ordre.
 
 ### La migration, dans cet ordre
 

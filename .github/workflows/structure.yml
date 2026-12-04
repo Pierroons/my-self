@@ -1047,8 +1047,8 @@ jobs:
           echo "$sortie"
           # Compte en dur : un `N/N` dirait que les cas joués passent, jamais qu'aucun
           # n'a disparu.
-          echo "$sortie" | grep -qE '^✅ 195/195 ' \
-            || { echo "::error::le banc d'idempotence n'a pas joué ses 195 cas"; exit 1; }
+          echo "$sortie" | grep -qE '^✅ 199/199 ' \
+            || { echo "::error::le banc d'idempotence n'a pas joué ses 199 cas"; exit 1; }
 
       # Trois canaris pour ce banc, un par défaut d'origine de la 0.7.0. Chacun le relance
       # en entier (environ deux minutes) dans un job qui tourne à chaque envoi : les autres

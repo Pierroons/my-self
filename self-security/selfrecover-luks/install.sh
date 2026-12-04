@@ -721,14 +721,34 @@ marqueur_de() {  # le format inscrit pour ce volume, vide s'il n'y en a pas ; 2 
   [ -f "$S/format-slot" ] || return 0
   awk -v u="$u" '$1 == u { f = $2 } END { print f }' "$S/format-slot"
 }
+# Le keyscript du module est-il nommé par la ligne de la racine dans crypttab ?
+ks_actif() {
+  case ",$(ligne_crypttab "$ROOT_NAME" | awk '{ print $4 }')," in
+    *",keyscript=$KS_INSCRIT,"*) return 0 ;;
+  esac
+  return 1
+}
 etat_slot() {
-  local f
+  local f actif depot
   f="$(marqueur_de "$1")" || { RAISON="UUID de $1 illisible"; return 2; }
   case "$f" in
     hex|raw) RAISON="enrôlé en $f"; return 0 ;;
-    "")      RAISON="aucun slot recover inscrit pour ce volume ($SKG/format-slot)"; return 1 ;;
-    *)       RAISON="marqueur illisible pour ce volume : « $f »"; return 2 ;;
+    *[![:space:]]*) RAISON="marqueur illisible pour ce volume : « $f »"; return 2 ;;
   esac
+  # Une racine sans marqueur dont le keyscript ACTIF rend un autre format que celui du
+  # dépôt : une machine équipée avant le marqueur, dans l'autre format. Y ajouter un slot
+  # puis poser le keyscript du dépôt, c'était la migration du §15 sans le redémarrage qui
+  # la prouve — sous un verdict TERMINÉ. Elle se fait à la main.
+  if [ "$1" = "$ROOT_DEV" ] && [ -e "$S/selfrecover-keyscript.sh" ] && ks_actif; then
+    actif="$(bash "$HERE/format-slot.sh" format "$S/selfrecover-keyscript.sh" 2>/dev/null)" \
+      || { RAISON="le keyscript actif de la racine ne dit pas quel format il produit, et aucun marqueur ne l'inscrit"; return 2; }
+    depot="$(bash "$HERE/format-slot.sh" format "$HERE/selfrecover-keyscript.sh")"
+    if [ "$actif" != "$depot" ]; then
+      RAISON="la racine porte un keyscript actif en $actif et aucun marqueur : une machine équipée avant lui. install.sh ne fait pas la migration vers $depot — INSTALL.md §15 (étape 0 bis : inscris le format, puis suis la migration)"
+      return 2
+    fi
+  fi
+  RAISON="aucun slot recover inscrit pour ce volume ($SKG/format-slot)"; return 1
 }
 faire_slot() {
   confirm "Ajouter le slot recover sur $1 ?"

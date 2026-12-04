@@ -514,6 +514,29 @@ cas "machine de la 0.6.x relancée : TERMINÉ, code 0" code_est 0
 cas "… aucun slot ajouté, le marqueur écrit" \
   test "$(journal_n luksAddKey):$(grep -c '^88888888-banc-0000-0000-000000000008 hex$' "$R/etc/selfkeyguard/format-slot")" = "0:1"
 
+# La même machine, équipée en raw : slot raw, keyscript raw actif, borne de 32, aucun
+# marqueur. La clé hex n'ouvre rien : sans refus, install.sh ajoutait un slot hex et
+# remplaçait le keyscript actif — la migration du §15, sans le redémarrage qui la prouve.
+R="$BANC/ancienne-raw"; mkdir -p "$R"
+volume "$BANC/racine-raw.img" 41414141-banc-0000-0000-000000000041
+printf '%s' o | python3 "$MODULE/selfrecover_derive.py" --stdin --salt "$SEL_E" --label disk --format raw \
+  | sha256sum | cut -c1-64 >> "$BANC/racine-raw.img"
+nouvelle_racine "$R" 41414141-banc-0000-0000-000000000041
+sed -i 's|^racine_crypt .*|&,keyscript=/etc/selfkeyguard/selfrecover-keyscript.sh,keyfile-size=32|' "$R/etc/crypttab"
+mkdir -p "$R/etc/selfkeyguard"
+printf '%s' "$SEL_E" > "$R/etc/selfkeyguard/selfrecover_salt"
+sed 's/--format hex$/--format raw/' "$MODULE/selfrecover-keyscript.sh" > "$R/etc/selfkeyguard/selfrecover-keyscript.sh"
+chmod 0755 "$R/etc/selfkeyguard/selfrecover-keyscript.sh"
+# /etc photographié, et non la racine : le verrou de /run se pose avant les préalables.
+AVANT="$(photo "$R/etc")"; : > "$JOURNAL"
+lancer "$R" ROOT_DEV="$BANC/racine-raw.img" DROPBEAR=non J_ACCEPTE_SANS_SAUVEGARDE=oui
+cas "⭐ machine équipée en raw avant le marqueur : refus, code 1" code_est 1
+cas "⭐ … AVANT tout geste : aucun slot, rien d'écrit dans /etc, aucun filet" \
+  test "$(journal_n luksAddKey):$(photo "$R/etc"):$([ -e "$R/root" ] && echo filets)" = "0:$AVANT:"
+cas "… il renvoie à la migration du §15" dit "§15"
+lancer "$R" ROOT_DEV="$BANC/racine-raw.img" DROPBEAR=non J_ACCEPTE_SANS_SAUVEGARDE=oui -- --verifier
+cas "… --verifier le dit non jugeable, code 3" test "$CODE:$(grep -c 'NON JUGEABLE.*§15' <<<"$SORTIE")" = "3:1"
+
 # ======================================================================
 echo
 echo "▸ Ce qui doit arrêter AVANT le premier geste"

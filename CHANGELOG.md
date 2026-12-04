@@ -1260,7 +1260,9 @@ sur un travail incomplet. Mettre à jour une machine demandait des gestes recons
 - **Le keyscript n'est posé qu'après le slot et son marqueur**, et `format-slot.sh` ne refuse plus qu'un keyscript
   actif dans `crypttab` sans marqueur : un keyscript orphelin se reprend. Ce qui peut arrêter l'installation — un
   volume secondaire qui n'est pas LUKS, le choix du shell d'amorçage, un format incompatible — se juge avant le
-  premier geste irréversible.
+  premier geste irréversible. Une racine sans marqueur dont le keyscript actif rend l'autre format — une machine
+  équipée en `raw` avant le marqueur — est refusée avant tout geste : y ajouter un slot hex et poser le keyscript du
+  dépôt serait la migration du §15 sans le redémarrage qui la prouve.
 - **Chaque image d'amorçage, et la même que celle qu'on régénère.** Le noyau en marche et chaque image de `/boot`
   dont le noyau a ses modules sont régénérés et jugés un par un (`-k <version>`), après une copie de chaque image.
   Le contrôle déclarait absentes des pièces présentes (`grep -q` en bout de tube sous `pipefail`), et vérifiait
@@ -1292,7 +1294,7 @@ sur un travail incomplet. Mettre à jour une machine demandait des gestes recons
   fichier-clé, une adresse `IP=` ni une clé d'amorçage déjà en place. Le whitepaper dit le TPM étudié en
   novembre 2026 et mis de côté.
 
-Bancs : `tests/test_installe_idempotent.sh` (neuf, 195 cas, sans root sur une racine factice), `test_verifie_slots.sh`
+Bancs : `tests/test_installe_idempotent.sh` (neuf, 199 cas, sans root sur une racine factice), `test_verifie_slots.sh`
 (neuf, 18), `test_quorum_rnd.sh` (neuf, 12) ; `test_format_slot.sh` 44, `test_cle_amorcage.sh` 55,
 `test_sauvegardes.sh` 26, `test_secours_sans_shell.sh` 29, `test_label_derivation.sh` 4. Chaque correctif a son cas
 vu rouge sur le code d'avant. La CI joue les trois bancs neufs à chaque envoi, avec cinq canaris : trois pour
