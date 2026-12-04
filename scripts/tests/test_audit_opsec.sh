@@ -903,6 +903,57 @@ else
   nok "le compte des documents annonce le total d'avant exclusion"
 fi
 
+# ════════════════════════════════════════════════════════════════════════════
+# N. Un motif qui ne peut rien matcher, et une promesse qui se borne
+# ════════════════════════════════════════════════════════════════════════════
+# Un motif inerte COMPILE, donc la validation l'acceptait et l'en-tête le
+# comptait parmi les motifs actifs : l'audit annonçait une protection qui
+# n'existait pas. Les deux formes éprouvées ici sont celles qu'un éditeur pose
+# sans qu'on le voie.
+echo "▸ un motif qui ne peut rien matcher est refusé, et l'étage 6 dit ce qu'il lit"
+
+monte_depot
+printf 'une ligne avec %s dedans\n' "$MOTIF_BANC" > "$W/fuite.txt"
+g add -A
+
+printf '%s\r\n' "$MOTIF_BANC" > "$BAC/pat-cr.txt"
+audit "$BAC/pat-cr.txt" --staged
+if [ "$RC" = "2" ] && contient "inerte"; then
+  ok "un motif qui porte un retour chariot est refusé, pas compté"
+else
+  nok "un motif à retour chariot est accepté et compté actif (code $RC)"
+fi
+
+printf '\xef\xbb\xbf%s\n' "$MOTIF_BANC" > "$BAC/pat-bom.txt"
+audit "$BAC/pat-bom.txt" --staged
+if [ "$RC" = "2" ] && contient "inerte"; then
+  ok "un motif précédé d'une marque d'ordre d'octets est refusé"
+else
+  nok "un motif à BOM est accepté et compté actif (code $RC)"
+fi
+
+# Témoin : le refus ne mord pas sur un fichier de motifs sain — sans lui, un
+# refus trop large passerait ce banc en bloquant tout.
+audit "$BAC/pat-bon.txt" --staged
+if [ "$RC" = "1" ] && contient "fuite.txt — contient"; then
+  ok "témoin : un fichier de motifs sain travaille toujours"
+else
+  nok "témoin : un fichier de motifs sain est refusé (code $RC)"
+fi
+
+# L'étage 6 nomme les extensions qu'il lit : un .doc, un .rtf ou un .epub
+# portant le motif en clair ne sont pas lus, et le vert ne le disait pas.
+monte_depot
+mkdir -p "$W/docs"
+docx_motif "$W/docs/rapport.docx" "texte sain"
+g add -A && g commit -q -m "un document"
+audit "$BAC/pat-bon.txt"
+if contient "(docx odt pptx xlsx pdf)"; then
+  ok "le vert de l'étage 6 borne sa promesse aux extensions qu'il lit"
+else
+  nok "le vert de l'étage 6 ne dit pas quelles extensions il lit"
+fi
+
 # ── Verdict ─────────────────────────────────────────────────────────────────
 echo
 echo "$reussites propriété(s) tiennent, $echecs en échec."

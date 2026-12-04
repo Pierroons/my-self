@@ -281,6 +281,30 @@ fi
 mapfile -t MOTIFS < <(grep -vE '^\s*(#|$)' "$PATTERNS")
 [ ${#MOTIFS[@]} -eq 0 ] && { red "✗ Aucun motif dans $PATTERNS"; exit 2; }
 
+# ⚠️ Un motif qui COMPILE peut ne rien pouvoir matcher, et il était compté parmi
+# les motifs actifs : l'en-tête annonçait une protection qui n'existait pas. Un
+# retour chariot laissé par un éditeur Windows, une marque d'ordre d'octets en
+# tête, ne se rencontrent dans aucun fichier audité.
+#
+# 🔑 Reste NON couverte, et c'est délibéré : la forme décomposée d'un accent
+# (« é » écrit « e » suivi d'un diacritique combinant), qui ne matcherait qu'un
+# corpus lui-même décomposé. La détecter ici demanderait de juger des octets que
+# le grec et le cyrillique partagent avec les diacritiques — un contrôle qui
+# crie à tort coûte plus que le trou qu'il ferme.
+for m in "${MOTIFS[@]}"; do
+  case "$m" in
+    *$'\r'*)
+      red "✗ Motif inerte : « ${m//$'\r'/<CR>} » porte un retour chariot."
+      echo "  Il ne peut matcher aucun fichier audité. Retire les fins de ligne" >&2
+      echo "  Windows de $PATTERNS (dos2unix, ou :set ff=unix sous vim)." >&2
+      exit 2 ;;
+    $'\xef\xbb\xbf'*)
+      red "✗ Motif inerte : une marque d'ordre d'octets précède « ${m#$'\xef\xbb\xbf'} »."
+      echo "  Enregistre $PATTERNS en UTF-8 sans BOM." >&2
+      exit 2 ;;
+  esac
+done
+
 # La validité d'un motif est une propriété du FICHIER DE MOTIFS, pas du fichier
 # audité : elle se mesure une fois, ici, et le refus arrive avant la première
 # coche au lieu de se noyer au milieu d'un étage. C'est ce qui ferme la classe —
@@ -1175,11 +1199,15 @@ else
       motifs_du_texte "$chemin (blob ${blob:0:8})" \
         "$(git -C "$ROOT" cat-file blob "$blob" 2>/dev/null | texte_document)" || C6=1
     done <<< "$DOCS"
+    # 🔑 Les extensions se disent avec le compte : un `.doc`, un `.rtf`, un
+    # `.odp` ou un `.epub` portant le motif en clair ne sont pas lus, et le vert
+    # ne le laissait pas deviner. Élargir la liste est une refonte de
+    # l'extraction, inscrite au registre ; borner la promesse coûte une ligne.
     if [ "$C6" = "0" ]; then
       if [ "$DOC_LUS" = "$DOC_N" ]; then
-        ok "$DOC_N document(s) lu(s), aucun ne porte de motif"
+        ok "$DOC_N document(s) lu(s) (docx odt pptx xlsx pdf), aucun ne porte de motif"
       else
-        ok "$DOC_LUS document(s) lu(s) sur $DOC_N, aucun ne porte de motif"
+        ok "$DOC_LUS document(s) lu(s) sur $DOC_N (docx odt pptx xlsx pdf), aucun ne porte de motif"
       fi
     fi
   fi
@@ -1256,7 +1284,18 @@ if [ "$PAR_CIBLES" = "0" ]; then
           C7=1
         fi
       done
-      [ "$C7" = "0" ] && ok "$(printf '%s' "$LIBRE" | grep -c .) ligne(s) de texte libre, aucun motif"
+      # 🔑 Ce que ce vert NE couvre pas se dit avec lui. Les surfaces lues sont
+      # les releases, la description, la page d'accueil, les sujets et les
+      # titres et corps de ticket. Restent dehors, et aucun autre étage ne les
+      # lit : les commentaires de ticket, de demande de fusion et de revue, le
+      # wiki et les discussions. Mesuré le 04/12/2026 sur ce dépôt — wiki et
+      # discussions activés, 0 commentaire de ticket, 0 commentaire de revue —
+      # donc la surface est ouverte et vide : la fermer coûte moins que de
+      # l'auditer, et c'est une décision de vitrine, inscrite au registre.
+      if [ "$C7" = "0" ]; then
+        ok "$(printf '%s' "$LIBRE" | grep -c .) ligne(s) de texte libre, aucun motif"
+        echo "       ↷ non lus : commentaires (ticket, fusion, revue), wiki, discussions"
+      fi
     fi
   fi
 fi
