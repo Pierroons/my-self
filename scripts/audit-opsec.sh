@@ -810,7 +810,18 @@ else
   # donc les blobs de l'historique, dédoublonnés, extraits en temporaire.
   TMPMETA=""
   if [ "$PAR_CIBLES" = "0" ]; then
-    TMPMETA=$(mktemp -d)
+    # ⚠️ Un `mktemp -d` dont on ne lit pas le résultat rendait cet étage
+    # SILENCIEUSEMENT vert : `TMPMETA` vide faisait prendre la branche qui lit
+    # les fichiers du sommet, alors que `BINS` porte des « blob<TAB>chemin » —
+    # chaque entrée tombait sur le `continue`, et l'étage annonçait « aucune
+    # métadonnée identifiante » sans avoir ouvert un seul fichier. Mesuré au
+    # banc avec un TMPDIR inexistant : code 0 et la coche verte.
+    if ! TMPMETA=$(mktemp -d 2>/dev/null) || [ ! -d "$TMPMETA" ]; then
+      red "✗ Répertoire temporaire impossible à créer (TMPDIR=${TMPDIR:-/tmp})."
+      echo "  Cet étage extrait les binaires de l'historique : sans temporaire" >&2
+      echo "  il ne lit rien, donc il ne conclut pas." >&2
+      exit 2
+    fi
     trap 'rm -rf "$TMPMETA"' EXIT
     mapfile -t BINS < <(
       git -C "$ROOT" rev-list --objects --all 2>/dev/null \
@@ -828,12 +839,21 @@ else
       git -C "$ROOT" cat-file blob "$blob" > "$cible" 2>/dev/null || continue
       f="$chemin"
     else
+      # L'allowlist vaut dans les DEUX branches. Elle n'était honorée que pour
+      # l'historique : en `--staged`, le mode du `pre-commit`, une exception
+      # qualifiée était ignorée, donc un faux positif déjà jugé bloquait chaque
+      # commit et sauter les crochets devenait la seule issue.
+      exclu "$f" && continue
       [ -f "$ROOT/$f" ] || continue
       cible="$ROOT/$f"
     fi
+    # `Title`, `Description`, `ImageDescription`, `Keywords` et `Make` sont
+    # rendues par l'outil sans aucun filtre, et `Description` est le champ où une
+    # suite bureautique ou un appareil écrivent un commentaire d'auteur.
     brut=$(exiftool -s -S -Artist -Creator -Author -LastModifiedBy -Company \
              -Software -Comment -UserComment -XPAuthor -Copyright \
              -GPSPosition -HostComputer -OwnerName -SerialNumber \
+             -Title -Description -ImageDescription -Keywords -Make \
              "$cible" 2>/dev/null | grep -v '^$' || true)
     while IFS= read -r ligne; do
       [ -z "$ligne" ] && continue

@@ -521,6 +521,106 @@ else
   nok "un audit sans motif devrait refuser de conclure (code $RC)"
 fi
 
+# ════════════════════════════════════════════════════════════════════════════
+# I. L'étage 3 (métadonnées) : ce qu'il écarte, ce qu'il lit, et son refus
+# ════════════════════════════════════════════════════════════════════════════
+# Les trois défauts éprouvés ici ont été relevés au canari le 28/11/2026 et
+# mesurés dans le code le 04/12/2026 :
+#   · l'allowlist n'était honorée que dans la branche qui parcourt l'historique.
+#     En `--staged` — le mode du `pre-commit` — une exception qualifiée était
+#     ignorée : un faux ROUGE à chaque commit, dont la seule issue était de
+#     sauter les crochets ;
+#   · la liste de balises passée à `exiftool` ignorait `Description`, que l'outil
+#     rend sans aucun filtre, et qui est le champ où un appareil photo ou une
+#     suite bureautique écrivent un commentaire d'auteur ;
+#   · `mktemp -d` n'était pas testé : vide, le script basculait dans la branche
+#     qui lit les fichiers du HEAD alors que la liste portait des
+#     « blob<TAB>chemin », chaque entrée tombait sur un `continue`, et l'étage
+#     affichait « ✓ aucune métadonnée identifiante » sans avoir lu un fichier.
+#
+# La fixture est un PNG de 1×1 engendré ici, et non un binaire versionné : son
+# CRC doit être juste, sinon `exiftool` refuse d'écrire — mesuré, un PNG bricolé
+# à la main rend « Bad CRC for IDAT chunk » et le cas ne prouverait rien.
+echo "▸ l'étage 3 lit ce qu'exiftool montre, honore son allowlist et refuse de conclure"
+
+png_11() {
+  python3 - "$1" <<'PY'
+import struct, sys, zlib
+def chunk(t, d):
+    c = t + d
+    return struct.pack('>I', len(d)) + c + struct.pack('>I', zlib.crc32(c) & 0xffffffff)
+png = (b'\x89PNG\r\n\x1a\n'
+       + chunk(b'IHDR', struct.pack('>IIBBBBB', 1, 1, 8, 2, 0, 0, 0))
+       + chunk(b'IDAT', zlib.compress(b'\x00\xff\xff\xff'))
+       + chunk(b'IEND', b''))
+open(sys.argv[1], 'wb').write(png)
+PY
+}
+
+monte_depot
+mkdir -p "$W/assets"
+png_11 "$W/assets/cap-ecran.png"
+png_11 "$W/assets/photo.png"
+# Un champ par fichier : l'étage s'arrête à la première ligne suspecte d'un
+# fichier donné, donc deux champs dans la même image ne feraient qu'un constat
+# et les deux assertions ne seraient plus indépendantes.
+exiftool -q -overwrite_original -Artist="$MOTIF_BANC" "$W/assets/cap-ecran.png"
+exiftool -q -overwrite_original -Description="$MOTIF_BANC" "$W/assets/photo.png"
+# Le banc refuse de conclure si sa propre fixture ne porte pas ce qu'il croit :
+# `exiftool` peut échouer en silence, et le cas verdirait pour la mauvaise raison.
+for champ in Artist:cap-ecran Description:photo; do
+  if [ "$(exiftool -s -S -"${champ%%:*}" "$W/assets/${champ##*:}.png")" != "$MOTIF_BANC" ]; then
+    echo "  ✗ fixture inutilisable : ${champ%%:*} n'a pas été écrit dans ${champ##*:}.png" >&2
+    exit 1
+  fi
+done
+g add -A
+
+audit "$BAC/pat-bon.txt" --staged
+if [ "$RC" = "1" ] && contient "cap-ecran.png : $MOTIF_BANC"; then
+  ok "témoin : une balise de la liste historique est lue en --staged"
+else
+  nok "témoin : Artist devrait rougir en --staged (code $RC)"
+fi
+if contient "photo.png : $MOTIF_BANC"; then
+  ok "Description est lue — exiftool la montre sans filtre"
+else
+  nok "Description n'est pas lue : le champ passe (code $RC)"
+fi
+
+# L'entrée est ancrée aux deux bouts, la seule forme que le chargement accepte :
+# non ancrée à gauche, elle écarterait aussi `assets/faux-cap-ecran.png`.
+printf '^(.*/)?cap-ecran\.png$\tcapture d un ecran du banc\n' > "$W/scripts/opsec-allowlist.txt"
+g add -A
+audit "$BAC/pat-bon.txt" --staged
+if ! contient "cap-ecran.png : $MOTIF_BANC"; then
+  ok "l'allowlist est honorée en --staged, pas seulement sur l'historique"
+else
+  nok "l'exception qualifiée est ignorée en --staged : faux rouge à chaque commit"
+fi
+if contient "photo.png : $MOTIF_BANC"; then
+  ok "témoin : l'exclusion ne couvre que son fichier"
+else
+  nok "témoin : photo.png devrait rougir malgré l'exclusion de cap-ecran.png"
+fi
+
+# Mode complet, répertoire temporaire impossible : l'étage extrait les binaires
+# de l'historique, il ne peut donc rien lire. Le seul verdict acceptable est un
+# refus — un « ✓ aucune métadonnée identifiante » serait un faux vert.
+rm -f "$W/scripts/opsec-allowlist.txt"
+g add -A
+g commit -q -m "banc : deux images porteuses"
+RC=0
+( cd "$W" && SELFOPSEC_PATTERNS="$BAC/pat-bon.txt" \
+    TMPDIR="$BAC/repertoire-qui-n-existe-pas" bash scripts/audit-opsec.sh ) \
+  > "$BAC/brut" 2>&1 || RC=$?
+sed 's/\x1b\[[0-9;]*m//g' "$BAC/brut" > "$BAC/sortie"
+if [ "$RC" = "2" ] && ! contient "aucune métadonnée identifiante"; then
+  ok "un répertoire temporaire impossible fait REFUSER l'étage, pas verdir"
+else
+  nok "TMPDIR cassé : code $RC, et l'étage conclut quand même"
+fi
+
 # ── Verdict ─────────────────────────────────────────────────────────────────
 echo
 echo "$reussites propriété(s) tiennent, $echecs en échec."
