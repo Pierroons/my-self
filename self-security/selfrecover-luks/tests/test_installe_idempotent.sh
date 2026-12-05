@@ -1105,7 +1105,7 @@ GF="$R/etc/initramfs/post-update.d/zz-verifie-selfrecover"
 printf '# retouche après la génération\n' >> "$R/etc/selfkeyguard/selfrecover-keyscript.sh"
 touch -d '+2 hours' "$R/boot/initrd.img-$KR"
 SORTIE="$(env PATH="$BANC/bin:$PATH" SKG="$R/etc/selfkeyguard" CRYPTTAB="$R/etc/crypttab" FW="$R/boot/firmware" \
-  AK="$R/etc/dropbear/initramfs/authorized_keys" SELFRECOVER_GARDE_JUGE=oui \
+  AK="$R/etc/dropbear/initramfs/authorized_keys" ITC="$R/etc/initramfs-tools" SELFRECOVER_GARDE_JUGE=oui \
   timeout 60 sh "$GF" "$KR" "$R/boot/initrd.img-$KR" 2>&1)"; CODE=$?
 cas "⭐ une pièce du disque différente de celle de l'image (datée dans le futur) : le garde-fou refuse" \
   test "$CODE" = 1
