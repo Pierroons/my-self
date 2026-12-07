@@ -208,6 +208,16 @@ les siens par `SELFOPSEC_PATTERNS` — mais parce qu'il monte des dépôts jetab
 et appelle `gitleaks`, `exiftool` et `gh`. Il se lance avant un envoi qui touche
 l'audit, et refuse de conclure si l'un des trois manque.
 
+`scripts/tests/test_check_portes.sh` éprouve le **tri** de `check-portes.sh` : la
+frontière entre « cette porte est périmée » et « ce banc n'a pas pu rendre son
+compte ». Il se fabrique un bac de six bancs — un sain, un périmé, un prérequis
+manquant dit en clair, une exception, un plantage muet, un total annoncé avant la
+mort — et le script éprouvé y est copié, pour qu'un `cd` le place dans le bac et
+non dans le dépôt. Il n'est pas en intégration continue : il exige `php` et dure
+une demi-minute pour garder une propriété qui ne change qu'avec le tri lui-même.
+Il se lance avant un envoi qui touche `check-portes.sh`, et `PORTES_SOUS_TEST`
+le rejoue contre une version antérieure.
+
 🔑 **Une recherche rend une liste, jamais une absence.** Un résultat court se lit
 comme « il ne reste rien » tant que trois choses ne l'accompagnent pas : le
 périmètre parcouru, le motif cherché, et ce que l'outil n'a pas pu lire. Quatre
