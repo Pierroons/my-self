@@ -53,12 +53,18 @@ figeait, et le panneau affichait des accès périmés sans qu'une ligne le dise.
 - Un octet nul dans le journal — arrêt brutal, écriture tronquée — faisait traiter le fichier comme
   binaire : `grep` n'émettait rien sur la sortie standard, et la copie publiée faisait zéro octet avec
   le code `0`. Le filtre lit désormais en mode texte.
-- Le banc `self-right/selfjustice/tests/test_admin_feed.sh` passe de 3 à 25 cas et exige des codes
+- Le banc `self-right/selfjustice/tests/test_admin_feed.sh` passe de 3 à 31 cas et exige des codes
   **exacts** : une sortie non nulle quelconque validait un refus. Il mesure l'identité apparente et les
   arguments de chaque outil d'écriture, au lieu de compter les appels à `runuser`, et éprouve le lien
   posé à la place de la copie, le corpus plus gros que le tube, l'octet nul, le jeton sans barre finale,
   le journal vide, les deux sources absentes, le rafraîchissement d'une copie en place, l'écriture qui
   meurt en cours et la lecture qui échoue après la garde.
+- Six cas de plus ferment des classes que rien ne mesurait : le répertoire des copies **absent**, et
+  son **mode**, qu'aucune assertion ne lisait ; un `umask` large hérité du planificateur ; le journal
+  **tourné** cassé seul, alors que le décor le faisait toujours identique à la source courante ; ce que
+  le script écrit sur ses **sorties**, qui partent au courrier de root sous cron ; les restes de
+  temporaire sur les cinq chemins d'échec et non sur deux ; un **second** jeton et des lignes autres que
+  `GET … 200`, pour qu'un filtre rétréci aux traits du corpus ne reste pas invisible.
 - La ligne de cron et le propriétaire de `/var/lib/selfjustice/admin/` se posent dans le même geste : le
   compte de lancement décide du propriétaire des copies (`self-right/selfjustice/admin/README.md`,
   `deploy/my-self/README.md`).

@@ -88,6 +88,16 @@ mode_ferme() { # mode_ferme <fichier>
 
 # Remet journaux et répertoire des copies dans l'état nominal, sans jamais sortir
 # du bac : `find -delete` ne suit pas les liens que les cas y posent.
+# Le répertoire des copies, lui, doit rester fermé aux « autres » : il porte les
+# accès des visiteurs, et le panneau y entre par le compte de PHP. Aucune
+# assertion ne lisait son mode.
+repertoire_ferme() { # repertoire_ferme <répertoire>
+    local m
+    m=$(stat -c '%a' "$1" 2>/dev/null) || return 1
+    [ -n "$m" ] || return 1
+    [ $(( $((8#$m)) & 8#007 )) -eq 0 ]
+}
+
 reset() {
     chmod -R u+rwX "$BAC/nginx" "$BAC/admin" 2>/dev/null
     for d in "$BAC/nginx" "$BAC/admin"; do
@@ -800,6 +810,157 @@ if [ -z "$manquants" ]; then
     ok "les deux variables ont leur défaut de production, nommé dans le script"
 else
     nok "sans défaut, set -u tue le script sous la ligne de cron :$manquants"
+fi
+
+# ── 26 — le répertoire des copies est créé, et il naît fermé ────────────────
+#
+# 🔑 Il préexistait dans tous les cas, parce que le décor le crée : ni son absence
+# ni son MODE n'étaient mesurés. Un `mkdir` retiré ou un mode large y passaient
+# sans bruit, et ce répertoire porte les accès des visiteurs.
+echo
+echo "▸ Le répertoire des copies absent"
+reset
+chmod -R u+rwX "$BAC/admin"
+find "$BAC/admin" -mindepth 1 -delete
+rmdir "$BAC/admin"
+lancer >/dev/null 2>&1; code=$?
+if [ "$code" -eq 0 ] && [ -f "$BAC/admin/access.log" ]; then
+    ok "le répertoire est créé et les copies posées"
+else
+    nok "code $code — répertoire $( [ -d "$BAC/admin" ] && echo 'créé, copie absente' || echo 'non créé')"
+fi
+if repertoire_ferme "$BAC/admin"; then
+    ok "il naît fermé aux autres ($(stat -c '%a' "$BAC/admin"))"
+else
+    nok "mode $(stat -c '%a' "$BAC/admin" 2>/dev/null) : le répertoire des copies est ouvert aux autres"
+fi
+
+# ── 27 — un umask large hérité du planificateur ne desserre rien ────────────
+#
+# cron ne donne pas l'umask d'un shell de connexion. Le script pose le sien ; sans
+# cela, les copies et leur répertoire naissent au gré de l'appelant.
+echo
+echo "▸ Lancé avec un umask de 000"
+reset
+chmod -R u+rwX "$BAC/admin"
+find "$BAC/admin" -mindepth 1 -delete
+rmdir "$BAC/admin"
+( umask 000; lancer >/dev/null 2>&1 ); code=$?
+if [ "$code" -eq 0 ] && repertoire_ferme "$BAC/admin" && mode_ferme "$BAC/admin/access.log"; then
+    ok "répertoire $(stat -c '%a' "$BAC/admin") et copie $(stat -c '%a' "$BAC/admin/access.log") malgré umask 000"
+else
+    nok "code $code — répertoire $(stat -c '%a' "$BAC/admin" 2>/dev/null), copie $(stat -c '%a' "$BAC/admin/access.log" 2>/dev/null)"
+fi
+
+# ── 28 — le journal TOURNÉ cassé seul ───────────────────────────────────────
+#
+# 🔑 Le décor fait `access.log.1` identique à la source courante, et tous les cas
+# d'anomalie n'abîment que celle-ci : un échec sur la SECONDE source — avalé,
+# silencieux, ou jamais rapporté — restait vert. Les deux sources ne se valent pas
+# pour le panneau, mais elles se rapportent de la même façon.
+echo
+echo "▸ Le journal tourné illisible, la source courante intacte"
+reset
+chmod 000 "$BAC/nginx/access.log.1"
+trace=$(lancer 2>&1 >/dev/null); code=$?
+chmod 644 "$BAC/nginx/access.log.1"
+if [ "$code" -eq 1 ]; then
+    ok "code 1 exact : une source inutilisable, alors qu'une copie est posée"
+else
+    nok "code $code (attendu 1) : un échec sur le journal tourné est avalé"
+fi
+if printf '%s' "$trace" | grep -qF "$BAC/nginx/access.log.1"; then
+    ok "le message nomme le journal tourné, pas la source courante"
+else
+    nok "le message ne nomme pas la source en cause : [$trace]"
+fi
+if [ -f "$BAC/admin/access.log" ] && ! grep -q "$JETON" "$BAC/admin/access.log"; then
+    ok "la copie de la source courante est posée quand même"
+else
+    nok "l'échec sur le journal tourné a emporté la copie courante"
+fi
+
+# ── 29 — le jeton ne sort par aucune des deux sorties ───────────────────────
+#
+# 🔑 Aucune assertion ne regardait ce que le script ÉCRIT : sous cron, sa sortie
+# part au courrier de root et au journal du système, deux surfaces de plus où une
+# ligne de journal citant le jeton serait lisible.
+echo
+echo "▸ Les sorties du script, en nominal et en anomalie"
+reset
+sortie=$(lancer 2>&1)
+if [ -z "$sortie" ]; then
+    ok "en nominal, le script n'écrit rien du tout"
+else
+    nok "en nominal, le script parle : [$sortie]"
+fi
+chmod 000 "$BAC/nginx/access.log"
+sortie=$(lancer 2>&1)
+chmod 644 "$BAC/nginx/access.log"
+if ! printf '%s' "$sortie" | grep -q "$JETON" && ! printf '%s' "$sortie" | grep -q 'GET /style.css'; then
+    ok "en anomalie, le message nomme le fichier sans citer une ligne du journal"
+else
+    nok "une ligne du journal est partie dans la sortie : [$sortie]"
+fi
+
+# ── 30 — aucun temporaire laissé, sur TOUS les chemins d'échec ──────────────
+#
+# Deux chemins sur cinq étaient comptés. Un temporaire oublié dans le répertoire
+# des copies est un porteur du jeton de plus — et le cas 14 ne le voit que s'il
+# survit au passage suivant.
+echo
+echo "▸ Les restes de temporaire, sur chaque chemin d'échec"
+for decor in illisible tube lien; do
+    reset
+    case "$decor" in
+        illisible) chmod 000 "$BAC/nginx/access.log" ;;
+        tube)      rm -f "$BAC/nginx/access.log"; mkfifo "$BAC/nginx/access.log" ;;
+        lien)      rm -f "$BAC/nginx/access.log"; ln -s "$BAC/nginx/access.log.1" "$BAC/nginx/access.log" ;;
+    esac
+    lancer >/dev/null 2>&1
+    case "$decor" in
+        illisible) chmod 644 "$BAC/nginx/access.log" ;;
+        *)         rm -f "$BAC/nginx/access.log" ;;
+    esac
+    restes=0
+    for t in "$BAC/admin"/*.tmp*; do [ -e "$t" ] && restes=$((restes + 1)); done
+    if [ "$restes" -eq 0 ]; then
+        ok "$decor : aucun temporaire laissé"
+    else
+        nok "$decor : $restes temporaire(s) laissé(s) dans le répertoire des copies"
+    fi
+done
+
+# ── 31 — le filtre ne colle pas aux traits du corpus ────────────────────────
+#
+# 🔑 Les autres cas n'ont qu'un jeton, toujours le même, dans une ligne GET qui
+# rend 200. Un filtre rétréci à l'un de ces traits incidents — ce jeton-là, cette
+# méthode-là — restait invisible, et le suivant sortait en clair.
+echo
+echo "▸ Un autre jeton, d'autres méthodes, d'autres codes"
+reset
+AUTRE=fedcba9876543210fedcba9876543210
+cat > "$BAC/nginx/access.log" <<AUTRES
+203.0.113.5 - - [05/Oct/2026:10:00:00 +0200] "POST /api/feedback HTTP/1.1" 201 12 "-" "envoi"
+203.0.113.6 - - [05/Oct/2026:10:00:01 +0200] "GET /w-$AUTRE/ HTTP/1.1" 200 9000 "-" "second-jeton"
+203.0.113.7 - - [05/Oct/2026:10:00:02 +0200] "DELETE /api/x HTTP/1.1" 500 0 "https://justice.example.org/w-$AUTRE" "second-jeton"
+203.0.113.8 - - [05/Oct/2026:10:00:03 +0200] "HEAD /absent HTTP/1.1" 404 0 "-" "sonde"
+AUTRES
+cp "$BAC/nginx/access.log" "$BAC/nginx/access.log.1"
+lancer >/dev/null 2>&1; code=$?
+if [ "$code" -eq 0 ] && ! grep -q "$AUTRE" "$BAC/admin/access.log"; then
+    ok "un jeton qui n'est pas celui des autres cas est retiré lui aussi"
+else
+    nok "code $code — $(grep -c "$AUTRE" "$BAC/admin/access.log" 2>/dev/null) ligne(s) portent le second jeton"
+fi
+gardees=0
+for motif in '"POST /api/feedback' '"HEAD /absent'; do
+    grep -qF "$motif" "$BAC/admin/access.log" && gardees=$((gardees + 1))
+done
+if [ "$gardees" -eq 2 ]; then
+    ok "les lignes POST et HEAD, 201 et 404, sont gardées"
+else
+    nok "$gardees ligne(s) sur 2 gardées : le filtre mange des lignes ordinaires"
 fi
 
 echo
