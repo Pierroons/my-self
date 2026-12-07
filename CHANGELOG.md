@@ -10,6 +10,59 @@ Ce changelog agrège les jalons transversaux du projet.
 
 ## [Non publié]
 
+### Le recopieur de journaux du panneau de veille distingue ses pannes, et n'écrit jamais en privilégié — 7 décembre 2026
+
+`admin_feed.sh` recopie le journal d'accès de nginx là où le panneau de veille de SelfJustice peut le
+lire. Ces journaux sont en `0640`, groupe `adm` : tant que le compte de PHP-FPM y appartenait, le script
+tournait sous lui. Le découpage des sites en identités séparées lui retire ce groupe — et sur un journal
+présent mais illisible, la fonction de copie sortait en `0` : le script rendait SUCCÈS, la copie se
+figeait, et le panneau affichait des accès périmés sans qu'une ligne le dise.
+
+- Le script admet root pour **lire**, à condition que `SELFJUSTICE_ADMIN_USER` nomme le compte qui
+  écrira : tout ce qui touche au répertoire des copies passe par `runuser` sous ce compte, nettoyage du
+  temporaire compris. Sans ce nom, il refuse de démarrer. Ce qui était interdit n'était pas root, c'était
+  une écriture privilégiée dans un répertoire que PHP peut modifier.
+- La bascule du temporaire vers la copie attend les deux statuts du tube. Elle avait lieu dans le même
+  shell que l'écriture : une source retirée entre la garde et la lecture — ce que la rotation fait au
+  journal tourné — remplaçait une copie bonne par du vide, et le code rendu désignait une autre cause.
+- Le statut de l'écriture se lit **avant** celui de la lecture. Un refus d'écriture tue le lecteur du
+  tube : au-delà de la capacité du tube — 64 Kio, quelques centaines de lignes de journal — `grep` prend
+  SIGPIPE et rend 141. Jugé en premier, ce 141 faisait rendre « la lecture du journal de nginx a
+  échoué » quand la panne était le répertoire des copies, soit l'inverse du diagnostic utile ; le même
+  refus sur un petit journal était correctement nommé.
+- `runuser` est cherché en `/usr/sbin` et `/sbin` quand son nom seul ne le trouve pas. Le `PATH` que cron
+  donne à une tâche de `/etc/cron.d/` qui n'en déclare pas est `/usr/bin:/bin`, root compris : la ligne
+  de cron documentée s'arrêtait sur un refus toutes les deux minutes.
+- Les états d'une source sont désormais distincts : absente, qui reste nominale ; présente et
+  inutilisable, `1`, qu'elle soit illisible, un lien symbolique ou autre chose qu'un fichier régulier ;
+  **aucune copie posée**, `2`, que les sources soient toutes indisponibles ou l'écriture refusée. Un
+  journal renommé rendait les deux sources absentes, cas nominal une fois chacun, et le panneau servait
+  sa dernière copie — figée, annoncée à jour. Une configuration qui empêche de commencer rend `3`, pour
+  ne pas se confondre avec une source inutilisable. Le `1` et le `2` reprennent le sens de
+  `tools/lib_journal.sh`, qui n'écrit rien et ne connaît donc pas la panne d'écriture.
+- Un tube nommé à la place du journal faisait attendre `grep` sans fin, et une instance s'ajoutait
+  toutes les deux minutes.
+- Le temporaire est **retiré avant d'être écrit**, et son nom porte le numéro du passage. Une
+  redirection suit un lien symbolique : un lien posé au nom du temporaire envoyait le journal dans le
+  fichier désigné — dont le mode s'élargissait — et la bascule installait ensuite ce lien comme copie,
+  si bien que le panneau lisait hors de son répertoire. C'est le seul nom que le script ouvre en
+  écriture. Avec un nom fixe, deux passages qui se croisent écrivaient le même fichier et publiaient un
+  mélange de leurs deux lectures.
+- `SELFJUSTICE_ADMIN_USER` doit nommer un compte non privilégié : un uid 0 passait toutes les gardes et
+  n'abaissait rien.
+- Un octet nul dans le journal — arrêt brutal, écriture tronquée — faisait traiter le fichier comme
+  binaire : `grep` n'émettait rien sur la sortie standard, et la copie publiée faisait zéro octet avec
+  le code `0`. Le filtre lit désormais en mode texte.
+- Le banc `self-right/selfjustice/tests/test_admin_feed.sh` passe de 3 à 25 cas et exige des codes
+  **exacts** : une sortie non nulle quelconque validait un refus. Il mesure l'identité apparente et les
+  arguments de chaque outil d'écriture, au lieu de compter les appels à `runuser`, et éprouve le lien
+  posé à la place de la copie, le corpus plus gros que le tube, l'octet nul, le jeton sans barre finale,
+  le journal vide, les deux sources absentes, le rafraîchissement d'une copie en place, l'écriture qui
+  meurt en cours et la lecture qui échoue après la garde.
+- La ligne de cron et le propriétaire de `/var/lib/selfjustice/admin/` se posent dans le même geste : le
+  compte de lancement décide du propriétaire des copies (`self-right/selfjustice/admin/README.md`,
+  `deploy/my-self/README.md`).
+
 ### La démo bi-self relance un flux d'événements que le serveur refuse — 2 décembre 2026
 
 Le journal en direct des pages de la démo passe par un flux d'événements. Un flux coupé en cours de

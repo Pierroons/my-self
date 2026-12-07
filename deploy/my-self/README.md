@@ -222,6 +222,17 @@ lecture du code — il ferme l'accès à l'**état**.
    flux dans les deux minutes, et son échec ne réveille personne. Même logique
    que l'étape 4.
 
+   ⚠️ **La ligne de remplacement n'est pas le compte découpé seul** : les journaux
+   de nginx sont en `0640` groupe `adm`, et une identité propre n'y appartient pas
+   (`id -nG <compte>` le dit) — le script échouerait alors toutes les deux minutes
+   sans toucher la copie. La forme qui tient est
+   `root SELFJUSTICE_ADMIN_USER=<compte>` : root lit le journal, et toute écriture
+   dans le répertoire des copies est abaissée au compte nommé. Elle suppose le
+   `chown` de `/var/lib/selfjustice/admin/` déjà fait, puisque le compte de
+   lancement décide du propriétaire des copies — `self-right/selfjustice/admin/README.md`
+   porte les deux commandes, la panne que chaque oubli produit, et la table des
+   codes rendus.
+
    ⏱ **Cinq reconstructions tournent sur cette machine, et une pose ne les
    chevauche pas** — elle se mesurerait sur un état en train de changer :
    `judilibre-update`, `jade-update` et
