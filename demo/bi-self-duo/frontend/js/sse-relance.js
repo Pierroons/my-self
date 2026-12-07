@@ -13,7 +13,9 @@
  * échue reviendrait à chaque essai.
  *
  * Usage, dans le connectSSE() de la page, une fois `state.eventSource = es` posé :
- *   SseRelance.suivre(es, state, connectSSE, (texte) => { ...afficher... });
+ *   SseRelance.suivre(es, state, connectSSE, (texte, actif) => { ...afficher... });
+ * `actif` vaut false quand plus rien ne viendra : la page a renoncé, ou le serveur a
+ * clos la session. L'indicateur de la page s'éteint alors avec le texte.
  */
 (function () {
   'use strict';
@@ -31,7 +33,7 @@
     // Fin de vie de la session, annoncée par le serveur : rien à relancer.
     es.addEventListener('close', () => {
       es.close();
-      dire('closed');
+      dire('closed', false);
     });
 
     es.addEventListener('error', () => {
@@ -39,16 +41,16 @@
       if (etat.eventSource !== es) return;
       // Coupure en cours de route : le navigateur relance lui-même.
       if (es.readyState !== FERME) {
-        dire('reconnecting…');
+        dire('reconnecting…', true);
         return;
       }
       const n = etat.sseEssais || 0;
       if (n >= DELAIS_MS.length) {
-        dire('disconnected — reload the page');
+        dire('disconnected — reload the page', false);
         return;
       }
       etat.sseEssais = n + 1;
-      dire(`refused — retrying in ${DELAIS_MS[n] / 1000} s`);
+      dire(`refused — retrying in ${DELAIS_MS[n] / 1000} s`, true);
       attendre(() => { if (etat.eventSource === es) connecter(); }, DELAIS_MS[n]);
     });
   }

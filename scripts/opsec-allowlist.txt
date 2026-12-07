@@ -2,6 +2,17 @@
 #
 # Format :   <regex du chemin>  <TAB>  <raison>
 #
+# L'expression s'ancre aux DEUX bouts, et l'audit refuse de tourner sinon.
+# Sans ancre de début, une entrée écarte tout chemin qui finit par elle :
+# « zxcvbn\.js$ » couvrait aussi « vendor/faux-zxcvbn.js », silencieusement.
+# Deux formes, selon l'intention :
+#
+#   ^(.*/)?zxcvbn\.js$      ce nom de fichier, où qu'il soit dans l'arbre
+#   ^demo/lab/zxcvbn\.js$   ce chemin exact, et lui seul
+#
+# La première est celle qu'il faut quand le fichier a changé de place au fil
+# de l'historique, que l'audit relit en entier.
+#
 # La raison n'est pas décorative. Une exclusion sans justification devient
 # indistinguable d'un oubli, et six mois plus tard personne ne sait si le
 # fichier est légitimement là ou s'il est passé entre les mailles. Si tu
@@ -24,20 +35,20 @@
 # prénoms, villes, suites de chiffres. Il matche à peu près n'importe quel
 # motif : 1500 « hits » sur un username, 237 sur un code postal. Une passe de
 # réécriture l'a déjà corrompu en y remplaçant un mot du dictionnaire.
-zxcvbn\.js$	dictionnaire de mots de passe courants (bibliothèque tierce)
+^(.*/)?zxcvbn\.js$	dictionnaire de mots de passe courants (bibliothèque tierce)
 
 # ── Listes de mots (diceware, dictionnaires) ────────────────────────────────
 # Une wordlist française contient forcément des mots communs qui sont aussi
 # des noms propres ou des toponymes. Le même mot peut être un vrai marqueur
 # dans un autre dépôt : c'est pourquoi l'allowlist est par dépôt et non
 # globale.
-eff_fr\.json$	wordlist diceware française d'Arthur Pons (le nom du fichier est historique)
-diceware-fr\.js$	wordlist diceware française
-eff_en\.json$	wordlist diceware EFF anglaise — deux motifs d'infrastructure y figurent comme mots courants (ajoutés aux motifs le 20/08/2026)
-diceware-en\.js$	wordlist diceware anglaise, même raison
-eff_large_wordlist_en\.txt$	wordlist diceware EFF anglaise (fichier supprimé avec la démo le 17/08/2026 — exclusion conservée pour l'historique)
-eff_large_wordlist_fr\.txt$	liste diceware française d'Arthur Pons, sous un nom historique (fichier supprimé avec la démo le 17/08/2026 — exclusion conservée pour l'historique)
-selfrecover-validator\.html$	wordlist diceware embarquée dans le validateur hors-ligne (nom d'avant le rangement du 17/08/2026 — conservé : l'audit lit tout l'historique)
-offline-validator/index\.html$	wordlist diceware embarquée dans le validateur hors-ligne (nom actuel)
-openpgp\.min\.mjs$	OpenPGP.js minifié — ses tables de constantes cryptographiques produisent par hasard des suites de chiffres, dont l'une contient un code postal. Vérifié 02/08/2026 : aucune donnée réelle.
-diceware-method-(en|fr)\.pdf$	wordlist diceware imprimée dans le PDF pédagogique — un motif d'infrastructure y figure parmi les mots courants, avec ses index de dés. Trouvé le 24/08/2026 par le nouvel étage 6, qui lit le TEXTE des documents : même bruit que les wordlists ci-dessus, sous un format que rien ne lisait avant.
+^(.*/)?eff_fr\.json$	wordlist diceware française d'Arthur Pons (le nom du fichier est historique)
+^(.*/)?diceware-fr\.js$	wordlist diceware française
+^(.*/)?eff_en\.json$	wordlist diceware EFF anglaise — deux motifs d'infrastructure y figurent comme mots courants (ajoutés aux motifs le 20/08/2026)
+^(.*/)?diceware-en\.js$	wordlist diceware anglaise, même raison
+^(.*/)?eff_large_wordlist_en\.txt$	wordlist diceware EFF anglaise (fichier supprimé avec la démo le 17/08/2026 — exclusion conservée pour l'historique)
+^(.*/)?eff_large_wordlist_fr\.txt$	liste diceware française d'Arthur Pons, sous un nom historique (fichier supprimé avec la démo le 17/08/2026 — exclusion conservée pour l'historique)
+^(.*/)?selfrecover-validator\.html$	wordlist diceware embarquée dans le validateur hors-ligne (nom d'avant le rangement du 17/08/2026 — conservé : l'audit lit tout l'historique)
+^(.*/)?offline-validator/index\.html$	wordlist diceware embarquée dans le validateur hors-ligne (nom actuel)
+^(.*/)?openpgp\.min\.mjs$	OpenPGP.js minifié — ses tables de constantes cryptographiques produisent par hasard des suites de chiffres, dont l'une contient un code postal. Vérifié 02/08/2026 : aucune donnée réelle.
+^(.*/)?diceware-method-(en|fr)\.pdf$	wordlist diceware imprimée dans le PDF pédagogique — un motif d'infrastructure y figure parmi les mots courants, avec ses index de dés. Trouvé le 24/08/2026 par le nouvel étage 6, qui lit le TEXTE des documents : même bruit que les wordlists ci-dessus, sous un format que rien ne lisait avant.

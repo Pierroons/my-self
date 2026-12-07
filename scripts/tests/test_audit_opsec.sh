@@ -521,6 +521,439 @@ else
   nok "un audit sans motif devrait refuser de conclure (code $RC)"
 fi
 
+# ════════════════════════════════════════════════════════════════════════════
+# I. L'étage 3 (métadonnées) : ce qu'il écarte, ce qu'il lit, et son refus
+# ════════════════════════════════════════════════════════════════════════════
+# Les trois défauts éprouvés ici ont été relevés au canari le 28/11/2026 et
+# mesurés dans le code le 04/12/2026 :
+#   · l'allowlist n'était honorée que dans la branche qui parcourt l'historique.
+#     En `--staged` — le mode du `pre-commit` — une exception qualifiée était
+#     ignorée : un faux ROUGE à chaque commit, dont la seule issue était de
+#     sauter les crochets ;
+#   · la liste de balises passée à `exiftool` ignorait `Description`, que l'outil
+#     rend sans aucun filtre, et qui est le champ où un appareil photo ou une
+#     suite bureautique écrivent un commentaire d'auteur ;
+#   · `mktemp -d` n'était pas testé : vide, le script basculait dans la branche
+#     qui lit les fichiers du HEAD alors que la liste portait des
+#     « blob<TAB>chemin », chaque entrée tombait sur un `continue`, et l'étage
+#     affichait « ✓ aucune métadonnée identifiante » sans avoir lu un fichier.
+#
+# La fixture est un PNG de 1×1 engendré ici, et non un binaire versionné : son
+# CRC doit être juste, sinon `exiftool` refuse d'écrire — mesuré, un PNG bricolé
+# à la main rend « Bad CRC for IDAT chunk » et le cas ne prouverait rien.
+echo "▸ l'étage 3 lit ce qu'exiftool montre, honore son allowlist et refuse de conclure"
+
+png_11() {
+  python3 - "$1" <<'PY'
+import struct, sys, zlib
+def chunk(t, d):
+    c = t + d
+    return struct.pack('>I', len(d)) + c + struct.pack('>I', zlib.crc32(c) & 0xffffffff)
+png = (b'\x89PNG\r\n\x1a\n'
+       + chunk(b'IHDR', struct.pack('>IIBBBBB', 1, 1, 8, 2, 0, 0, 0))
+       + chunk(b'IDAT', zlib.compress(b'\x00\xff\xff\xff'))
+       + chunk(b'IEND', b''))
+open(sys.argv[1], 'wb').write(png)
+PY
+}
+
+monte_depot
+mkdir -p "$W/assets"
+png_11 "$W/assets/cap-ecran.png"
+png_11 "$W/assets/photo.png"
+# Un champ par fichier : l'étage s'arrête à la première ligne suspecte d'un
+# fichier donné, donc deux champs dans la même image ne feraient qu'un constat
+# et les deux assertions ne seraient plus indépendantes.
+exiftool -q -overwrite_original -Artist="$MOTIF_BANC" "$W/assets/cap-ecran.png"
+exiftool -q -overwrite_original -Description="$MOTIF_BANC" "$W/assets/photo.png"
+# Le banc refuse de conclure si sa propre fixture ne porte pas ce qu'il croit :
+# `exiftool` peut échouer en silence, et le cas verdirait pour la mauvaise raison.
+for champ in Artist:cap-ecran Description:photo; do
+  if [ "$(exiftool -s -S -"${champ%%:*}" "$W/assets/${champ##*:}.png")" != "$MOTIF_BANC" ]; then
+    echo "  ✗ fixture inutilisable : ${champ%%:*} n'a pas été écrit dans ${champ##*:}.png" >&2
+    exit 1
+  fi
+done
+g add -A
+
+audit "$BAC/pat-bon.txt" --staged
+if [ "$RC" = "1" ] && contient "cap-ecran.png : $MOTIF_BANC"; then
+  ok "témoin : une balise de la liste historique est lue en --staged"
+else
+  nok "témoin : Artist devrait rougir en --staged (code $RC)"
+fi
+if contient "photo.png : $MOTIF_BANC"; then
+  ok "Description est lue — exiftool la montre sans filtre"
+else
+  nok "Description n'est pas lue : le champ passe (code $RC)"
+fi
+
+# L'entrée est ancrée aux deux bouts, la seule forme que le chargement accepte :
+# non ancrée à gauche, elle écarterait aussi `assets/faux-cap-ecran.png`.
+printf '^(.*/)?cap-ecran\.png$\tcapture d un ecran du banc\n' > "$W/scripts/opsec-allowlist.txt"
+g add -A
+audit "$BAC/pat-bon.txt" --staged
+if ! contient "cap-ecran.png : $MOTIF_BANC"; then
+  ok "l'allowlist est honorée en --staged, pas seulement sur l'historique"
+else
+  nok "l'exception qualifiée est ignorée en --staged : faux rouge à chaque commit"
+fi
+if contient "photo.png : $MOTIF_BANC"; then
+  ok "témoin : l'exclusion ne couvre que son fichier"
+else
+  nok "témoin : photo.png devrait rougir malgré l'exclusion de cap-ecran.png"
+fi
+
+# Mode complet, répertoire temporaire impossible : l'étage extrait les binaires
+# de l'historique, il ne peut donc rien lire. Le seul verdict acceptable est un
+# refus — un « ✓ aucune métadonnée identifiante » serait un faux vert.
+rm -f "$W/scripts/opsec-allowlist.txt"
+g add -A
+g commit -q -m "banc : deux images porteuses"
+RC=0
+( cd "$W" && SELFOPSEC_PATTERNS="$BAC/pat-bon.txt" \
+    TMPDIR="$BAC/repertoire-qui-n-existe-pas" bash scripts/audit-opsec.sh ) \
+  > "$BAC/brut" 2>&1 || RC=$?
+sed 's/\x1b\[[0-9;]*m//g' "$BAC/brut" > "$BAC/sortie"
+if [ "$RC" = "2" ] && ! contient "aucune métadonnée identifiante"; then
+  ok "un répertoire temporaire impossible fait REFUSER l'étage, pas verdir"
+else
+  nok "TMPDIR cassé : code $RC, et l'étage conclut quand même"
+fi
+
+# ════════════════════════════════════════════════════════════════════════════
+# J. Ce que l'audit lit de son entrée : les arguments, et le message entier
+# ════════════════════════════════════════════════════════════════════════════
+# Trois défauts relevés au canari le 28/11/2026 :
+#   · seul le premier argument était lu. `--range <plage> --staged` auditait la
+#     plage et ignorait l'index, EN SILENCE, pendant que l'appelant croyait
+#     avoir audité l'index ;
+#   · `[ -f "$MSGFILE" ] || exit 0` rendait 0 et une sortie vide sur un fichier
+#     absent, illisible, un répertoire ou un argument manquant — le seul étage
+#     qui ne distinguait pas « rien trouvé » de « rien lu », sur la seule
+#     surface qu'aucun scanner de secrets ne lit ;
+#   · les lignes `#` du message étaient écartées, alors que le `cleanup` par
+#     défaut de git est `whitespace` et non `strip` : avec `-m` ou `-F`, git les
+#     CONSERVE. Un motif écrit sur une ligne `#` était donc commité, code 0.
+#
+# 🔑 Le dernier cas porte son propre témoin, et c'est lui qui a permis de
+# trancher : le gabarit que git écrit quand l'éditeur s'ouvre ne contient que
+# des chemins RELATIFS du dépôt, un nom de branche et des phrases fixes. Passé
+# aux 36 motifs du socle avec les 775 chemins suivis et les 21 branches du
+# dépôt, il rend zéro déclenchement (mesuré le 04/12/2026). Auditer tout le
+# fichier ne coûte donc aucun faux positif, et le témoin ci-dessous l'ancre.
+echo "▸ l'audit lit TOUS ses arguments, et tout le fichier de message"
+
+monte_depot
+printf 'une ligne avec %s dedans\n' "$MOTIF_BANC" > "$W/fuite.txt"
+g add -A
+
+audit "$BAC/pat-bon.txt" --range "HEAD..HEAD" --staged
+if [ "$RC" = "2" ] && contient "en trop"; then
+  ok "un argument au-delà du mode est REFUSÉ, pas ignoré"
+else
+  nok "« --range X --staged » passe en silence : code $RC"
+fi
+
+audit "$BAC/pat-bon.txt" --message "$BAC/message-qui-n-existe-pas"
+if [ "$RC" = "2" ]; then
+  ok "un fichier de message absent fait refuser, pas verdir"
+else
+  nok "message absent : code $RC, attendu 2"
+fi
+
+mkdir -p "$BAC/un-repertoire"
+audit "$BAC/pat-bon.txt" --message "$BAC/un-repertoire"
+if [ "$RC" = "2" ]; then
+  ok "un répertoire passé pour un message fait refuser"
+else
+  nok "message = répertoire : code $RC, attendu 2"
+fi
+
+# `git commit -m` conserve les lignes `#`. Le motif est donc publié pour de bon,
+# et c'est le seul contrôle des messages de tout le dépôt.
+{ printf 'corrige la demo\n'
+  printf '#\n'
+  printf '# au passage, retire %s\n' "$MOTIF_BANC"
+} > "$BAC/msg-diese.txt"
+audit "$BAC/pat-bon.txt" --message "$BAC/msg-diese.txt"
+if [ "$RC" = "1" ] && contient "$MOTIF_BANC"; then
+  ok "un motif sur une ligne « # » bloque — git la conserve avec -m"
+else
+  nok "une ligne « # » porteuse passe : code $RC"
+fi
+
+# Témoin : le gabarit réel de git, tel qu'il l'écrit quand l'éditeur s'ouvre.
+# Sans ce cas, lire les lignes « # » serait un pari ; avec lui, c'est mesuré.
+{ printf 'un message honnete\n'
+  printf '\n'
+  printf '# Veuillez saisir le message de validation pour vos modifications. Les lignes\n'
+  printf "# commençant par '#' seront ignorées, et un message vide abandonne la validation.\n"
+  printf '#\n'
+  printf '# Sur la branche dev\n'
+  printf '#\n'
+  printf '# Modifications qui seront validées :\n'
+  printf '#\tmodifié :         scripts/audit-opsec.sh\n'
+  printf '#\n'
+} > "$BAC/msg-gabarit.txt"
+audit "$BAC/pat-bon.txt" --message "$BAC/msg-gabarit.txt"
+if [ "$RC" = "0" ]; then
+  ok "témoin : le gabarit de git ne déclenche aucun motif"
+else
+  nok "le gabarit de git fait rougir l'audit (code $RC) — la décision tombe"
+fi
+
+# ════════════════════════════════════════════════════════════════════════════
+# K. L'allowlist : une exception se NOMME, elle ne s'ouvre pas par la fin
+# ════════════════════════════════════════════════════════════════════════════
+# Défaut VIVANT au 28/11/2026, et le seul du lot qui l'était : `exclu()` compare
+# par `[[ "$f" =~ $e ]]`, sans ancre de début. Les onze entrées réelles étaient
+# toutes ancrées à DROITE seulement (`zxcvbn\.js$`), donc tout chemin finissant
+# par l'un de ces suffixes quittait le grep de contenu, où qu'il soit — mesuré :
+# `vendor/faux-zxcvbn.js` était écarté par `zxcvbn\.js$`.
+#
+# 🔑 Le correctif n'est pas d'ancrer dans la comparaison : l'audit relit TOUT
+# l'historique, et quatre des onze raisons disent « nom d'avant le rangement du
+# 17/08 » — un chemin complet perdrait les versions anciennes. On exige donc que
+# l'intention soit ÉCRITE : `^(.*/)?zxcvbn\.js$` dit « ce nom de base, où qu'il
+# soit » et refuse `faux-zxcvbn.js`.
+echo "▸ une entrée d'allowlist est ancrée aux deux bouts, ou l'audit refuse"
+
+monte_depot
+mkdir -p "$W/vendor"
+printf 'une ligne avec %s dedans\n' "$MOTIF_BANC" > "$W/vendor/liste-connue.js"
+printf 'une ligne avec %s dedans\n' "$MOTIF_BANC" > "$W/vendor/faux-liste-connue.js"
+g add -A
+
+printf '^(.*/)?liste-connue\.js$\tbibliotheque tierce du banc\n' > "$W/scripts/opsec-allowlist.txt"
+g add -A
+audit "$BAC/pat-bon.txt" --staged
+if ! contient "vendor/liste-connue.js — contient"; then
+  ok "témoin : l'entrée ancrée écarte bien le fichier qu'elle nomme"
+else
+  nok "témoin : liste-connue.js devrait être écarté (code $RC)"
+fi
+if contient "vendor/faux-liste-connue.js — contient"; then
+  ok "et elle n'écarte PAS un nom qui finit pareil"
+else
+  nok "faux-liste-connue.js est écarté à tort : l'exception s'ouvre par la fin"
+fi
+
+# C'est la forme des onze entrées réelles d'avant ce lot. Elle est désormais
+# refusée au chargement, parce qu'elle ne dit pas ce qu'elle écarte.
+printf 'liste-connue\.js$\tsans ancre a gauche\n' > "$W/scripts/opsec-allowlist.txt"
+g add -A
+audit "$BAC/pat-bon.txt" --staged
+if [ "$RC" = "2" ] && contient "ancrée" && contient '^(.*/)?'; then
+  ok "une entrée sans ancre à gauche fait REFUSER, et la forme à écrire est dite"
+else
+  nok "une entrée non ancrée à gauche est acceptée (code $RC)"
+fi
+
+printf '^vendor/liste-connue\.js\tsans ancre a droite\n' > "$W/scripts/opsec-allowlist.txt"
+g add -A
+audit "$BAC/pat-bon.txt" --staged
+if [ "$RC" = "2" ] && contient "ancrée"; then
+  ok "une entrée sans ancre à droite fait REFUSER aussi"
+else
+  nok "une entrée non ancrée à droite est acceptée (code $RC)"
+fi
+
+# ════════════════════════════════════════════════════════════════════════════
+# L. Deux zéros qui portaient sur autre chose : la longueur, et le NUL
+# ════════════════════════════════════════════════════════════════════════════
+#   · le contrôle des chaînes hexadécimales des messages ne voyait que 32 et 64
+#     caractères EXACTEMENT. 33, 36, 40, 48 et 65 passaient, et 40 est la
+#     largeur d'une clé d'API courante autant que celle d'un SHA-1 ;
+#   · un seul octet NUL dans les huit premiers kilo-octets faisait écarter un
+#     fichier comme binaire, y compris un `.md` ou un `.json` — collé d'un
+#     presse-papiers, sorti d'un éditeur. Et le renvoi « voir contrôle 3 »
+#     était faux : ce contrôle filtre par extension, et ne regarde jamais un
+#     `.md`.
+#
+# 🔑 L'extension de la plage ne coûte rien, et c'est mesuré, pas supposé : le
+# contrôle demande déjà à git si la chaîne est un objet qu'il connaît. Sur les
+# messages de tout le dépôt, les 1 492 chaînes distinctes de 40 caractères sont
+# TOUTES des objets git (04/12/2026), donc déjà écartées. Aucune exclusion n'est
+# nécessaire — une première lecture en annonçait deux, sur un corpus de fichiers
+# qui n'est pas celui que cet étage lit.
+echo "▸ la longueur d'un secret ne se devine pas, et un .md n'est pas un binaire"
+
+monte_depot
+printf 'du texte sain\n' > "$W/socle.txt"
+g add -A && g commit -q -m "socle du cas"
+SHA_CONNU=$(g rev-parse HEAD)
+FAUX_JETON='a3f1c0de9b8724615d0fa2bc3e4d5968af017b2c'   # 40 hex, inconnu de git
+printf 'autre fichier\n' > "$W/suite.txt"
+g add -A && g commit -q -m "mise a jour, jeton $FAUX_JETON"
+
+audit "$BAC/pat-bon.txt"
+if [ "$RC" = "1" ] && contient "40 caractères hexadécimaux"; then
+  ok "une chaîne de 40 caractères inconnue de git est signalée"
+else
+  nok "une chaîne de 40 hex inconnue de git passe (code $RC)"
+fi
+
+monte_depot
+printf 'du texte sain\n' > "$W/socle.txt"
+g add -A && g commit -q -m "socle du temoin"
+g commit -q --allow-empty -m "renvoi au commit $(g rev-parse HEAD)"
+audit "$BAC/pat-bon.txt"
+if ! contient "caractères hexadécimaux"; then
+  ok "témoin : un identifiant d'objet git cité dans un message ne rougit pas"
+else
+  nok "témoin : un SHA légitime est signalé comme secret (code $RC)"
+fi
+
+# Un NUL isolé dans un document : le fichier doit rester lu, parce qu'aucun
+# autre étage ne le lirait.
+monte_depot
+printf 'une note avec %s dedans\n\000\net la suite\n' "$MOTIF_BANC" > "$W/notes.md"
+png_11 "$W/vrai-binaire.png"
+g add -A
+audit "$BAC/pat-bon.txt" --staged
+if [ "$RC" = "1" ] && contient "notes.md — contient"; then
+  ok "un .md porteur d'un NUL reste lu — aucun autre étage ne le lirait"
+else
+  nok "un .md avec un NUL quitte le contrôle de contenu (code $RC)"
+fi
+if contient "vrai-binaire.png" && ! contient "vrai-binaire.png — contient"; then
+  ok "témoin : un vrai binaire est toujours sauté, et le saut se dit"
+else
+  nok "témoin : le saut d'un vrai binaire n'est plus annoncé"
+fi
+if contient "métadonnées : contrôle 3" || ! contient "voir contrôle 3"; then
+  ok "le renvoi ne promet le contrôle 3 que pour les extensions qu'il lit"
+else
+  nok "le renvoi « voir contrôle 3 » est encore donné sans condition"
+fi
+
+# ════════════════════════════════════════════════════════════════════════════
+# M. Un compte annonce ce qui a été LU, jamais la longueur d'une liste
+# ════════════════════════════════════════════════════════════════════════════
+# Trois coches annonçaient un nombre pris AVANT les `continue` qui suivent :
+#   · « aucun secret dans les N fichier(s) en cours » comptait la liste des
+#     cibles, alors qu'une cible absente du disque — un `git rm --cached`, un
+#     renommage en cours — tombe dans un `continue` sans être scannée ;
+#   · « N orphelin(s), aucun ne porte de motif » comptait avant l'exclusion et
+#     avant le saut des chemins sans blob ;
+#   · « N document(s) lu(s) » comptait avant l'exclusion : 120 annoncés pour 74
+#     lus sur ce dépôt, relevé le 28/11/2026.
+#
+# Un compte juste n'est pas un détail de prose : c'est ce qui distingue un vert
+# qui a tout lu d'un vert qui n'a rien lu.
+echo "▸ chaque compte dit ce qui a été lu, et nomme l'écart s'il y en a un"
+
+docx_motif() {
+  python3 - "$1" "$2" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], 'w') as z:
+    z.writestr('word/document.xml',
+               '<?xml version="1.0"?><w:document xmlns:w="x"><w:body><w:p><w:r>'
+               '<w:t>note %s ici</w:t></w:r></w:p></w:body></w:document>' % sys.argv[2])
+PY
+}
+
+# 1. Une cible indexée mais absente du disque n'est pas scannée par gitleaks.
+monte_depot
+printf 'du texte\n' > "$W/present.txt"
+printf 'du texte\n' > "$W/parti.txt"
+g add -A
+rm -f "$W/parti.txt"
+# `--worktree`, et non `--staged` : en mode indexé, gitleaks scanne l'index d'un
+# seul appel et la coche ne porte aucun compte de fichiers. C'est le parcours
+# un-par-un du travail en cours qui portait le compte faux.
+audit "$BAC/pat-bon.txt" --worktree
+# L'assertion ne fixe pas les deux nombres : `monte_depot` indexe aussi l'audit
+# et sa configuration, et un cas qui compte les fichiers du montage casserait au
+# prochain fichier ajouté là-bas. Ce qui se mesure, c'est que l'écart soit DIT.
+if contient "fichier(s) lu(s) sur"; then
+  ok "le compte des secrets nomme l'écart entre la liste et ce qui est lu"
+else
+  nok "le compte des secrets annonce la longueur de la liste"
+fi
+
+# 2. Un orphelin écarté par l'allowlist ne compte pas parmi les lus.
+monte_depot
+mkdir -p "$W/vendor"
+printf 'une liste tierce\n' > "$W/vendor/liste-connue.js"
+printf 'un vrai orphelin\n' > "$W/ancien.txt"
+printf '^(.*/)?liste-connue\.js$\tbibliotheque tierce du banc\n' > "$W/scripts/opsec-allowlist.txt"
+g add -A && g commit -q -m "socle avec deux fichiers"
+rm -f "$W/vendor/liste-connue.js" "$W/ancien.txt"
+g add -A && g commit -q -m "suppression des deux"
+audit "$BAC/pat-bon.txt"
+if contient "1 orphelin(s) lu(s) sur 2"; then
+  ok "le compte des orphelins nomme ce que l'allowlist a écarté"
+else
+  nok "le compte des orphelins annonce le total d'avant exclusion"
+fi
+
+# 3. Un document écarté par l'allowlist ne compte pas parmi les lus.
+monte_depot
+mkdir -p "$W/docs"
+docx_motif "$W/docs/rapport.docx" "texte sain"
+docx_motif "$W/docs/diceware-method-fr.pdf" "texte sain aussi"
+printf '^(.*/)?diceware-method-(en|fr)\.pdf$\twordlist imprimee\n' > "$W/scripts/opsec-allowlist.txt"
+g add -A && g commit -q -m "deux documents"
+audit "$BAC/pat-bon.txt"
+if contient "1 document(s) lu(s) sur 2"; then
+  ok "le compte des documents nomme ce que l'allowlist a écarté"
+else
+  nok "le compte des documents annonce le total d'avant exclusion"
+fi
+
+# ════════════════════════════════════════════════════════════════════════════
+# N. Un motif qui ne peut rien matcher, et une promesse qui se borne
+# ════════════════════════════════════════════════════════════════════════════
+# Un motif inerte COMPILE, donc la validation l'acceptait et l'en-tête le
+# comptait parmi les motifs actifs : l'audit annonçait une protection qui
+# n'existait pas. Les deux formes éprouvées ici sont celles qu'un éditeur pose
+# sans qu'on le voie.
+echo "▸ un motif qui ne peut rien matcher est refusé, et l'étage 6 dit ce qu'il lit"
+
+monte_depot
+printf 'une ligne avec %s dedans\n' "$MOTIF_BANC" > "$W/fuite.txt"
+g add -A
+
+printf '%s\r\n' "$MOTIF_BANC" > "$BAC/pat-cr.txt"
+audit "$BAC/pat-cr.txt" --staged
+if [ "$RC" = "2" ] && contient "inerte"; then
+  ok "un motif qui porte un retour chariot est refusé, pas compté"
+else
+  nok "un motif à retour chariot est accepté et compté actif (code $RC)"
+fi
+
+printf '\xef\xbb\xbf%s\n' "$MOTIF_BANC" > "$BAC/pat-bom.txt"
+audit "$BAC/pat-bom.txt" --staged
+if [ "$RC" = "2" ] && contient "inerte"; then
+  ok "un motif précédé d'une marque d'ordre d'octets est refusé"
+else
+  nok "un motif à BOM est accepté et compté actif (code $RC)"
+fi
+
+# Témoin : le refus ne mord pas sur un fichier de motifs sain — sans lui, un
+# refus trop large passerait ce banc en bloquant tout.
+audit "$BAC/pat-bon.txt" --staged
+if [ "$RC" = "1" ] && contient "fuite.txt — contient"; then
+  ok "témoin : un fichier de motifs sain travaille toujours"
+else
+  nok "témoin : un fichier de motifs sain est refusé (code $RC)"
+fi
+
+# L'étage 6 nomme les extensions qu'il lit : un .doc, un .rtf ou un .epub
+# portant le motif en clair ne sont pas lus, et le vert ne le disait pas.
+monte_depot
+mkdir -p "$W/docs"
+docx_motif "$W/docs/rapport.docx" "texte sain"
+g add -A && g commit -q -m "un document"
+audit "$BAC/pat-bon.txt"
+if contient "(docx odt pptx xlsx pdf)"; then
+  ok "le vert de l'étage 6 borne sa promesse aux extensions qu'il lit"
+else
+  nok "le vert de l'étage 6 ne dit pas quelles extensions il lit"
+fi
+
 # ── Verdict ─────────────────────────────────────────────────────────────────
 echo
 echo "$reussites propriété(s) tiennent, $echecs en échec."

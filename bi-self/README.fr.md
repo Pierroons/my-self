@@ -8,7 +8,7 @@
 
 [![Licence : AGPL v3](https://img.shields.io/badge/Licence-AGPL_v3-blue.svg)](../LICENSE)
 [![SelfRecover: v0.13.4](https://img.shields.io/badge/SelfRecover-v0.13.4-green.svg)](./selfrecover/)
-[![SelfModerate: v0.8.0](https://img.shields.io/badge/SelfModerate-v0.8.0-yellow.svg)](./selfmoderate/)
+[![SelfModerate: v0.9.0](https://img.shields.io/badge/SelfModerate-v0.9.0-yellow.svg)](./selfmoderate/)
 [![Part of: MySelf](https://img.shields.io/badge/part%20of-MySelf-blue.svg)](../README.fr.md)
 [![Read in English](https://img.shields.io/badge/lang-english-blue.svg)](./README.md)
 
@@ -53,13 +53,13 @@ Bi-Self traite les deux en même temps. Il donne aux communautés les **deux pri
 |--------|------|--------|
 | [SelfRecover](./selfrecover/) | Identité & récupération sans email | **v0.13.4** — bibliothèque PSR-4 + dériveur navigateur, implémentation déployée et auto-auditée |
 | [SelfRecover-Lite](./selfrecover-lite/) | Récupération par e-mail durcie, pour les sites qui gardent l'e-mail | conception publiée (whitepaper) — aucune implémentation |
-| [SelfModerate](./selfmoderate/) | Modération communautaire par raisonnement collectif | v0.8.0 — moteur installable, ban automatique tracé au journal, une meute qui ne pèse pas plus qu'un membre seul, contrôles en CI ; 2 mécanismes du protocole manquent |
+| [SelfModerate](./selfmoderate/) | Modération communautaire par raisonnement collectif | v0.9.0 — moteur installable, recours auprès d'un arbitre, en service la machine signale et un arbitre sanctionne, une meute qui ne pèse pas plus qu'un membre seul, contrôles en CI |
 
 ---
 
 ## Statut
 
-SelfRecover existe en implémentation de référence et **tourne en production** — comme backend d'authentification d'un service de messagerie, qui réutilise tel quel son stockage de comptes et épingle sa propre version. Sa démo est auto-auditée ; aucun audit externe n'a été mené. Le protocole de SelfModerate est exposé dans un whitepaper rédigé, pas encore publié ; l'implémentation de référence vit dans [`selfmoderate/src/`](./selfmoderate/src/) et le lab s'en sert. Deux mécanismes du protocole restent à écrire, marqués dans son README. Les membres ne votent pas encore les seuils : c'est l'hébergeur qui les fixe (`Config`).
+SelfRecover existe en implémentation de référence et **tourne en production** — comme backend d'authentification d'un service de messagerie, qui réutilise tel quel son stockage de comptes et épingle sa propre version. Sa démo est auto-auditée ; aucun audit externe n'a été mené. Le protocole de SelfModerate est exposé dans un whitepaper rédigé, pas encore publié ; l'implémentation de référence vit dans [`selfmoderate/src/`](./selfmoderate/src/) et le lab s'en sert. Un principe n'y est tenu qu'en partie, marqué dans son README : les votes liés aux invitations acceptées. Les membres ne votent pas encore les seuils : c'est l'hébergeur qui les fixe (`Config`).
 
 Les deux modules sont conçus pour s'imbriquer, mais aucun n'importe l'autre : les brancher ensemble revient à l'intégrateur. Le lab fait tourner les deux.
 

@@ -122,9 +122,10 @@
     <strong>Moteur simplifié, propre à cette démo.</strong> Il rejoue les principes — réputation, seuils,
     détection dans le temps — sur une horloge simulée, sans importer le module. Le module
     <a href="https://github.com/Pierroons/my-self/tree/main/bi-self/selfmoderate" target="_blank" rel="noopener">SelfModerate</a>
-    fait autrement sur trois points : il reconnaît une meute au <em>lien</em> entre ses votants et pas
-    seulement à la minute, il ne prononce jamais de ban définitif (le dernier palier se reconduit), et il
-    n'arme son ban automatique qu'avec un journal où chaque ban s'écrit.
+    fait autrement sur trois points : un lien entre votants n'y annule aucun vote, mais la perte du vote et le
+    ban attendent un quorum de votants <em>sans lien</em> entre eux ; en service, la machine signale et un
+    arbitre sanctionne, et chaque peine se conteste devant un arbitre ; le ban automatique n'existe qu'en
+    régime de démonstration, que l'hôte déclare, avec un journal où chaque ban s'écrit, et la machine ne prononce jamais de ban définitif.
   </div>
 
   <div id="warn-container"></div>
@@ -186,8 +187,8 @@
       la même minute déclenchent exactement la même chose, sans s'être jamais parlé —
       et un message est alors d'autant mieux protégé qu'il choque plus de monde à la
       fois. Le moteur du module <a href="https://github.com/Pierroons/my-self/tree/main/bi-self/selfmoderate">SelfModerate</a>
-      sépare les deux cas : il n'annule que si les votants sont <em>liés entre eux</em>,
-      et se contente de signaler la salve sans lien.
+      n'annule aucun vote : il signale la salve à un arbitre, et ne lit le lien entre votants qu'aux seuils
+      de sanction, où il ne compte que des votants <em>sans lien</em> entre eux.
     </div>
   </div>
 
@@ -198,7 +199,8 @@
       Si un user descend sous certains seuils de réputation, les sanctions s'enchaînent
       automatiquement : perte du droit de vote à rep&nbsp;&lt;&nbsp;5, ban temporaire à rep&nbsp;=&nbsp;0
       (24h puis 7j puis 30j selon les strikes), ban permanent après 3 strikes — règle de ce moteur de
-      démonstration : le module, lui, reconduit le dernier palier et laisse l'arbitre décider.
+      démonstration. Le module, lui, ne bannit seul qu'en régime de démonstration, où il reconduit le
+      dernier palier ; en service, il signale, et l'arbitre décide.
     </p>
     <div class="field">
       <label for="drain-target">Cible à "drainer" (faire descendre jusqu'à 0)</label>
@@ -251,7 +253,7 @@
       retrouve <code>reputation = 20</code> et ses droits de vote, mais conserve
       ses <code>strikes</code> (qui mènent à un ban plus long la prochaine fois).
       Un saut de <strong>90 jours</strong> remet à zéro les strikes de tous les comptes — simplification de
-      cette démo, qui ne vérifie pas l'absence d'incident ; le module ne le fait pas encore.
+      cette démo ; le module les remet à zéro 90 jours après la fin de la dernière peine, si aucune n'a suivi.
     </p>
     <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
       <button class="btn sm" data-tick="24" type="button">+24 h</button>
@@ -359,7 +361,10 @@ function connectSSE() {
   es.addEventListener('ping', (e) => {
     try { const d = JSON.parse(e.data); if (typeof d.offset === 'number') state.sseOffset = d.offset; } catch (_) {}
   });
-  SseRelance.suivre(es, state, connectSSE, (texte) => { $('sse-status').textContent = texte; });
+  SseRelance.suivre(es, state, connectSSE, (texte, actif) => {
+    $('sse-status').textContent = texte;
+    $('sse-dot').classList.toggle('paused', !actif);
+  });
 }
 
 function addLog(payload) {

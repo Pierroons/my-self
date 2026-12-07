@@ -803,7 +803,10 @@ function connectSSE() {
     $('sse-dot').classList.add('paused');
     es.close();
   });
-  SseRelance.suivre(es, state, connectSSE, (texte) => { $('sse-status').textContent = texte; });
+  SseRelance.suivre(es, state, connectSSE, (texte, actif) => {
+    $('sse-status').textContent = texte;
+    $('sse-dot').classList.toggle('paused', !actif);
+  });
 }
 
 function addLog(payload) {

@@ -14,8 +14,10 @@
  * seule trace d'une sanction prononcée sans humain.
  *
  * Sans journal branché, `Moderate` ne bannit pas tout seul — il signale — et
- * aucun geste d'arbitre ne passe. Une sanction qui ne laisse pas de trace n'est
- * pas une sanction allégée, c'est une sanction dont personne ne répond.
+ * aucun geste d'arbitre ne passe ; un journal débranché pendant qu'une écriture
+ * court la fait lever, comme un journal qui refuse. Une sanction qui ne laisse
+ * pas de trace n'est pas une sanction allégée, c'est une sanction dont personne
+ * ne répond.
  *
  * ⚠️ **Le moteur écrit au journal sous le verrou d'écriture de sa base.** Une
  * implémentation qui écrirait dans cette même base par une autre connexion
@@ -40,7 +42,8 @@ interface Journal
      * Inscrit un acte. Le moteur passe un tableau dont les clés sont stables :
      *
      *   acte       `ban_debut` | `ban_fin` | `ban_leve` | `ban_prolonge` | `ban_maintenu` | `grace` |
-     *              `revue_classee` | `vote_retire` | `vote_rendu`
+     *              `revue_classee` | `vote_retire` | `vote_rendu` | `recours_depose` | `recours_repondu` |
+     *              `strikes_remis`
      *   compte     identifiant numérique du membre visé
      *   origine    `auto` (la machine, en démonstration) | `admin` (arbitre) ; null pour
      *              un ban posé avant que l'origine ne soit enregistrée. Absente de
@@ -69,10 +72,11 @@ interface Journal
      *              l'échéance qu'un `vote_rendu` devance
      *   sans_fin   le ban n'a pas d'échéance                   ban_debut, ban_leve, ban_prolonge
      *   de         l'échéance que la prolongation repousse     ban_prolonge
-     *   observe_a  instant où la fin s'est inscrite : la       ban_fin
+     *   observe_a  instant où la fin s'est inscrite : la       ban_fin, strikes_remis
      *              première écriture qui a touché le compte, ou le balayage
-     *   cause      `grace` | `levee`                         ban_leve ; `levee` arrête la peine sans
-     *              effacer la récidive, `grace` remet tout au départ ;
+     *   cause      `grace` | `levee` | `recours`             ban_leve ; `levee` arrête la peine sans
+     *              effacer la récidive, `grace` remet tout au départ, `recours`
+     *              suit la réponse à un recours (son acte la précède) ;
      *              `meute_detectee` dans les actes d'avant la 0.9.0
      *   anticipee  levée avant le plancher de la peine         ban_leve
      *   reste      secondes de peine qui restaient ; null      ban_leve
@@ -82,6 +86,30 @@ interface Journal
      *              du vote
      *   rang_efface       rang de meute effacé, 0 s'il n'y en avait pas    ban_leve (grâce), grace
      *   suspension_levee  une suspension de vote courait encore           ban_leve (grâce), grace
+     *   recours_clos      les recours que la grâce clôt sans objet,       ban_leve (grâce), grace
+     *                     identifiants séparés par des virgules, ou null
+     *   strikes    les strikes que la remise ramène à zéro    strikes_remis ; `debut` y est la
+     *              fin de la dernière peine, d'où court `remiseStrikesSecondes`
+     *   peine      la ligne de `mod_peines` que vise le recours  recours_depose, recours_repondu
+     *   recours    la ligne de `mod_recours`                   recours_repondu
+     *   rang       1, le premier recours ; 2, le second        recours_depose, recours_repondu
+     *   issue      0 rien · 1 reste levé · 2 + strike rendu ·  recours_repondu
+     *              3 + réputation rendue
+     *   deja       la plus haute issue qu'un recours précédent recours_repondu
+     *              a accordée sur la même peine
+     *   leve, strike_rendu, reputation_rendue  ce que la      recours_repondu
+     *              réponse a réellement appliqué : rien de ce qui était déjà
+     *              accordé ne se donne deux fois, un strike déjà à zéro ne se rend
+     *              pas — `strike_rendu` est vrai quand l'issue 2 rend `strikes`, ou
+     *              `strikes_admin` d'un ban d'arbitre, que la remise à zéro garde —,
+     *              et `reputation_rendue` dit ce que l'issue 3 ajoute à la
+     *              levée : faux quand elle n'a rien changé ; `ferme` y liste les états de réputation que l'issue 3
+     *              lève, et `bans_arbitre` quand le strike rendu passe sous son seuil.
+     *              Une levée par recours porte, comme une levée d'arbitre, son
+     *              plancher et `anticipee`
+     *              Un dépôt porte `arbitre` et `arbitre_id` à null : c'est le membre
+     *              qui agit, par la voix de l'hôte ; `debut` y est l'instant du dépôt,
+     *              `jusqu_a` celui avant lequel une réponse est annoncée
      *   raison     cause du signal fermé ; pour un ban         revue_classee, ban_maintenu,
      *              d'arbitre, la cause ouverte que la case     ban_debut
      *              unique aurait portée, ou null
