@@ -322,13 +322,14 @@ Il vérifie ce qui est mesurable :
   volume, ni un support qui descend d'un volume chiffré de la machine : chaque volume que la
   crypttab ouvre, et ceux que `VOLUMES_LOCAUX` nomme. Un disque `noauto` ouvert par sa propre
   phrase n'en est pas : clé `none` ou `-`, sans `keyscript=`, `tpm2-device=`, `fido2-device=`,
-  `pkcs11-uri=` ni `header=`, et sans fichier `<nom>.key` dans `/etc/cryptsetup-keys.d/` ou
+  `pkcs11-uri=`, `tcrypt-keyfile=` ni `header=`, et sans fichier `<nom>.key` dans `/etc/cryptsetup-keys.d/` ou
   `/run/cryptsetup-keys.d/`, où systemd chercherait sa clé. Une image montée en boucle se
   juge par ce qui la porte — le support de son fichier, ou le périphérique où elle est
   posée —, chaque boucle d'un support qui en a plusieurs, sur un seul niveau. Un support
   qu'il ne sait rapporter ni à un disque ni à un disque optique est refusé, comme un système
-  de fichiers qui ne dit pas où sont ses données (overlay, ZFS, FUSE hors sshfs, autofs) ;
-  un partage réseau est accepté.
+  de fichiers qui ne dit pas où sont ses données (overlay, eCryptfs, ZFS, autofs, un FUSE
+  local) ; un partage réseau est accepté, et les FUSE qui en sont un ou mènent à un appareil
+  branché (sshfs, rclone, glusterfs, s3fs, un téléphone en MTP, un WebDAV par son adresse).
 
 `install.sh` le lance pour la racine, et pour le volume secondaire avec
 `ENTETE_SAUVEGARDE_DONNEES`, **avant l'ajout de leur slot** — le premier geste
@@ -589,11 +590,12 @@ bash cle-amorcage.sh verifier /etc/dropbear/initramfs/authorized_keys
 
 # dropbear sur un port dédié : seule la ligne DROPBEAR_OPTIONS est la nôtre, le reste du
 # fichier se garde. Le port que la machine emploie déjà se garde aussi — `-p 4748`,
-# `-p4748`, `-p 0.0.0.0:4748`, entre guillemets doubles ou simples, derrière `export` :
-# relancé, ce bloc ne la remet pas sur 2222. Un « -p » au milieu d'un mot
-# (`-b /etc/dropbear/banner-prod`) n'est pas un port.
+# `-p4748`, `-p 0.0.0.0:4748`, `-p ${PORT}`, `-p ssh`, dans un groupe d'options
+# (`-jksp 4748`), entre guillemets doubles ou simples, derrière `export` : relancé, ce bloc
+# ne la remet pas sur 2222. Un « -p » au milieu d'un mot (`-b /etc/dropbear/banner-prod`)
+# n'est pas un port.
 DB=/etc/dropbear/initramfs/dropbear.conf
-PORT="$(sed -n "s/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}DROPBEAR_OPTIONS=\(.*[[:space:]\"']\)\{0,1\}-p[[:space:]]*\(\([^[:space:]\"']*:\)\{0,1\}[0-9]\{1,5\}\)\([[:space:]\"'].*\)\{0,1\}$/\3/p" "$DB" 2>/dev/null | tail -1)"
+PORT="$(sed -n "s/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}DROPBEAR_OPTIONS=\(.*[[:space:]\"']\)\{0,1\}-[A-Za-z]*p[[:space:]]*\([^-[:space:]\"'][^[:space:]\"']*\).*/\3/p" "$DB" 2>/dev/null | tail -1)"
 PORT="${PORT:-2222}"
 if grep -Eq '^[[:space:]]*(export[[:space:]]+)?DROPBEAR_OPTIONS=' "$DB" 2>/dev/null; then
   sed -Ei "s/^[[:space:]]*(export[[:space:]]+)?DROPBEAR_OPTIONS=.*/DROPBEAR_OPTIONS=\"-p $PORT -s -j -k -I 300\"/" "$DB"
@@ -907,9 +909,12 @@ sans la clé que le disque porte est refusée. Sans `cle-amorcage.sh` dans `$SKG
 « CLE D AMORCAGE NON VERIFIEE ». Il compare aussi, par leur contenu, `dropbear.conf` (le
 port) et `initramfs.conf` avec `conf.d/` (la ligne `IP=`), que l'image copie tels quels :
 un fichier du disque que l'image ne porte pas la périme aussi, sauf `conf.d/root`, que
-`mkinitramfs` réécrit. Un fichier présent dans l'image seule n'est pas jugé : des crochets en
-écrivent, qu'on ne distingue pas d'un fichier retiré du disque. Chaque module du fichier
-`modules` doit être nommé dans le `conf/modules` de l'image. Il refuse un keyscript embarqué qui
+`mkinitramfs` réécrit ; quand ce fichier, ou un dossier au-dessus de lui, est un lien, l'image
+porte un lien vers sa copie, et c'est elle qui se compare. Un fichier présent dans l'image seule
+n'est pas jugé un à un — des crochets en écrivent —, mais la ligne `IP=` que le démarrage lirait
+l'est : la dernière de `initramfs.conf` puis de `conf.d/`, dans l'image et sur le disque, doit
+être la même. Chaque module du fichier `modules`, avec ses arguments, doit être nommé dans le
+`conf/modules` de l'image. Il refuse un keyscript embarqué qui
 porte deux `--format` hors commentaires, car la clé qu'il présenterait est alors
 indéterminée — un commentaire en fin de ligne qui cite l'autre format compte : une retouche
 locale de cette forme est refusée. Et il signale, sans échouer, un autre crochet de déverrouillage présent dans

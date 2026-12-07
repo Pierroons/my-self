@@ -27,6 +27,7 @@ CRYPTTAB="${CRYPTTAB:-/etc/crypttab}"
 FW="${FW:-/boot/firmware}"
 AK="${AK:-/etc/dropbear/initramfs/authorized_keys}"
 ITC="${ITC:-/etc/initramfs-tools}"
+ITC_USR="${ITC_USR:-/usr/share/initramfs-tools}"
 # SELFRECOVER_GARDE_JUGE=oui : install.sh le consulte pour juger une image deja
 # produite. Le verdict est le meme, a deux differences : l'empreinte n'est pas
 # consignee, car un juge n'ecrit rien ; et un controle qui n'a pas pu se faire sort
@@ -182,17 +183,50 @@ ak_disque() {
 # conf_concorde <chemin dans l'image> <fichier du disque> [exige] : un fichier que l'image
 # copie tel quel ; different, l'image est perimee. Avec « exige », le fichier du disque
 # que l'image ne porte pas la perime aussi : son copieur le copie a chaque generation.
-# Un lien du disque, copy_file le pose en lien, que find -type f ne voit pas : il
-# n'est pas exige. Absent du disque, rien a comparer.
+# Quand le fichier, ou un dossier au-dessus de lui, est un lien, copy_file pose dans
+# l'image un lien relatif vers la copie du fichier vise : il se trouve comme un fichier,
+# et cmp le suit. Absent du disque, rien a comparer.
 conf_concorde() {
   [ -f "$2" ] || return 0
-  _img=$(find "$TMP" -path "*/$1" -type f 2>/dev/null | head -1)
+  _img=$(find "$TMP" -path "*/$1" \( -type f -o -type l \) 2>/dev/null | head -1)
   if [ -z "$_img" ]; then
-    if [ "${3:-}" = exige ] && [ ! -L "$2" ]; then PERIMEES="$PERIMEES ${1##*/}(absent-de-l-image)"; fi
+    if [ "${3:-}" = exige ]; then PERIMEES="$PERIMEES ${1##*/}(absent-de-l-image)"; fi
     return 0
   fi
   [ -r "$2" ] || return 0
   cmp -s "$_img" "$2" || PERIMEES="$PERIMEES ${1##*/}"
+}
+
+# derniere_ip : lit sur son entree une liste de fichiers, un par ligne, et rend la valeur
+# de la derniere ligne IP= (export compris) de ces fichiers lus dans l'ordre, telle
+# qu'ecrite ; vide s'il n'y en a pas.
+derniere_ip() {
+  awk '{ f = $0
+         while ((getline l < f) > 0)
+           if (l ~ /^[ \t]*(export[ \t]+)?IP=/) { v = l; sub(/^[ \t]*(export[ \t]+)?IP=/, "", v); sub(/[ \t]+$/, "", v) }
+         close(f) }
+       END { print v }'
+}
+# Les noms retenus de conf.d, comme maybe_add_conf les retient, root ecarte.
+nom_retenu() {
+  case "$1" in root|*.dpkg-*|[!a-zA-Z0-9]*|*[!a-zA-Z0-9._-]*) return 1 ;; esac
+}
+# conf_d_image : les fichiers de conf/conf.d de l'image, dans l'ordre ou init les lit
+# (tous, ceux des crochets compris), root ecarte.
+conf_d_image() {
+  _d=$(find "$TMP" -path '*/conf/conf.d' -type d 2>/dev/null | head -1)
+  [ -n "$_d" ] || return 0
+  for _f in $(cd "$_d" && LC_ALL=C ls); do
+    [ "$_f" = root ] || printf '%s\n' "$_d/$_f"
+  done
+}
+# conf_d_disque : ceux que mkinitramfs y copie, dans le meme ordre.
+conf_d_disque() {
+  for _f in $( { ls "$ITC_USR/conf.d" 2>/dev/null; ls "$ITC/conf.d" 2>/dev/null; } | LC_ALL=C sort -u); do
+    nom_retenu "$_f" || continue
+    if [ -f "$ITC/conf.d/$_f" ]; then printf '%s\n' "$ITC/conf.d/$_f"
+    elif [ -f "$ITC_USR/conf.d/$_f" ]; then printf '%s\n' "$ITC_USR/conf.d/$_f"; fi
+  done
 }
 
 SEL_ECART=""
@@ -312,17 +346,36 @@ else
         conf_concorde "conf/conf.d/${_f##*/}" "$_f" "$EXIGE"
       done
       # Les modules de $ITC/modules : mkinitramfs les ajoute un a un (force_load), et
-      # ecrit chacun dans conf/modules. Un module du disque que l'image ne nomme pas
-      # n'y est pas : celui de la carte reseau manque, et dropbear reste muet. Lus comme
+      # ecrit dans conf/modules chacun avec ses arguments (« echo "$module $args" »). Un
+      # module du disque que l'image ne nomme pas, ou avec d'autres arguments, n'y est
+      # pas tel quel : celui de la carte reseau manque, et dropbear reste muet. Lus comme
       # add_modules_from_file les lit — chaque ligne qui ne commence pas par #, son
-      # premier mot. L'image en nomme d'autres (modules.d, crochets) : seuls ceux du
-      # disque sont exiges.
+      # premier mot, puis le reste, blancs (espace, tabulation) retires aux bords. L'image
+      # en nomme d'autres (modules.d, crochets) : seuls ceux du disque sont exiges.
       if [ -n "$EXIGE" ] && [ -r "$ITC/modules" ]; then
         _mod=$(find "$TMP" -path '*/conf/modules' -type f 2>/dev/null | head -1)
         _manque=$(awk -v img="${_mod:-/dev/null}" '
-          BEGIN { while ((getline l < img) > 0) { if (split(l, w) > 0) vu[w[1]] = 1 } }
-          /^[^#]/ && $1 != "" && !($1 in vu) { printf " %s", $1 }' "$ITC/modules")
+          function ligne(t,   m) {
+            sub(/^[ \t]+/, "", t); sub(/[ \t]+$/, "", t)
+            m = t; sub(/[ \t].*$/, "", m); t = substr(t, length(m) + 1); sub(/^[ \t]+/, "", t)
+            return (t == "") ? m : m " " t
+          }
+          BEGIN { while ((getline l < img) > 0) vu[ligne(l)] = 1 }
+          /^[^#]/ { k = ligne($0); if (k != "" && !(k in vu)) { split(k, w, " "); printf " %s", w[1] } }' "$ITC/modules")
         [ -z "$_manque" ] || PERIMEES="$PERIMEES modules(${_manque# })"
+      fi
+      # La ligne IP= que le demarrage lit : la derniere de conf/initramfs.conf puis de
+      # conf/conf.d/* (init les lit dans cet ordre). Un fichier de l'image seule n'est
+      # pas juge un a un — des crochets en ecrivent (zz-resume-auto) — mais l'IP= qu'il
+      # laisserait, si : une IP= retiree du disque resterait sinon dans l'image. Cote
+      # disque, les memes fichiers que mkinitramfs copie : initramfs.conf, puis conf.d
+      # de $ITC_USR que $ITC ne masque pas et conf.d de $ITC, au nom retenu ; root n'est
+      # lu d'aucun cote, mkinitramfs le reecrit.
+      if [ -n "$EXIGE" ]; then
+        _ip_img=$( { find "$TMP" -path '*/conf/initramfs.conf' -type f 2>/dev/null | head -1; conf_d_image; } | derniere_ip)
+        _ip_dsq=$( { printf '%s\n' "$ITC/initramfs.conf"; conf_d_disque; } | derniere_ip)
+        [ "$_ip_img" = "$_ip_dsq" ] \
+          || PERIMEES="$PERIMEES IP=(image:${_ip_img:-aucune},disque:${_ip_dsq:-aucune})"
       fi
 
       # Chaque ligne a keyscript SelfRecover de l'image, jugee avec le keyscript

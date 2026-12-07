@@ -145,7 +145,7 @@ Un slot enrôlé est prouvé le jour de son enrôlement. Qu'il ouvre encore se v
     sur portable, l'arbitrage revient à l'utilisateur.
 - **Mesure d'intégrité matérielle** (TPM) : étudiée en novembre 2026 et mise de côté. Sur un poste, un code PIN derrière le TPM est un confort, pas une protection contre l'accès physique.
 - **Extraction de l'image d'amorçage :** pour la juger, l'installateur extrait les images de la partition d'amorçage, en clair, avec les droits d'administration, y compris en simple vérification. L'outil d'extraction refuse d'écrire à travers un lien ; aucun essai n'a porté sur une archive forgée.
-- **Modules embarqués comparés par leur date :** la liste des modules et le message d'amorçage ne se comparent qu'à leur date. Une retouche faite à la main, ou un passage interrompu avant la régénération, sous une horloge qui recule, peut échapper au contrôle.
+- **Message d'amorçage comparé par sa date :** le message affiché au démarrage ne se compare qu'à sa date. Un passage interrompu après sa réécriture, ou une régénération ratée, suivis d'une relance sous une horloge qui recule, peut laisser l'ancien texte dans l'image.
 - **Quorum distribué :** déverrouillage automatique par consensus de témoins, sans saisie, en réflexion.
 - **Unification des sauvegardes :** dériver les secrets de sauvegarde depuis la même passphrase racine (étiquette dédiée), pour unifier complètement le socle de confiance — en gardant à l'esprit la contrainte du sel hors-site.
 

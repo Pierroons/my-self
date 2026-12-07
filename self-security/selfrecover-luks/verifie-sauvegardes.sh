@@ -62,7 +62,7 @@ case " $VOLUMES_LOCAUX " in *" $ROOT_DEV "*) ;; *) VOLUMES_LOCAUX="$ROOT_DEV $VO
 # ouverte par une phrase ne dépend de rien sur cette machine : c'est un disque de
 # sauvegarde qu'on ouvre à part, et la copie peut y vivre. Une phrase, c'est une clé
 # `none` ou `-`, sans option qui en apporte une autre (keyscript=, tpm2-device=,
-# fido2-device=, pkcs11-uri=) ni en-tête détaché (header=), et sans fichier <nom>.key
+# fido2-device=, pkcs11-uri=, tcrypt-keyfile=) ni en-tête détaché (header=), et sans fichier <nom>.key
 # dans les dossiers où systemd cherche la clé d'une ligne `none` (crypttab(5)) :
 # CLES_SYSTEMD, « /etc/cryptsetup-keys.d /run/cryptsetup-keys.d » par défaut.
 CRYPTTAB="${CRYPTTAB:-/etc/crypttab}"
@@ -70,7 +70,7 @@ CLES_SYSTEMD="${CLES_SYSTEMD:-/etc/cryptsetup-keys.d /run/cryptsetup-keys.d}"
 ouvert_par_phrase() {  # ouvert_par_phrase <nom> <clé> <options>
   local d
   case "$2" in none|-) ;; *) return 1 ;; esac
-  case ",$3," in *,keyscript=*|*,tpm2-device=*|*,fido2-device=*|*,pkcs11-uri=*|*,header=*) return 1 ;; esac
+  case ",$3," in *,keyscript=*|*,tpm2-device=*|*,fido2-device=*|*,pkcs11-uri=*|*,tcrypt-keyfile=*|*,header=*) return 1 ;; esac
   for d in $CLES_SYSTEMD; do
     if [ -e "$d/$1.key" ]; then return 1; fi
   done
@@ -119,14 +119,19 @@ support_inutilisable() {
   # crochet. Avec lui, lsblk échoue, et l'échec passait pour « rien en commun ».
   src="${src%%\[*}"
   case "$src" in /dev/*) source_inutilisable "$src"; return $? ;; esac
-  # Hors de /dev : un partage réseau n'est pas notre volume. Un système de fichiers qui
-  # empile ou rassemble d'autres répertoires (overlay, ZFS, FUSE local) ne dit pas où
-  # vivent ses données — peut-être dans la racine chiffrée —, ni un point de montage
-  # automatique pas encore monté (autofs).
+  # Hors de /dev : un partage réseau, ou un appareil branché, n'est pas notre volume — les
+  # systèmes FUSE de cette sorte sont nommés un à un, et un FUSE sans nom de type (davfs)
+  # l'est par sa source, une adresse. Un système de fichiers qui empile ou rassemble
+  # d'autres répertoires (overlay, eCryptfs, ZFS, un autre FUSE) ne dit pas où vivent ses
+  # données — peut-être dans la racine chiffrée —, ni un point de montage automatique pas
+  # encore monté (autofs).
   case "$fs" in
-    fuse.sshfs) return 1 ;;
-    overlay|aufs|zfs|autofs|fuse|fuse.*)
-      MOTIF="il vit sur un système de fichiers $fs, qui ne dit pas où sont ses données — injugeable, donc refusé"
+    fuse.sshfs|fuse.rclone|fuse.glusterfs|fuse.s3fs|fuse.jmtpfs) return 1 ;;
+    fuse) case "$src" in http://*|https://*) return 1 ;; esac ;;
+  esac
+  case "$fs" in
+    overlay|aufs|ecryptfs|zfs|autofs|fuse|fuse.*)
+      MOTIF="il vit sur un système de fichiers $fs, qui ne dit pas où sont ses données — injugeable, donc refusé : pose la copie sur un disque à part ou un partage réseau"
       return 0 ;;
   esac
   return 1

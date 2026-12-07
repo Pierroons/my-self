@@ -181,6 +181,11 @@ verifier "⭐ -P …/dropbear-pre.pid après le port : le port" 4748 \
   "$(port_lu 'DROPBEAR_OPTIONS="-p 4748 -P /run/dropbear-pre.pid"')"
 verifier "⭐ banner-prod sans aucun port : le port par défaut" 2222 \
   "$(port_lu 'DROPBEAR_OPTIONS="-s -b /etc/dropbear/banner-prod"')"
+verifier "⭐ un port en variable : gardé tel quel" '${PORT_SECOURS}' "$(port_lu 'DROPBEAR_OPTIONS="-p ${PORT_SECOURS} -s"')"
+verifier "⭐ un port en nom de service : gardé" ssh "$(port_lu 'DROPBEAR_OPTIONS="-s -p ssh"')"
+verifier "⭐ -p au bout d'un groupe d'options" 4748 "$(port_lu 'DROPBEAR_OPTIONS="-jksp 4748 -I 300"')"
+verifier "adresse IPv6 entre crochets et port" '[::]:4748' "$(port_lu 'DROPBEAR_OPTIONS="-p [::]:4748"')"
+verifier "-P (fichier de PID) n'est pas -p" 2222 "$(port_lu 'DROPBEAR_OPTIONS="-P /run/dropbear.pid"')"
 
 echo
 if [ "$echec" -eq 0 ]; then

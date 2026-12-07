@@ -306,14 +306,24 @@ ak_sans_cle() {
      Sur un poste qui s'ouvre au clavier : supprime ce fichier vide. Sur un serveur : remets-y
      ta clé, et donne SSH_PUBKEY."
 }
+# dropbear-initramfs présent, son crochet avec lui. Retiré en gardant sa configuration
+# (« config-files »), `dpkg -s` le dit encore là : son crochet est parti avec lui, et
+# l'image n'embarque plus ni dropbear ni clé.
+dropbear_installe() {
+  case "$(dpkg-query -W -f='${db:Status-Status}' dropbear-initramfs 2>/dev/null)" in
+    ''|not-installed|config-files) return 1 ;;
+  esac
+}
+PAQUET_DROPBEAR=non
+SOURCE_CLE=""
+if dropbear_installe; then PAQUET_DROPBEAR=oui; source_cle; fi
 case "$DROPBEAR" in
   oui)
-    dpkg -s dropbear-initramfs >/dev/null 2>&1 || die "dropbear-initramfs absent (apt install dropbear-initramfs)."
+    [ "$PAQUET_DROPBEAR" = oui ] || die "dropbear-initramfs absent (apt install dropbear-initramfs)."
     { [ -n "$SSH_PUBKEY" ] && [ -f "$SSH_PUBKEY" ]; } || die "SSH_PUBKEY introuvable (clé publique autorisée au boot)."
     ;;
   non)
-    if dpkg -s dropbear-initramfs >/dev/null 2>&1; then
-      source_cle
+    if [ "$PAQUET_DROPBEAR" = oui ]; then
       if [ -e "$AK" ] && [ -z "$SOURCE_CLE" ]; then ak_sans_cle; fi
       [ -z "$SOURCE_CLE" ] || warn "DROPBEAR=non, mais dropbear-initramfs reste installé : l'image embarque dropbear et la clé de ${SOURCE_CLE#"$RACINE"}, que ce parcours ne juge pas."
     fi
@@ -321,17 +331,16 @@ case "$DROPBEAR" in
   auto)
     # Sur un poste, ni le paquet ni la clé d'amorçage n'existent : leur absence
     # vaut choix du parcours poste, et non erreur de configuration à faire mourir.
-    if dpkg -s dropbear-initramfs >/dev/null 2>&1; then source_cle; fi
-    if dpkg -s dropbear-initramfs >/dev/null 2>&1 && [ -n "$SSH_PUBKEY" ] && [ -f "$SSH_PUBKEY" ]; then
+    if [ "$PAQUET_DROPBEAR" = oui ] && [ -n "$SSH_PUBKEY" ] && [ -f "$SSH_PUBKEY" ]; then
       DROPBEAR=oui
-    elif dpkg -s dropbear-initramfs >/dev/null 2>&1 && [ -e "$AK" ] && [ -z "$SOURCE_CLE" ]; then
+    elif [ "$PAQUET_DROPBEAR" = oui ] && [ -e "$AK" ] && [ -z "$SOURCE_CLE" ]; then
       ak_sans_cle
-    elif dpkg -s dropbear-initramfs >/dev/null 2>&1 && [ -n "$SOURCE_CLE" ]; then
+    elif [ "$PAQUET_DROPBEAR" = oui ] && [ -n "$SOURCE_CLE" ]; then
       # Un serveur déjà posé, relancé sans sa clé, ou une clé déposée en id_*.pub : le
       # parcours poste ne jugerait rien de l'étape 6, alors que l'image embarque dropbear
       # et cette clé, qu'aucun command= ne borne.
       die "dropbear-initramfs est installé et ${SOURCE_CLE#"$RACINE"} porte une clé que l'image embarquera, mais SSH_PUBKEY manque.
-     Redonne SSH_PUBKEY (parcours serveur) : la clé sera bornée sur le script de secours.
+     Redonne SSH_PUBKEY (parcours serveur) : authorized_keys portera ta clé, bornée sur le script de secours.
      Ou DROPBEAR=non pour le parcours poste, en connaissance de cause : l'image embarquera quand même
      dropbear et cette clé tant que dropbear-initramfs reste installé."
     else
@@ -342,6 +351,11 @@ case "$DROPBEAR" in
     ;;
   *) die "DROPBEAR doit valoir auto, oui ou non (reçu : $DROPBEAR)." ;;
 esac
+# Sans authorized_keys, le crochet embarque les id_*.pub ; l'étape 6 crée ce fichier, et
+# l'image ne portera plus qu'eux : les clés des id_*.pub n'y seront plus.
+if [ "$DROPBEAR" = oui ] && [ ! -e "$AK" ] && [ -n "$SOURCE_CLE" ]; then
+  warn "authorized_keys sera créé : l'image n'embarquera plus que ses clés, et plus celles des id_*.pub de ${DBI#"$RACINE"} (dont ${SOURCE_CLE##*/})."
+fi
 case "$SHELL_AMORCAGE" in
   demander|ferme|ouvert) ;;
   *) die "SHELL_AMORCAGE invalide : $SHELL_AMORCAGE (demander|ferme|ouvert)" ;;

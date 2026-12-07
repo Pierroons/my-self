@@ -699,8 +699,8 @@ jobs:
           # `N/N` suffirait à dire que les cas joués ont réussi, jamais qu'aucun
           # n'a disparu. Ajouter un cas au banc demande donc de le monter ici —
           # cette friction est le contrôle.
-          echo "$sortie" | grep -qE '^✅ 56/56 ' \
-            || { echo "::error::le banc du garde-fou n'a pas joué ses 56 cas"; exit 1; }
+          echo "$sortie" | grep -qE '^✅ 65/65 ' \
+            || { echo "::error::le banc du garde-fou n'a pas joué ses 65 cas"; exit 1; }
 
       - name: Canari — le banc du garde-fou rougit quand le correctif disparaît
         run: |
@@ -793,8 +793,8 @@ jobs:
           echo "$sortie"
           # ⚠️ Le compte est écrit en dur : un `N/N` dirait que les cas joués ont
           # réussi, jamais qu'aucun n'a disparu.
-          echo "$sortie" | grep -qE '^✅ 52/52 ' \
-            || { echo "::error::le banc des sauvegardes n'a pas joué ses 52 cas"; exit 1; }
+          echo "$sortie" | grep -qE '^✅ 61/61 ' \
+            || { echo "::error::le banc des sauvegardes n'a pas joué ses 61 cas"; exit 1; }
 
       - name: Canari — le contrôle des sauvegardes rougit quand il cesse de mordre
         run: |
@@ -987,8 +987,8 @@ jobs:
           echo "$sortie"
           # Compte en dur : un `N/N` dirait que les cas joués passent, jamais
           # qu'aucun n'a disparu.
-          echo "$sortie" | grep -qE '^✅ 61/61 ' \
-            || { echo "::error::le banc de la clé d'amorçage n'a pas joué ses 61 cas"; exit 1; }
+          echo "$sortie" | grep -qE '^✅ 66/66 ' \
+            || { echo "::error::le banc de la clé d'amorçage n'a pas joué ses 66 cas"; exit 1; }
 
       - name: Canari — le banc de la clé d'amorçage rougit si la virgule revient
         run: |
@@ -1047,8 +1047,8 @@ jobs:
           echo "$sortie"
           # Compte en dur : un `N/N` dirait que les cas joués passent, jamais qu'aucun
           # n'a disparu.
-          echo "$sortie" | grep -qE '^✅ 232/232 ' \
-            || { echo "::error::le banc d'idempotence n'a pas joué ses 232 cas"; exit 1; }
+          echo "$sortie" | grep -qE '^✅ 241/241 ' \
+            || { echo "::error::le banc d'idempotence n'a pas joué ses 241 cas"; exit 1; }
 
       # Trois canaris pour ce banc, un par défaut d'origine de la 0.7.0. Chacun le relance
       # en entier (environ deux minutes) dans un job qui tourne à chaque envoi : les autres

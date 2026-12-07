@@ -119,7 +119,7 @@ chmod 0755 "$BANC/bin/unmkinitramfs"
 
 # --- le décor commun --------------------------------------------------------
 VER=6.12.0-banc
-mkdir -p "$BANC/skg" "$BANC/boot" "$BANC/firmware"
+mkdir -p "$BANC/skg" "$BANC/boot" "$BANC/firmware" "$BANC/itc-usr/conf.d"
 printf 'sel-de-banc\n' > "$BANC/skg/selfrecover_salt"
 printf 'cryptroot UUID=banc none luks,keyscript=/etc/selfkeyguard/selfrecover-keyscript.sh\n' \
   > "$BANC/crypttab"
@@ -128,13 +128,13 @@ printf 'cryptroot UUID=banc none luks,keyscript=/etc/selfkeyguard/selfrecover-ke
 lancer() {  # lancer <image-generee> — les variables de décor viennent de l'appelant
   PATH="$BANC/bin:$PATH" \
   SKG="$BANC/skg" CRYPTTAB="$BANC/crypttab" FW="$BANC/firmware" AK="$BANC/authorized_keys" ITC="$BANC/itc" \
-    "$GARDE" "$VER" "$1"
+  ITC_USR="$BANC/itc-usr" "$GARDE" "$VER" "$1"
 }
 # Le même, consulté comme juge par install.sh ; JUGE_OUTILS : le répertoire des outils.
 lancer_juge() {  # lancer_juge <image-generee>
   PATH="$BANC/bin:$PATH" \
   SKG="$BANC/skg" CRYPTTAB="$BANC/crypttab" FW="$BANC/firmware" AK="$BANC/authorized_keys" ITC="$BANC/itc" \
-  SELFRECOVER_GARDE_JUGE=oui SELFRECOVER_JUGE_OUTILS="${JUGE_OUTILS:-}" \
+  ITC_USR="$BANC/itc-usr" SELFRECOVER_GARDE_JUGE=oui SELFRECOVER_JUGE_OUTILS="${JUGE_OUTILS:-}" \
     "$GARDE" "$VER" "$1"
 }
 
@@ -292,6 +292,8 @@ esac
 # que mkinitramfs copie dans conf/ (initramfs.conf, conf.d/).
 if [ -n "${BANC_DBCONF_IMAGE:-}" ]; then mkdir -p "$racine/etc/dropbear"; cp "$BANC_DBCONF_IMAGE" "$racine/etc/dropbear/dropbear.conf"; fi
 if [ -n "${BANC_ITC_IMAGE:-}" ]; then mkdir -p "$racine/conf"; cp -r "$BANC_ITC_IMAGE"/. "$racine/conf/"; fi
+# BANC_IMAGE_EXTRA=<dossier> : copié à la racine de l'image (la cible d'un lien que copy_file pose).
+if [ -n "${BANC_IMAGE_EXTRA:-}" ]; then cp -r "$BANC_IMAGE_EXTRA"/. "$racine/"; fi
 [ -z "${1##*sanscrypttab*}" ] && exit 0
 case "$1" in
   *sansligne*)
@@ -502,10 +504,24 @@ GEN_SANSSEL="$BANC/boot/initrd.img-$VER.complete.plat.ak.sanssel"
 verdict "… pas quand l'extraction n'a pas rendu l'arbre de l'image (sel absent)" VERT "SEL NON VERIFIE" \
   lancer "$GEN_SANSSEL"
 cp "$BANC/itc/conf.d/reseau" "$BANC/itc-image/conf.d/reseau"
-ln -s reseau "$BANC/itc/conf.d/lien"
-verdict "un lien de conf.d (copy_file le pose en lien) n'est pas exigé" VERT "complet" \
+# Un lien du disque, ou un fichier sous un dossier en lien : copy_file pose dans l'image un
+# lien relatif vers la copie du fichier visé.
+ln -s reseau "$BANC/itc/conf.d/lien"; ln -s reseau "$BANC/itc-image/conf.d/lien"
+verdict "un lien de conf.d, posé en lien dans l'image : complet" VERT "complet" \
   lancer "$GEN_AK"
-rm -f "$BANC/itc/conf.d/lien"
+rm -f "$BANC/itc/conf.d/lien" "$BANC/itc-image/conf.d/lien"
+mv "$BANC/itc/conf.d" "$BANC/itc/conf.d.reel"; ln -s conf.d.reel "$BANC/itc/conf.d"
+mkdir -p "$BANC/extra/reel"; cp "$BANC/itc/conf.d.reel/reseau" "$BANC/extra/reel/reseau"
+rm "$BANC/itc-image/conf.d/reseau"; ln -s ../../reel/reseau "$BANC/itc-image/conf.d/reseau"
+export BANC_IMAGE_EXTRA="$BANC/extra"
+verdict "⭐ un dossier conf.d en lien : chaque fichier posé en lien dans l'image, complet" VERT "complet" \
+  lancer "$GEN_AK"
+printf 'IP=dhcp\n' > "$BANC/extra/reel/reseau"
+verdict "… le lien de l'image mène à une autre copie : image périmée" ROUGE "reseau" \
+  lancer "$GEN_AK"
+export BANC_IMAGE_EXTRA=''
+rm "$BANC/itc/conf.d" "$BANC/itc-image/conf.d/reseau"; mv "$BANC/itc/conf.d.reel" "$BANC/itc/conf.d"
+cp "$BANC/itc/conf.d/reseau" "$BANC/itc-image/conf.d/reseau"
 printf 'IP=dhcp\n' > "$BANC/itc/conf.d/reseau.dpkg-old"; printf 'IP=dhcp\n' > "$BANC/itc/conf.d/reseau~"
 verdict "les noms que mkinitramfs écarte (.dpkg-old, ~) ne sont pas exigés" VERT "complet" \
   lancer "$GEN_AK"
@@ -544,6 +560,35 @@ verdict "⭐ l'image sans conf/modules, le disque en nomme : image périmée" RO
 printf '# aucun\n' > "$BANC/itc/modules"
 verdict "un fichier modules sans module : rien n'est exigé" VERT "complet" \
   lancer "$GEN_AK"
+# Les arguments d'un module font partie de sa ligne.
+printf 'r8169 option=1\n' > "$BANC/itc/modules"; printf 'r8169 option=2\n' > "$BANC/itc-image/modules"
+verdict "⭐ un module embarqué avec d'autres arguments : image périmée" ROUGE "modules(r8169)" \
+  lancer "$GEN_AK"
+printf '  r8169\toption=1  \n' > "$BANC/itc/modules"; printf 'r8169 option=1\n' > "$BANC/itc-image/modules"
+verdict "… les mêmes arguments, des blancs autour : complet" VERT "complet" \
+  lancer "$GEN_AK"
+rm -f "$BANC/itc/modules" "$BANC/itc-image/modules"
+# L'IP= que le démarrage lit : la dernière de conf/initramfs.conf puis de conf/conf.d/*.
+rm "$BANC/itc/conf.d/reseau"; printf 'IP=192.0.2.77\n' > "$BANC/itc-image/conf.d/reseau"
+verdict "⭐ une IP= retirée du disque, restée dans l'image : image périmée" ROUGE "IP=(image:192.0.2.77" \
+  lancer "$GEN_AK"
+rm "$BANC/itc-image/conf.d/reseau"; printf 'RESUME=UUID=0000-banc\n' > "$BANC/itc-image/conf.d/zz-resume-auto"
+verdict "un fichier d'un crochet, sans IP=, dans l'image seule : complet" VERT "complet" \
+  lancer "$GEN_AK"
+rm "$BANC/itc-image/conf.d/zz-resume-auto"
+printf 'IP=dhcp\n' > "$BANC/itc-usr/conf.d/reseau-paquet"
+verdict "⭐ une IP= d'un conf.d du paquet que l'image ne porte pas : image périmée" ROUGE "IP=(image:" \
+  lancer "$GEN_AK"
+cp "$BANC/itc-usr/conf.d/reseau-paquet" "$BANC/itc-image/conf.d/reseau-paquet"
+verdict "… l'image la porte : complet" VERT "complet" \
+  lancer "$GEN_AK"
+rm "$BANC/itc-usr/conf.d/reseau-paquet" "$BANC/itc-image/conf.d/reseau-paquet"
+printf 'ROOT=/dev/mapper/racine\nIP=192.0.2.99\n' > "$BANC/itc/conf.d/root"
+printf 'ROOT=/dev/mapper/racine\n' > "$BANC/itc-image/conf.d/root"
+verdict "une IP= dans conf.d/root, que mkinitramfs réécrit : elle n'est lue d'aucun côté, complet" VERT "complet" \
+  lancer "$GEN_AK"
+rm "$BANC/itc/conf.d/root" "$BANC/itc-image/conf.d/root"
+printf 'IP=192.0.2.10\n' > "$BANC/itc/conf.d/reseau"; cp "$BANC/itc/conf.d/reseau" "$BANC/itc-image/conf.d/reseau"
 rm -f "$BANC/itc/modules"
 rm -f "$BANC/itc/conf.d/reseau" "$BANC/itc-image/conf.d/reseau" "$BANC/dropbear.conf"
 export BANC_DROPBEAR='' BANC_AK_IMAGE='' BANC_DBCONF_IMAGE='' BANC_ITC_IMAGE=''

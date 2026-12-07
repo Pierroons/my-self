@@ -1268,9 +1268,12 @@ sur un travail incomplet. Mettre à jour une machine demandait des gestes recons
   après une copie de chaque image. Le contrôle déclarait absentes des pièces présentes (`grep -q` en bout de tube
   sous `pipefail`), et vérifiait l'image du noyau en marche quand `update-initramfs -u` régénérait la plus récente.
   Le port de dropbear et `IP=` se comparent entre l'image et le disque par leur contenu (`dropbear.conf`,
-  `initramfs.conf`, `conf.d/`), et chaque module de `modules` doit être nommé dans l'image : une horloge reculée
-  laissait sinon l'ancien port dans l'image, même après un passage interrompu. Un fichier du disque que l'image ne
-  porte pas la périme aussi (un `conf.d/` ajouté), sauf `conf.d/root`, que `mkinitramfs` réécrit. Une image dont une
+  `initramfs.conf`, `conf.d/`), et chaque module de `modules`, avec ses arguments, doit être nommé dans l'image : une
+  horloge reculée laissait sinon l'ancien port dans l'image, même après un passage interrompu. Un fichier du disque que
+  l'image ne porte pas la périme aussi (un `conf.d/` ajouté), sauf `conf.d/root`, que `mkinitramfs` réécrit ; un
+  fichier sous un dossier en lien se compare par le lien que `copy_file` pose dans l'image. La ligne `IP=` que le
+  démarrage lirait doit être la même dans l'image et sur le disque : une `IP=` retirée du disque ne reste pas dans
+  l'image. Une image dont une
   autre entrée a changé pendant le passage est régénérée, quelle que soit sa date, et une régénération ratée ne
   compte pas pour faite, même quand `update-initramfs` a posé puis retiré son lien de sauvegarde.
 - **Le garde-fou post-update en dit plus**, et `install.sh` le consulte comme juge, sans qu'il écrive l'empreinte :
@@ -1285,7 +1288,9 @@ sur un travail incomplet. Mettre à jour une machine demandait des gestes recons
   un poste, supprimer le fichier) ; seul un poste sans clé embarque un fichier vide concordant. Une image qui
   embarque dropbear sans la clé du disque est refusée. Sans `SSH_PUBKEY`, une clé que l'image embarquerait arrête
   l'installation avant tout geste, et un `authorized_keys` vide aussi : le parcours poste ne jugeait pas la première,
-  qu'aucun `command=` ne bornait, et le second faisait refuser chaque image.
+  qu'aucun `command=` ne bornait, et le second faisait refuser chaque image. `dropbear-initramfs` se juge à son état
+  installé : retiré sans purge, `dpkg -s` le disait encore là, son crochet parti. Quand l'étape 6 crée
+  `authorized_keys`, l'installation dit que les clés des `id_*.pub` ne seront plus embarquées.
   `cle-amorcage.sh` perd son verbe `borner`, qui n'avait plus d'appelant.
 - **Une sauvegarde d'en-tête périmée se voit à ses sels.** Chaque slot de la copie est comparé au disque par son
   sel, en LUKS2 comme en LUKS1, et le refus nomme le slot changé, retiré ou ajouté. Mesuré sur `cryptsetup` 2.7.5 :
@@ -1296,8 +1301,9 @@ sur un travail incomplet. Mettre à jour une machine demandait des gestes recons
   disque `noauto` à sa propre phrase n'est pas un volume de la machine : clé `none` ou `-`, sans option qui apporte
   une autre clé ou un en-tête détaché, ni fichier `<nom>.key` là où systemd la chercherait. Chaque boucle d'un
   support se juge par ce qui la porte, fichier ou périphérique, sur un niveau ; un disque optique vaut un disque ; un
-  système de fichiers qui ne dit pas où sont ses données (overlay, ZFS, FUSE hors sshfs, autofs) est refusé, un
-  partage réseau accepté. Le volume secondaire a son propre contrôle
+  système de fichiers qui ne dit pas où sont ses données (overlay, eCryptfs, ZFS, autofs, un FUSE local) est refusé,
+  un partage réseau accepté, comme les FUSE qui en sont un ou mènent à un appareil branché (sshfs, rclone, glusterfs,
+  s3fs, MTP, WebDAV). Le volume secondaire a son propre contrôle
   (`ENTETE_SAUVEGARDE_DONNEES`), jugé avant son premier slot. Après l'ajout d'un slot, une copie devenue périmée
   laisse l'installation INCOMPLÈTE sans rien arrêter. `J_ACCEPTE_SANS_SAUVEGARDE=oui` s'inscrit au journal pour
   chaque volume qui reçoit un slot sous lui.
@@ -1319,17 +1325,19 @@ sur un travail incomplet. Mettre à jour une machine demandait des gestes recons
   passage, au lieu de reprendre un binaire déjà posé.
 - **Les textes.** `INSTALL.md` décrit la relance et `--verifier` ; son chemin manuel ne remplace plus un sel, un
   fichier-clé, une adresse `IP=`, une clé d'amorçage ni le port de dropbear déjà en place — sans prendre pour un
-  port le « -p » d'un autre mot —, pose `cle-amorcage.sh` pour le garde-fou, et ses commandes de `rootdelay` se
+  port le « -p » d'un autre mot, ni ramener à 2222 un port en variable, en nom de service ou au bout d'un groupe
+  d'options —, pose `cle-amorcage.sh` pour le garde-fou, et ses commandes de `rootdelay` se
   rejouent sans le doubler. Le whitepaper dit le TPM étudié en
   novembre 2026 et mis de côté.
 
-Bancs : `tests/test_installe_idempotent.sh` (neuf, 232 cas, sans root sur une racine factice), `test_verifie_slots.sh`
-(neuf, 22), `test_quorum_rnd.sh` (neuf, 12) ; `test_garde_fou_image_chargee.sh` 56, `test_format_slot.sh` 44,
-`test_cle_amorcage.sh` 61, `test_sauvegardes.sh` 52, `test_secours_sans_shell.sh` 31, `test_label_derivation.sh` 4.
+Bancs : `tests/test_installe_idempotent.sh` (neuf, 241 cas, sans root sur une racine factice), `test_verifie_slots.sh`
+(neuf, 22), `test_quorum_rnd.sh` (neuf, 12) ; `test_garde_fou_image_chargee.sh` 65, `test_format_slot.sh` 44,
+`test_cle_amorcage.sh` 66, `test_sauvegardes.sh` 61, `test_secours_sans_shell.sh` 31, `test_label_derivation.sh` 4.
 Leurs doublures suivent les paquets de Debian 13 : le crochet de `dropbear-initramfs` embarque toujours
 `authorized_keys` — composé des `id_*.pub` sans ce fichier, vide sans clé — et `dropbear.conf`, `mkinitramfs` copie
-`initramfs.conf` et `conf.d/`, réécrit `conf.d/root` et nomme les modules dans `conf/modules`, `update-initramfs`
-pose un lien de sauvegarde de l'image avant de générer, et `raspi-firmware` recopie l'image sans garder sa date. Chaque correctif a son cas
+`initramfs.conf` et `conf.d/` (en lien, par `copy_file`, ce qu'atteint un lien), réécrit `conf.d/root` et nomme les
+modules dans `conf/modules`, `update-initramfs` pose un lien de sauvegarde de l'image avant de générer, `dpkg -s` dit
+présent un paquet retiré sans purge, et `raspi-firmware` recopie l'image sans garder sa date. Chaque correctif a son cas
 vu rouge sur le code d'avant. La CI joue les trois bancs neufs à chaque envoi, avec cinq canaris : trois pour
 l'idempotence (un slot ajouté à chaque relance, TERMINÉ sur un travail incomplet, une pièce retouchée écrasée), un
 pour la contre-épreuve de `verifie-slots.sh`, un pour la clé maîtresse du quorum.
@@ -1339,9 +1347,10 @@ machine, `install.sh --verifier` d'abord, la sauvegarde d'en-tête refaite avant
 reste un geste humain. `--verifier` ne montre pas l'avertissement du crochet concurrent, que seule une régénération
 affiche. Pour juger une image, `install.sh` l'extrait de `/boot` en root, y compris sous `--verifier` ; `cpio`
 refuse d'écrire à travers un lien, sans essai contre une archive forgée. Le message d'amorçage embarqué ne se
-compare qu'à sa date : une retouche à la main sous une horloge reculée peut y échapper. Un fichier de `conf.d/`
-présent dans l'image seule n'est pas jugé : des crochets en écrivent, qu'on ne distingue pas d'un fichier retiré du
-disque. Un
+compare qu'à sa date : un passage interrompu après sa réécriture, ou une régénération ratée, suivis d'une relance
+sous une horloge reculée, peuvent y laisser l'ancien texte. Un fichier de `conf.d/` présent dans l'image seule n'est
+jugé que par la ligne `IP=` qu'il laisserait : des crochets en écrivent (`zz-resume-auto`). ZFS est refusé comme
+support de copie : son pool ne se juge pas sans l'interroger. Un
 commentaire en fin de ligne qui cite l'autre format rend le keyscript ambigu, et il est refusé.
 
 ## [SelfDataGuard v0.10.0] — 30 novembre 2026

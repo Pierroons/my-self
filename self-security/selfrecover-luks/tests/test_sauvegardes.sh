@@ -287,7 +287,7 @@ verdict "le même, ouvert par un fichier-clé de la machine : refusé" REFUSE "d
 # en-tête détaché vit sur cette machine, ou systemd charge <nom>.key de ses dossiers.
 SAUV="FAUX_FINDMNT=/dev/mapper/sauvegarde|ext4|/media/sauvegarde"
 for o in "keyscript=/etc/selfkeyguard/selfrecover-keyscript.sh" "tpm2-device=auto" "header=/etc/entete-sauvegarde.img" \
-         "fido2-device=auto" "pkcs11-uri=auto"; do
+         "fido2-device=auto" "pkcs11-uri=auto" "tcrypt-keyfile=/etc/cle-tcrypt"; do
   printf 'sauvegarde UUID=0001 none luks,noauto,%s\n' "$o" > "$BANC/crypttab-noauto-opt"
   verdict "⭐ noauto à clé none, mais ${o%%=*}= : refusé" REFUSE "descend de /dev/mapper/sauvegarde" -- \
     "$E" "$S" "${O[@]}" "CRYPTTAB=$BANC/crypttab-noauto-opt" "$SAUV"
@@ -331,10 +331,20 @@ verdict "⭐ une boucle sur une boucle : refusée, et dite (un seul niveau se ju
 # répertoires ne dit pas où vivent ses données.
 verdict "un partage NFS : utilisable" ACCEPTE "copie utilisable" -- "$E" "$S" "${O[@]}" "FAUX_FINDMNT=nas:/sauvegardes|nfs4|/mnt/nas"
 verdict "un montage sshfs : utilisable" ACCEPTE "copie utilisable" -- "$E" "$S" "${O[@]}" "FAUX_FINDMNT=moi@nas:/sauvegardes|fuse.sshfs|/mnt/nas"
-for fs in overlay zfs fuse.gocryptfs autofs; do
+for fs in overlay zfs fuse.gocryptfs autofs fuse.gvfsd-fuse; do
   verdict "⭐ un système de fichiers $fs : injugeable, refusé" REFUSE "système de fichiers $fs" -- "$E" "$S" "${O[@]}" \
     "FAUX_FINDMNT=reservoir/sauvegardes|$fs|/srv/sauvegardes"
 done
+verdict "⭐ eCryptfs, empilé sur un dossier local : injugeable, refusé, la sortie nommée" REFUSE "un disque à part ou un partage réseau" -- \
+  "$E" "$S" "${O[@]}" "FAUX_FINDMNT=/srv/coffre/.Private|ecryptfs|/srv/coffre/Private"
+for fs in fuse.rclone fuse.glusterfs fuse.s3fs fuse.jmtpfs; do
+  verdict "⭐ un montage $fs, hors de la machine : utilisable" ACCEPTE "copie utilisable" -- "$E" "$S" "${O[@]}" \
+    "FAUX_FINDMNT=distant:sauvegardes|$fs|/mnt/distant"
+done
+verdict "⭐ un montage WebDAV (FUSE, source https://) : utilisable" ACCEPTE "copie utilisable" -- "$E" "$S" "${O[@]}" \
+  "FAUX_FINDMNT=https://nuage.example/dav|fuse|/mnt/dav"
+verdict "un FUSE sans nom de type ni adresse : injugeable, refusé" REFUSE "système de fichiers fuse" -- "$E" "$S" "${O[@]}" \
+  "FAUX_FINDMNT=/srv/coffre/chiffre|fuse|/mnt/clair"
 
 echo
 echo "▸ Ce que ce banc N'ÉPROUVE PAS, et qui doit se savoir"

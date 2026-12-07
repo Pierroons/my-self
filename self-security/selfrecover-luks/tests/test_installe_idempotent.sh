@@ -155,10 +155,18 @@ grep -E '^[[:space:]]*[^#[:space:]].*keyscript=' "$R/etc/crypttab" > "$D/cryptro
 # (add_modules_from_file, force_load).
 mkdir -p "$D/conf/conf.d"
 cp -p "$R/etc/initramfs-tools/initramfs.conf" "$D/conf/" 2>/dev/null || true
+# copy_file : quand le fichier, ou un dossier au-dessus de lui, est un lien, l'image porte
+# un lien relatif vers la copie du fichier visé, posée à son chemin réel.
 for f in "$R"/etc/initramfs-tools/conf.d/*; do
   [ -f "$f" ] || continue
   case "${f##*/}" in *.dpkg-*|[!a-zA-Z0-9]*|*[!a-zA-Z0-9._-]*) continue ;; esac
-  cp -p "$f" "$D/conf/conf.d/"
+  reel="$(readlink -f "$f")"
+  if [ "$reel" != "$(realpath -s "$f")" ]; then
+    mkdir -p "$D$(dirname "$reel")"; cp -p "$reel" "$D$reel"
+    ln -rs "$D$reel" "$D/conf/conf.d/${f##*/}"
+  else
+    cp -p "$f" "$D/conf/conf.d/"
+  fi
 done
 ( set +u; ROOT=""
   for f in "$R/etc/initramfs-tools/initramfs.conf" "$R"/etc/initramfs-tools/conf.d/*; do
@@ -173,7 +181,7 @@ fi
 # Comme le crochet de dropbear-initramfs de Debian 13 : dropbear.conf copié, et
 # authorized_keys toujours écrit — sans fichier sur le disque, composé des id_*.pub du
 # dossier, vide quand il n'y en a pas.
-if [ -f "$R/etc/dropbear/initramfs/dropbear.conf" ]; then
+if [ -f "$R/etc/dropbear/initramfs/dropbear.conf" ] && [ -z "${FAUX_DPKG_ABSENT:-}${FAUX_DPKG_RESIDU:-}" ]; then
   : > "$D/usr/sbin/dropbear"
   mkdir -p "$D/etc/dropbear" "$D/root-banc/.ssh"
   cp -p "$R/etc/dropbear/initramfs/dropbear.conf" "$D/etc/dropbear/"
@@ -236,10 +244,18 @@ mkdir -p "$R/boot/grub"
 ) > "$R/boot/grub/grub.cfg"
 echo update-grub >> "$FAUX_JOURNAL"
 EOF
-# FAUX_DPKG_ABSENT=1 : dropbear-initramfs n'est pas installé (un poste).
+# FAUX_DPKG_ABSENT=1 : dropbear-initramfs n'est pas installé (un poste) ; FAUX_DPKG_RESIDU=1 :
+# il a été retiré sans purge, sa configuration restée — comme le vrai, `dpkg -s` le dit
+# encore là, `dpkg-query` dit « config-files ».
 cat > "$BANC/bin/dpkg" <<'EOF'
 #!/bin/sh
 [ -z "${FAUX_DPKG_ABSENT:-}" ] && [ "$1" = -s ] && [ "$2" = dropbear-initramfs ]
+EOF
+cat > "$BANC/bin/dpkg-query" <<'EOF'
+#!/bin/sh
+for a in "$@"; do p="$a"; done
+[ "$p" = dropbear-initramfs ] && [ -z "${FAUX_DPKG_ABSENT:-}" ] || { echo "dpkg-query: no packages found matching $p" >&2; exit 1; }
+if [ -n "${FAUX_DPKG_RESIDU:-}" ]; then printf 'config-files'; else printf 'installed'; fi
 EOF
 # Les copies de sauvegarde vivent dans le banc, qui peut être sur un tmpfs : le
 # support se dit disque, et le contrôle de verifie-sauvegardes.sh juge le reste.
@@ -1359,6 +1375,57 @@ sed -i 's/ *rootdelay=[0-9]*//' "$R/boot/firmware/cmdline.txt"
 lancer "$R" "${RPI[@]}" FAUX_UNMK_ECHEC=1
 cas "rootdelay ôté, image non jugée : une régénération, et rootdelay revenu dans cmdline.txt" \
   test "$(journal_n "update-initramfs $KR"):$(grep -c 'rootdelay=' "$R/boot/firmware/cmdline.txt")" = "1:1"
+
+# ======================================================================
+# Chaque cas ⭐ de cette section rougit sur l'install.sh et le garde-fou de 04843076
+# (correctif L11d).
+echo
+echo "▸ Un paquet retiré sans purge, une configuration en lien, une IP= retirée du disque"
+# dropbear-initramfs retiré sans purge : son crochet est parti, l'image n'embarque rien.
+racine_l3c l11e-residu 42424242-banc-0000-0000-000000000142
+: > "$R/etc/dropbear/initramfs/authorized_keys"
+lancer "$R" ROOT_DEV="$BANC/l11e-residu.img" J_ACCEPTE_SANS_SAUVEGARDE=oui FAUX_DPKG_RESIDU=1
+cas "⭐ paquet retiré sans purge, authorized_keys vide resté : parcours poste, TERMINÉ" \
+  test "$CODE:$(dit 'parcours poste' && echo poste)" = "0:poste"
+rm "$R/etc/dropbear/initramfs/authorized_keys"; cp "$BANC/cle.pub" "$R/etc/dropbear/initramfs/id_ed25519.pub"
+lancer "$R" ROOT_DEV="$BANC/l11e-residu.img" DROPBEAR=auto J_ACCEPTE_SANS_SAUVEGARDE=oui FAUX_DPKG_RESIDU=1
+cas "⭐ … une clé restée dans id_ed25519.pub : TERMINÉ, l'image sans dropbear" \
+  test "$CODE:$(tar -tf "$R/boot/initrd.img-$KR" | grep -c 'sbin/dropbear$')" = "0:0"
+lancer "$R" ROOT_DEV="$BANC/l11e-residu.img" DROPBEAR=non J_ACCEPTE_SANS_SAUVEGARDE=oui FAUX_DPKG_RESIDU=1
+cas "⭐ … sous DROPBEAR=non : TERMINÉ, sans dire que l'image embarque dropbear" \
+  test "$CODE:$(dit 'reste installé' && echo dit)" = "0:"
+# Une clé en id_*.pub, SSH_PUBKEY donnée : authorized_keys créé remplace les id_*.pub.
+racine_l3c l11e-id 43434343-banc-0000-0000-000000000143
+cp "$BANC/autre.pub" "$R/etc/dropbear/initramfs/id_ed25519.pub"
+lancer "$R" ROOT_DEV="$BANC/l11e-id.img" "${SRV[@]}"
+cas "⭐ clé en id_ed25519.pub, une autre SSH_PUBKEY : TERMINÉ, et il dit que l'image ne l'embarque plus" \
+  test "$CODE:$(dit "plus celles des id_\*.pub.*id_ed25519.pub" && echo dit)" = "0:dit"
+# Un dossier conf.d en lien : chaque fichier arrive en lien dans l'image.
+racine_l3c l11e-lien 44444444-banc-0000-0000-000000000144
+mkdir -p "$R/etc/initramfs-tools/conf.d.reel"; ln -s conf.d.reel "$R/etc/initramfs-tools/conf.d"
+printf 'IP=192.0.2.80::192.0.2.1:255.255.255.0::eth0:off\n' > "$R/etc/initramfs-tools/conf.d.reel/reseau"
+: > "$JOURNAL"
+lancer "$R" ROOT_DEV="$BANC/l11e-lien.img" "${SRV[@]}"
+cas "⭐ un dossier conf.d en lien : TERMINÉ, l'image porte le fichier en lien" \
+  test "$CODE:$(tar -tvf "$R/boot/initrd.img-$KR" | grep -c 'conf/conf.d/reseau -> ')" = "0:1"
+lancer "$R" ROOT_DEV="$BANC/l11e-lien.img" "${SRV[@]}"
+cas "⭐ … relancé : rien n'était à faire" test "$CODE:$(dit "rien n'était à faire" && echo dit)" = "0:dit"
+# Une IP= retirée du disque, restée dans l'image.
+racine_l3c l11e-ip 45454545-banc-0000-0000-000000000145
+# initramfs.conf a sa propre ligne : retirer celle de conf.d ne laisse pas la machine sans IP=.
+printf 'IP=dhcp\n' >> "$R/etc/initramfs-tools/initramfs.conf"
+mkdir -p "$R/etc/initramfs-tools/conf.d"
+printf 'IP=192.0.2.81::192.0.2.1:255.255.255.0::eth0:off\n' > "$R/etc/initramfs-tools/conf.d/reseau"
+lancer "$R" ROOT_DEV="$BANC/l11e-ip.img" "${SRV[@]}"
+cas "pose avec une IP= dans conf.d : TERMINÉ" code_est 0
+rm "$R/etc/initramfs-tools/conf.d/reseau"
+lancer "$R" ROOT_DEV="$BANC/l11e-ip.img" "${SRV[@]}" -- --verifier
+cas "⭐ l'IP= retirée du disque, restée dans l'image : --verifier la nomme (code 3)" \
+  test "$CODE:$(dit 'IP=(image:192.0.2.81' && echo dit)" = "3:dit"
+: > "$JOURNAL"
+lancer "$R" ROOT_DEV="$BANC/l11e-ip.img" "${SRV[@]}"
+cas "⭐ … relancé : régénérée, l'image ne la porte plus, TERMINÉ" \
+  test "$CODE:$(journal_n "update-initramfs $KR"):$(tar -tf "$R/boot/initrd.img-$KR" | grep -c 'conf/conf.d/reseau$')" = "0:1:0"
 
 echo
 if [ "$echec" -eq 0 ]; then
