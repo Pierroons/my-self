@@ -180,8 +180,9 @@ function require_csrf(): void
  *
  * Le masque est posé sur la forme BINAIRE (`inet_pton`), jamais sur le texte : une
  * adresse à zéros compressés comme `2001:db8::1` n'a que trois champs avant `::`,
- * et un motif qui en attend quatre la laisse passer entière. C'est l'angle mort que
- * le `map $cle_frein` du vhost porte encore, et que celui-ci n'a pas.
+ * et un motif qui en attend quatre la laisse passer entière. Le `map $cle_frein` du
+ * vhost, qui n'a que le texte, porte donc une règle par position du `::` ;
+ * `tests/sanity_cle_frein.php` mesure que les deux comptent le même /64.
  *
  * Effet de bord voulu : la base ne conserve plus l'adresse entière d'un visiteur,
  * seulement son préfixe.
