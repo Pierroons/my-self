@@ -59,13 +59,27 @@ VOLUMES_LOCAUX="${VOLUMES_LOCAUX:-}"
 case " $VOLUMES_LOCAUX " in *" $ROOT_DEV "*) ;; *) VOLUMES_LOCAUX="$ROOT_DEV $VOLUMES_LOCAUX" ;; esac
 # Chaque volume que la crypttab ouvre est un volume de cette machine : son nœud ouvert
 # (/dev/mapper/<nom>) est l'ascendant de tout ce qu'on range dedans. Une ligne `noauto`
-# ouverte par une phrase (clé `none`) ne dépend de rien sur cette machine : c'est un
-# disque de sauvegarde qu'on ouvre à part, et la copie peut y vivre.
+# ouverte par une phrase ne dépend de rien sur cette machine : c'est un disque de
+# sauvegarde qu'on ouvre à part, et la copie peut y vivre. Une phrase, c'est une clé
+# `none` ou `-`, sans option qui en apporte une autre (keyscript=, tpm2-device=,
+# fido2-device=, pkcs11-uri=) ni en-tête détaché (header=), et sans fichier <nom>.key
+# dans les dossiers où systemd cherche la clé d'une ligne `none` (crypttab(5)) :
+# CLES_SYSTEMD, « /etc/cryptsetup-keys.d /run/cryptsetup-keys.d » par défaut.
 CRYPTTAB="${CRYPTTAB:-/etc/crypttab}"
+CLES_SYSTEMD="${CLES_SYSTEMD:-/etc/cryptsetup-keys.d /run/cryptsetup-keys.d}"
+ouvert_par_phrase() {  # ouvert_par_phrase <nom> <clé> <options>
+  local d
+  case "$2" in none|-) ;; *) return 1 ;; esac
+  case ",$3," in *,keyscript=*|*,tpm2-device=*|*,fido2-device=*|*,pkcs11-uri=*|*,header=*) return 1 ;; esac
+  for d in $CLES_SYSTEMD; do
+    if [ -e "$d/$1.key" ]; then return 1; fi
+  done
+  return 0
+}
 if [ -r "$CRYPTTAB" ]; then
   while read -r _nom _src _cle _opts _; do
     case "$_nom" in ''|\#*) continue ;; esac
-    case ",${_opts:-}," in *,noauto,*) [ "${_cle:-none}" = none ] && continue ;; esac
+    case ",${_opts:-}," in *,noauto,*) ouvert_par_phrase "$_nom" "${_cle:-none}" "${_opts:-}" && continue ;; esac
     VOLUMES_LOCAUX="$VOLUMES_LOCAUX /dev/mapper/$_nom"
   done < "$CRYPTTAB"
 fi
@@ -84,7 +98,7 @@ command -v cryptsetup >/dev/null || ko "cryptsetup absent."
 # 0 aussi : « injugeable » n'est pas « utilisable ».
 support_inutilisable() {
   MOTIF=""
-  local src fs cible anc v rv d disques_vol
+  local src fs cible
   if ! src="$(findmnt -no SOURCE --target "$1" 2>/dev/null)" || [ -z "$src" ] \
      || ! fs="$(findmnt -no FSTYPE --target "$1" 2>/dev/null)" \
      || ! cible="$(findmnt -no TARGET --target "$1" 2>/dev/null)"; then
@@ -104,8 +118,23 @@ support_inutilisable() {
   # Un sous-volume btrfs se lit « /dev/X[/sous-volume] » : le périphérique est avant le
   # crochet. Avec lui, lsblk échoue, et l'échec passait pour « rien en commun ».
   src="${src%%\[*}"
-  # Réseau, overlay, ce qui n'est pas un périphérique bloc : ce n'est pas notre volume.
-  case "$src" in /dev/*) ;; *) return 1 ;; esac
+  case "$src" in /dev/*) source_inutilisable "$src"; return $? ;; esac
+  # Hors de /dev : un partage réseau n'est pas notre volume. Un système de fichiers qui
+  # empile ou rassemble d'autres répertoires (overlay, ZFS, FUSE local) ne dit pas où
+  # vivent ses données — peut-être dans la racine chiffrée —, ni un point de montage
+  # automatique pas encore monté (autofs).
+  case "$fs" in
+    fuse.sshfs) return 1 ;;
+    overlay|aufs|zfs|autofs|fuse|fuse.*)
+      MOTIF="il vit sur un système de fichiers $fs, qui ne dit pas où sont ses données — injugeable, donc refusé"
+      return 0 ;;
+  esac
+  return 1
+}
+
+# Le support que forme ce périphérique bloc est-il inutilisable ? Même sortie.
+source_inutilisable() {  # source_inutilisable <périphérique bloc>
+  local src="$1" anc v rv d disques_vol boucles b fichier r
   # `-r` : une ligne « NOM TYPE » par ascendant, sans le dessin d'arbre de `-s`. Le nom
   # noyau (KNAME : dm-3, sda2), car c'est sous ce nom que readlink -f nomme un nœud
   # device-mapper : le nom d'affichage d'un volume LUKS sur LVM est « vg-lv », et la
@@ -122,20 +151,37 @@ support_inutilisable() {
       return 0
     fi
   done
-  # Aucun disque parmi les ascendants (un disque optique en est un) : une boucle, ou ce
-  # que lsblk ne rapporte à rien. Une boucle se juge par le support du fichier qui la
-  # porte — peut-être dans un volume chiffré de cette machine —, sur un niveau : une
-  # boucle posée sur une boucle reste injugeable.
-  if ! awk '$2 == "disk" || $2 == "rom" { d = 1 } END { exit !d }' <<<"$anc"; then
-    local boucle fichier r
-    boucle="$(awk '$2 == "loop" { print $1; exit }' <<<"$anc")"
-    if [ -n "$boucle" ] && [ -z "${DANS_BOUCLE:-}" ] \
-       && fichier="$(losetup -nO BACK-FILE "/dev/$boucle" 2>/dev/null)" && [ -n "$fichier" ]; then
-      fichier="${fichier%"${fichier##*[![:space:]]}"}"
-      DANS_BOUCLE=oui support_inutilisable "$fichier"; r=$?
-      [ "$r" != 0 ] || MOTIF="$src est une boucle sur $fichier, dont le support est refusé : $MOTIF"
-      return "$r"
+  # Chaque boucle parmi les ascendants se juge par ce qui la porte — un fichier, peut-être
+  # dans un volume chiffré de cette machine, ou un périphérique (losetup /dev/sdX) —, sur
+  # un niveau : une boucle posée sur une boucle reste injugeable. Toutes, et non la
+  # première : un miroir posé sur deux boucles dépend des deux fichiers.
+  boucles="$(awk '$2 == "loop" { print $1 }' <<<"$anc")"
+  if [ -n "$boucles" ] && [ -n "${DANS_BOUCLE:-}" ]; then
+    MOTIF="$src descend d'une boucle posée sur une boucle — injugeable, donc refusé"
+    return 0
+  fi
+  for b in $boucles; do
+    if ! fichier="$(losetup -nO BACK-FILE "/dev/$b" 2>/dev/null)" || [ -z "$fichier" ]; then
+      MOTIF="losetup ne dit pas ce qui porte la boucle /dev/$b (sous $src) — injugeable, donc refusé"
+      return 0
     fi
+    fichier="${fichier%"${fichier##*[![:space:]]}"}"
+    # Sous /dev, c'est un périphérique (losetup /dev/sdX) : findmnt le dirait en mémoire
+    # (devtmpfs), lsblk dit d'où il descend.
+    r=1
+    case "$fichier" in
+      /dev/*) DANS_BOUCLE=oui source_inutilisable "$fichier" && r=0 ;;
+      *)      DANS_BOUCLE=oui support_inutilisable "$fichier" && r=0 ;;
+    esac
+    if [ "$r" = 0 ]; then
+      MOTIF="/dev/$b (sous $src) est une boucle sur $fichier, dont le support est refusé : $MOTIF"
+      return 0
+    fi
+  done
+  # Aucun disque parmi les ascendants (un disque optique en est un) : des boucles, jugées
+  # ci-dessus, ou ce que lsblk ne rapporte à rien.
+  if ! awk '$2 == "disk" || $2 == "rom" { d = 1 } END { exit !d }' <<<"$anc"; then
+    [ -z "$boucles" ] || return 1
     MOTIF="aucun disque parmi les ascendants de $src : on ne sait pas où vit ce qui le porte — injugeable, donc refusé"
     return 0
   fi

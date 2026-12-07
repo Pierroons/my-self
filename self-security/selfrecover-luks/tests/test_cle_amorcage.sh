@@ -158,6 +158,30 @@ verifier "⭐ INSTALL.md : plus aucune virgule entre options et clé" 0 "$(grep 
 verifier "INSTALL.md §8b : la ligne est relue avant la régénération" oui \
   "$(grep -qF 'bash cle-amorcage.sh verifier /etc/dropbear/initramfs/authorized_keys' "$INSTALLMD" && echo oui || echo non)"
 
+echo "▸ le port du §8b — la ligne d'INSTALL.md, rejouée sur chaque forme de dropbear.conf"
+LIGNE_PORT="$(grep -m1 '^PORT="\$(sed -n ' "$INSTALLMD")"
+port_lu() {  # port_lu <contenu de dropbear.conf> : le port que le bloc garde
+  printf '%s\n' "$1" > "$T/dropbear.conf"
+  # shellcheck disable=SC2034  # DB : lu par la ligne d'INSTALL.md que l'eval rejoue
+  ( DB="$T/dropbear.conf"; PORT=""; eval "$LIGNE_PORT"; printf '%s' "${PORT:-2222}" )
+}
+verifier "la ligne du port est dans INSTALL.md" oui "$([ -n "$LIGNE_PORT" ] && echo oui || echo non)"
+verifier "-p 4748 entre guillemets doubles" 4748 "$(port_lu 'DROPBEAR_OPTIONS="-p 4748 -s -j -k -I 300"')"
+verifier "-p4748 collé" 4748 "$(port_lu 'DROPBEAR_OPTIONS="-p4748 -s -j"')"
+verifier "guillemets simples, -p en dernier" 4748 "$(port_lu "DROPBEAR_OPTIONS='-s -j -p 4748'")"
+verifier "derrière export" 4748 "$(port_lu 'export DROPBEAR_OPTIONS="-p 4748 -s"')"
+verifier "ligne en retrait" 4748 "$(port_lu '  DROPBEAR_OPTIONS="-p 4748 -s"')"
+verifier "adresse et port" 0.0.0.0:4748 "$(port_lu 'DROPBEAR_OPTIONS="-p 0.0.0.0:4748 -s"')"
+verifier "valeur sans guillemets" 4748 "$(port_lu 'DROPBEAR_OPTIONS=-p4748')"
+verifier "ligne commentée : le port par défaut" 2222 "$(port_lu '#DROPBEAR_OPTIONS="-p 9999"')"
+verifier "aucun -p : le port par défaut" 2222 "$(port_lu 'DROPBEAR_OPTIONS="-s -j -k"')"
+verifier "⭐ -b banner-prod après le port : le port, pas « rod »" 4748 \
+  "$(port_lu 'DROPBEAR_OPTIONS="-p 4748 -b /etc/dropbear/banner-prod"')"
+verifier "⭐ -P …/dropbear-pre.pid après le port : le port" 4748 \
+  "$(port_lu 'DROPBEAR_OPTIONS="-p 4748 -P /run/dropbear-pre.pid"')"
+verifier "⭐ banner-prod sans aucun port : le port par défaut" 2222 \
+  "$(port_lu 'DROPBEAR_OPTIONS="-s -b /etc/dropbear/banner-prod"')"
+
 echo
 if [ "$echec" -eq 0 ]; then
   echo "✅ $total/$total — la ligne d'amorçage se pose lisible, et une ligne illisible est refusée."

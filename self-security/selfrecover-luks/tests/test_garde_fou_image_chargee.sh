@@ -112,6 +112,10 @@ case "$1" in
 esac
 STUB
 chmod 0755 "$BANC/bin/lsinitramfs"
+# Jusqu'au bouchon du sel (plus bas), l'extraction échoue : le vrai unmkinitramfs de la
+# machine qui joue le banc ne répond jamais à sa place.
+printf '#!/bin/sh\nexit 1\n' > "$BANC/bin/unmkinitramfs"
+chmod 0755 "$BANC/bin/unmkinitramfs"
 
 # --- le décor commun --------------------------------------------------------
 VER=6.12.0-banc
@@ -262,6 +266,8 @@ case "$1" in
   *selperime*) printf 'sel-etranger\n' ;;
   *)           printf 'sel-de-banc\n' ;;
 esac > "$racine/etc/selfkeyguard/selfrecover_salt"
+# « sanssel » : l'extraction ne rend pas le sel — rien ne dit qu'elle a rendu l'arbre.
+case "$1" in *sanssel*) rm -f "$racine/etc/selfkeyguard/selfrecover_salt" ;; esac
 case "$1" in
   *raw*) source_ks="$BANC_KS_RAW" ;;
   *)     source_ks="$BANC_KS_HEX" ;;
@@ -445,16 +451,26 @@ rm -f "$BANC/authorized_keys"; cp "$BANC/k.pub" "$BANC/id_ed25519.pub"
 export BANC_DROPBEAR=1 BANC_AK_IMAGE="$BANC/k.pub"
 verdict "⭐ sans authorized_keys, la clé d'id_ed25519.pub embarquée : complet" VERT "complet" \
   lancer "$GEN_AK"
-rm -f "$BANC/id_ed25519.pub"
+# Deux id_*.pub : le crochet les compose dans l'ordre dsa, rsa, ecdsa, ed25519.
+ssh-keygen -q -t ecdsa -N '' -C banc-gf2 -f "$BANC/k2" || { echo "❌ ssh-keygen"; exit 1; }
+cp "$BANC/k2.pub" "$BANC/id_ecdsa.pub"
+cat "$BANC/k2.pub" "$BANC/k.pub" > "$BANC/ak-ordre"
+export BANC_AK_IMAGE="$BANC/ak-ordre"
+verdict "deux id_*.pub, embarqués dans l'ordre du crochet : complet" VERT "complet" \
+  lancer "$GEN_AK"
+cat "$BANC/k.pub" "$BANC/k2.pub" > "$BANC/ak-ordre"
+verdict "… dans l'ordre inverse : ce n'est pas ce que le crochet compose, image périmée" ROUGE "authorized_keys" \
+  lancer "$GEN_AK"
+rm -f "$BANC/id_ed25519.pub" "$BANC/id_ecdsa.pub"
 # Un authorized_keys présent se relit toujours : vidé, ou tout en commentaires,
 # personne n'entrerait au démarrage.
 : > "$BANC/authorized_keys"
 export BANC_AK_IMAGE=vide
-verdict "⭐ un serveur dont authorized_keys est vide, embarqué vide : refusé" ROUGE "ILLISIBLE" \
+verdict "⭐ authorized_keys vide, embarqué vide : refusé, les deux sorties nommées" ROUGE "poste qui s ouvre au clavier : supprimer ce fichier vide" \
   lancer "$GEN_AK"
 printf '# plus aucune clé\n' > "$BANC/authorized_keys"
 export BANC_AK_IMAGE="$BANC/authorized_keys"
-verdict "⭐ … tout en commentaires : refusé" ROUGE "ILLISIBLE" \
+verdict "⭐ … tout en commentaires : refusé, sans le dire illisible" ROUGE "AUCUNE CLE" \
   lancer "$GEN_AK"
 cp "$BANC/k.pub" "$BANC/authorized_keys"
 export BANC_AK_IMAGE="$BANC/k.pub"
@@ -478,6 +494,57 @@ cp "$BANC/itc/initramfs.conf" "$BANC/itc-image/initramfs.conf"
 printf 'IP=192.0.2.10\n' > "$BANC/itc/conf.d/reseau"; printf 'IP=dhcp\n' > "$BANC/itc-image/conf.d/reseau"
 verdict "⭐ un fichier de conf.d embarqué différent : image périmée" ROUGE "reseau" \
   lancer "$GEN_AK"
+rm -f "$BANC/itc-image/conf.d/reseau"
+verdict "⭐ un fichier de conf.d du disque absent de l'image : image périmée" ROUGE "reseau(absent-de-l-image)" \
+  lancer "$GEN_AK"
+GEN_SANSSEL="$BANC/boot/initrd.img-$VER.complete.plat.ak.sanssel"
+: > "$GEN_SANSSEL"
+verdict "… pas quand l'extraction n'a pas rendu l'arbre de l'image (sel absent)" VERT "SEL NON VERIFIE" \
+  lancer "$GEN_SANSSEL"
+cp "$BANC/itc/conf.d/reseau" "$BANC/itc-image/conf.d/reseau"
+ln -s reseau "$BANC/itc/conf.d/lien"
+verdict "un lien de conf.d (copy_file le pose en lien) n'est pas exigé" VERT "complet" \
+  lancer "$GEN_AK"
+rm -f "$BANC/itc/conf.d/lien"
+printf 'IP=dhcp\n' > "$BANC/itc/conf.d/reseau.dpkg-old"; printf 'IP=dhcp\n' > "$BANC/itc/conf.d/reseau~"
+verdict "les noms que mkinitramfs écarte (.dpkg-old, ~) ne sont pas exigés" VERT "complet" \
+  lancer "$GEN_AK"
+rm -f "$BANC/itc/conf.d/reseau.dpkg-old" "$BANC/itc/conf.d/reseau~"
+# mkinitramfs réécrit conf/conf.d/root en « ROOT=${ROOT} » dès qu'un fichier pose ROOT.
+printf '# la racine\nROOT="/dev/mapper/vg-racine"\n' > "$BANC/itc/conf.d/root"
+printf 'ROOT=/dev/mapper/vg-racine\n' > "$BANC/itc-image/conf.d/root"
+verdict "⭐ conf.d/root réécrit par mkinitramfs : complet" VERT "complet" \
+  lancer "$GEN_AK"
+rm -f "$BANC/itc/conf.d/root" "$BANC/itc-image/conf.d/root"
+# dropbear.conf : le crochet de dropbear-initramfs le copie dans toute image qui embarque dropbear.
+export BANC_DBCONF_IMAGE=''
+verdict "⭐ dropbear embarqué sans le dropbear.conf du disque : image périmée" ROUGE "dropbear.conf(absent-de-l-image)" \
+  lancer "$GEN_AK"
+export BANC_DROPBEAR='' BANC_AK_IMAGE=''
+mv "$BANC/authorized_keys" "$BANC/authorized_keys.ecarte"
+verdict "paquet retiré, son dropbear.conf resté sur le disque : complet" VERT "complet" \
+  lancer "$GEN_AK"
+mv "$BANC/authorized_keys.ecarte" "$BANC/authorized_keys"
+export BANC_DROPBEAR=1 BANC_AK_IMAGE="$BANC/k.pub" BANC_DBCONF_IMAGE="$BANC/dropbear.conf"
+rm -f "$BANC/itc-image/initramfs.conf"
+verdict "⭐ initramfs.conf absent de l'image : image périmée" ROUGE "initramfs.conf(absent-de-l-image)" \
+  lancer "$GEN_AK"
+cp "$BANC/itc/initramfs.conf" "$BANC/itc-image/initramfs.conf"
+# Les modules du disque : chacun nommé dans conf/modules, comme force_load l'y écrit.
+printf '# le pilote de la carte\ne1000e\n\n  r8169 option=1\n' > "$BANC/itc/modules"
+printf 'e1000e \nr8169 option=1\nvirtio_net \n' > "$BANC/itc-image/modules"
+verdict "les modules du disque nommés dans l'image (et d'autres) : complet" VERT "complet" \
+  lancer "$GEN_AK"
+printf 'r8169 option=1\n' > "$BANC/itc-image/modules"
+verdict "⭐ un module du disque absent de l'image : image périmée" ROUGE "modules(e1000e)" \
+  lancer "$GEN_AK"
+rm -f "$BANC/itc-image/modules"
+verdict "⭐ l'image sans conf/modules, le disque en nomme : image périmée" ROUGE "modules(e1000e r8169)" \
+  lancer "$GEN_AK"
+printf '# aucun\n' > "$BANC/itc/modules"
+verdict "un fichier modules sans module : rien n'est exigé" VERT "complet" \
+  lancer "$GEN_AK"
+rm -f "$BANC/itc/modules"
 rm -f "$BANC/itc/conf.d/reseau" "$BANC/itc-image/conf.d/reseau" "$BANC/dropbear.conf"
 export BANC_DROPBEAR='' BANC_AK_IMAGE='' BANC_DBCONF_IMAGE='' BANC_ITC_IMAGE=''
 GEN_ILL="$BANC/boot/initrd.img-$VER.complete.illisible"

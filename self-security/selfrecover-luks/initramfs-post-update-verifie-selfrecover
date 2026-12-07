@@ -179,11 +179,19 @@ ak_disque() {
     if [ -e "${AK%/*}/id_${_t}.pub" ]; then cat "${AK%/*}/id_${_t}.pub"; fi
   done
 }
-# conf_concorde <chemin dans l'image> <fichier du disque> : un fichier que l'image copie
-# tel quel ; different, l'image est perimee. Absent d'un cote, rien a comparer.
+# conf_concorde <chemin dans l'image> <fichier du disque> [exige] : un fichier que l'image
+# copie tel quel ; different, l'image est perimee. Avec « exige », le fichier du disque
+# que l'image ne porte pas la perime aussi : son copieur le copie a chaque generation.
+# Un lien du disque, copy_file le pose en lien, que find -type f ne voit pas : il
+# n'est pas exige. Absent du disque, rien a comparer.
 conf_concorde() {
+  [ -f "$2" ] || return 0
   _img=$(find "$TMP" -path "*/$1" -type f 2>/dev/null | head -1)
-  [ -n "$_img" ] && [ -r "$2" ] || return 0
+  if [ -z "$_img" ]; then
+    if [ "${3:-}" = exige ] && [ ! -L "$2" ]; then PERIMEES="$PERIMEES ${1##*/}(absent-de-l-image)"; fi
+    return 0
+  fi
+  [ -r "$2" ] || return 0
   cmp -s "$_img" "$2" || PERIMEES="$PERIMEES ${1##*/}"
 }
 
@@ -195,6 +203,7 @@ NOMS_ECART=""
 CT_ECART=""
 PERIMEES=""
 AK_ECART=""
+AK_VIDE=""
 AK_SAUTE=""
 KS_AMBIGU=""
 # Un crochet de deverrouillage qui n'est pas celui du module (clevis, yubikey, mandos,
@@ -253,14 +262,18 @@ else
       # dossier tire au hasard, elle se trouve donc par son nom. Elle doit etre celle
       # que le crochet compose depuis le disque (ak_disque), et lisible comme le
       # serveur SSH la lira : illisible, la machine serait injoignable au demarrage.
-      # Un authorized_keys PRESENT se relit toujours — vide ou tout en commentaires,
-      # personne n'entrerait. Seul un poste, sans fichier ni id_*.pub, embarque un
-      # fichier vide qu'il n'y a pas a relire.
+      # Un authorized_keys PRESENT sans aucune cle — vide ou tout en commentaires — :
+      # personne n'entrerait. Un serveur serait injoignable ; un poste s'ouvre au
+      # clavier, et ce fichier vide est a retirer. Le garde-fou ne sait pas lequel des
+      # deux il juge : il refuse, et le message nomme les deux sorties. Seul un poste
+      # sans fichier ni id_*.pub embarque un fichier vide qu'il n'y a pas a relire.
       AK_IMAGE=$(find "$TMP" -name authorized_keys -type f 2>/dev/null | head -1)
       if [ -n "$AK_IMAGE" ]; then
         if ! ak_disque | cmp -s "$AK_IMAGE" -; then
           PERIMEES="$PERIMEES authorized_keys"
-        elif [ -e "$AK" ] || grep -q '^[[:space:]]*[^#[:space:]]' "$AK_IMAGE"; then
+        elif [ -e "$AK" ] && ! grep -q '^[[:space:]]*[^#[:space:]]' "$AK_IMAGE"; then
+          AK_VIDE="oui"
+        elif grep -q '^[[:space:]]*[^#[:space:]]' "$AK_IMAGE"; then
           if [ ! -r "$OUTILS/cle-amorcage.sh" ]; then
             AK_SAUTE="$OUTILS/cle-amorcage.sh absent"
           elif ! bash "$OUTILS/cle-amorcage.sh" verifier "$AK_IMAGE" >/dev/null 2>&1; then
@@ -276,14 +289,41 @@ else
       # tels quels : etc/dropbear/dropbear.conf (le crochet de dropbear-initramfs),
       # conf/initramfs.conf et conf/conf.d/* (mkinitramfs). Compares par leur contenu,
       # ils ne dependent d'aucune date : une image d'avant un changement de port reste
-      # a regenerer, quelle que soit l'horloge.
-      conf_concorde etc/dropbear/dropbear.conf "${AK%/*}/dropbear.conf"
-      conf_concorde conf/initramfs.conf "$ITC/initramfs.conf"
+      # a regenerer, quelle que soit l'horloge. Un fichier du disque que l'image ne
+      # porte pas est exige : une IP= posee dans un conf.d neuf n'y serait pas. Il ne
+      # l'est que si l'extraction a rendu l'arbre de l'image (le sel y est trouve), et
+      # dropbear.conf seulement dans une image qui embarque dropbear : le paquet retire,
+      # son fichier de configuration reste sur le disque. Un fichier de l'image seule
+      # n'est pas juge : les crochets en ecrivent (zz-resume-auto), sans qu'on puisse
+      # les distinguer d'un fichier retire du disque.
+      EXIGE=""; EXIGE_DB=""
+      if [ -n "$SEL_IMAGE" ]; then
+        EXIGE=exige
+        [ -z "$(find "$TMP" -path '*/sbin/dropbear' 2>/dev/null | head -1)" ] || EXIGE_DB=exige
+      fi
+      conf_concorde etc/dropbear/dropbear.conf "${AK%/*}/dropbear.conf" "$EXIGE_DB"
+      conf_concorde conf/initramfs.conf "$ITC/initramfs.conf" "$EXIGE"
       for _f in "$ITC"/conf.d/*; do
         [ -f "$_f" ] || continue
         case "${_f##*/}" in *.dpkg-*|[!a-zA-Z0-9]*|*[!a-zA-Z0-9._-]*) continue ;; esac
-        conf_concorde "conf/conf.d/${_f##*/}" "$_f"
+        # mkinitramfs reecrit conf/conf.d/root en « ROOT=${ROOT} » des qu'un fichier de
+        # configuration pose ROOT : sa copie ne dit rien du fichier du disque.
+        [ "${_f##*/}" = root ] && continue
+        conf_concorde "conf/conf.d/${_f##*/}" "$_f" "$EXIGE"
       done
+      # Les modules de $ITC/modules : mkinitramfs les ajoute un a un (force_load), et
+      # ecrit chacun dans conf/modules. Un module du disque que l'image ne nomme pas
+      # n'y est pas : celui de la carte reseau manque, et dropbear reste muet. Lus comme
+      # add_modules_from_file les lit — chaque ligne qui ne commence pas par #, son
+      # premier mot. L'image en nomme d'autres (modules.d, crochets) : seuls ceux du
+      # disque sont exiges.
+      if [ -n "$EXIGE" ] && [ -r "$ITC/modules" ]; then
+        _mod=$(find "$TMP" -path '*/conf/modules' -type f 2>/dev/null | head -1)
+        _manque=$(awk -v img="${_mod:-/dev/null}" '
+          BEGIN { while ((getline l < img) > 0) { if (split(l, w) > 0) vu[w[1]] = 1 } }
+          /^[^#]/ && $1 != "" && !($1 in vu) { printf " %s", $1 }' "$ITC/modules")
+        [ -z "$_manque" ] || PERIMEES="$PERIMEES modules(${_manque# })"
+      fi
 
       # Chaque ligne a keyscript SelfRecover de l'image, jugee avec le keyscript
       # qu'elle designe : c'est lui qui tournera. format-slot.sh tient la longueur
@@ -343,7 +383,7 @@ if [ -n "$CONCURRENT" ]; then
 fi
 
 if [ -n "$MANQUE" ] || [ -n "$SEL_ECART" ] || [ -n "$ALERTE_CHARGEE" ] || [ -n "$BORNE_ECART" ] \
-   || [ -n "$CT_ECART" ] || [ -n "$PERIMEES" ] || [ -n "$AK_ECART" ] || [ -n "$KS_AMBIGU" ]; then
+   || [ -n "$CT_ECART" ] || [ -n "$PERIMEES" ] || [ -n "$AK_ECART" ] || [ -n "$AK_VIDE" ] || [ -n "$KS_AMBIGU" ]; then
   cat >&2 <<MSG
 
   ############################################################
@@ -360,6 +400,7 @@ MSG
   [ -n "$BORNE_ECART" ] && printf '\n  BORNE keyfile-size de la crypttab embarquee :%s\n' "$BORNE_ECART" >&2
   [ -n "$PERIMEES" ] && printf '\n  Pieces embarquees DIFFERENTES de celles du disque :%s\n  L image ne porte pas ce que le disque porte : elle est a regenerer.\n' "$PERIMEES" >&2
   [ -n "$KS_AMBIGU" ] && printf '\n  Le keyscript embarque pour%s porte deux formats (hex et raw) hors commentaires :\n  la cle qu il presente au demarrage est indeterminee. Reposer celui du depot (install.sh).\n' "$KS_AMBIGU" >&2
+  [ -n "$AK_VIDE" ] && printf '\n  %s est present mais ne porte AUCUNE CLE : personne n entrerait par SSH au demarrage.\n  Un serveur : y remettre la cle d amorcage. Un poste qui s ouvre au clavier : supprimer ce fichier vide.\n' "$AK" >&2
   [ -n "$AK_ECART" ] && printf '\n  La cle d amorcage embarquee (authorized_keys) est ILLISIBLE pour le serveur SSH :\n  la machine serait injoignable au demarrage. Verifier : bash %s/cle-amorcage.sh verifier %s\n' "$SKG" "$AK" >&2
   for _nom in $NOMS_ECART; do
     printf "  Corriger : bash '%s/format-slot.sh' borne '%s' '%s/selfrecover-keyscript.sh' '%s' --ecrire\n" \

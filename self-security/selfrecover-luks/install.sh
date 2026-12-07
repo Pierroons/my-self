@@ -283,23 +283,57 @@ command -v "$_PY" >/dev/null \
 # Ce que l'opérateur a choisi (auto, oui, non) se garde tel quel : la valeur résolue
 # ferait sauter, à la relance, la garde ci-dessous qui ne vit que sous « auto ».
 DROPBEAR_CHOIX="$DROPBEAR"
+# La clé que l'image embarquera, composée comme le crochet de dropbear-initramfs la
+# compose (hooks/dropbear) : authorized_keys s'il existe, sinon chaque id_*.pub de son
+# dossier. source_cle pose SOURCE_CLE, le fichier qui en porte une, vide sinon.
+a_une_cle() { grep -q '^[[:space:]]*[^#[:space:]]' "$1" 2>/dev/null; }
+source_cle() {
+  local t
+  SOURCE_CLE=""
+  if [ -e "$AK" ]; then
+    if a_une_cle "$AK"; then SOURCE_CLE="$AK"; fi
+    return 0
+  fi
+  for t in dsa rsa ecdsa ed25519; do
+    if a_une_cle "$DBI/id_$t.pub"; then SOURCE_CLE="$DBI/id_$t.pub"; return 0; fi
+  done
+}
+# Un authorized_keys sans aucune clé : le garde-fou refuse chaque image tant qu'il est
+# là. S'arrêter avant tout geste, en nommant la sortie, plutôt que régénérer en boucle.
+ak_sans_cle() {
+  die "${AK#"$RACINE"} existe mais ne porte aucune clé : personne n'entrerait par SSH au démarrage,
+     et le garde-fou refuse chaque image tant qu'il est là.
+     Sur un poste qui s'ouvre au clavier : supprime ce fichier vide. Sur un serveur : remets-y
+     ta clé, et donne SSH_PUBKEY."
+}
 case "$DROPBEAR" in
   oui)
     dpkg -s dropbear-initramfs >/dev/null 2>&1 || die "dropbear-initramfs absent (apt install dropbear-initramfs)."
     { [ -n "$SSH_PUBKEY" ] && [ -f "$SSH_PUBKEY" ]; } || die "SSH_PUBKEY introuvable (clé publique autorisée au boot)."
     ;;
-  non) ;;
+  non)
+    if dpkg -s dropbear-initramfs >/dev/null 2>&1; then
+      source_cle
+      if [ -e "$AK" ] && [ -z "$SOURCE_CLE" ]; then ak_sans_cle; fi
+      [ -z "$SOURCE_CLE" ] || warn "DROPBEAR=non, mais dropbear-initramfs reste installé : l'image embarque dropbear et la clé de ${SOURCE_CLE#"$RACINE"}, que ce parcours ne juge pas."
+    fi
+    ;;
   auto)
     # Sur un poste, ni le paquet ni la clé d'amorçage n'existent : leur absence
     # vaut choix du parcours poste, et non erreur de configuration à faire mourir.
+    if dpkg -s dropbear-initramfs >/dev/null 2>&1; then source_cle; fi
     if dpkg -s dropbear-initramfs >/dev/null 2>&1 && [ -n "$SSH_PUBKEY" ] && [ -f "$SSH_PUBKEY" ]; then
       DROPBEAR=oui
-    elif dpkg -s dropbear-initramfs >/dev/null 2>&1 && [ -s "$AK" ]; then
-      # Un serveur déjà posé, relancé sans sa clé : le parcours poste ne jugerait plus
-      # rien de l'étape 6, alors que l'image embarque dropbear et ce fichier.
-      die "dropbear-initramfs est installé et /etc/dropbear/initramfs/authorized_keys porte une clé, mais SSH_PUBKEY manque.
-     Redonne SSH_PUBKEY (parcours serveur), ou DROPBEAR=non pour le parcours poste — l'image embarquera
-     quand même dropbear et ce fichier tant que dropbear-initramfs reste installé."
+    elif dpkg -s dropbear-initramfs >/dev/null 2>&1 && [ -e "$AK" ] && [ -z "$SOURCE_CLE" ]; then
+      ak_sans_cle
+    elif dpkg -s dropbear-initramfs >/dev/null 2>&1 && [ -n "$SOURCE_CLE" ]; then
+      # Un serveur déjà posé, relancé sans sa clé, ou une clé déposée en id_*.pub : le
+      # parcours poste ne jugerait rien de l'étape 6, alors que l'image embarque dropbear
+      # et cette clé, qu'aucun command= ne borne.
+      die "dropbear-initramfs est installé et ${SOURCE_CLE#"$RACINE"} porte une clé que l'image embarquera, mais SSH_PUBKEY manque.
+     Redonne SSH_PUBKEY (parcours serveur) : la clé sera bornée sur le script de secours.
+     Ou DROPBEAR=non pour le parcours poste, en connaissance de cause : l'image embarquera quand même
+     dropbear et cette clé tant que dropbear-initramfs reste installé."
     else
       DROPBEAR=non
       warn "parcours poste : pas d'accès SSH au boot (dropbear-initramfs ou SSH_PUBKEY manquant)."
@@ -1293,14 +1327,21 @@ MOTIFS="selfrecover-keyscript selfrecover_derive_c selfrecover_salt libargon2 li
 [ "$DROPBEAR" = oui ] && MOTIFS="$MOTIFS sbin/dropbear selfkeyguard/selfrecover-secours"
 # Ce que l'image embarque : un seul de ces fichiers plus récent qu'elle, et elle est
 # à régénérer. Les dates ne suffisent pas (horloge reculée, chmod seul) : le
-# garde-fou compare le contenu des pièces, et ce passage régénère toute image dont
-# une entrée a changé depuis son début — le port de dropbear, IP= ou les modules,
-# que le garde-fou ne compare pas, entrent ainsi dans l'image quelle que soit sa date.
-ENTREES_IMAGE=("$CT" "$S/selfrecover-keyscript.sh" "$S/selfrecover_derive_c" "$S/selfrecover_salt"
-  "$S/selfrecover-secours.sh" "$HOOK" "$AK" "$DBI/dropbear.conf" "$ITC/initramfs.conf"
-  "$ITC/modules" "$ITC/etc/motd" "$RACINE/etc/default/raspi-extra-cmdline")
+# garde-fou compare le contenu des pièces, du port de dropbear, d'IP= (initramfs.conf
+# et conf.d/) et des modules ; et ce passage régénère toute image dont une entrée a
+# changé depuis son début. Le message d'amorçage et raspi-extra-cmdline ne se jugent
+# qu'à leur date — rootdelay, lui, se lit à l'arrivée dans cmdline.txt.
+# entrees_image pose ENTREES_IMAGE à chaque appel : un fichier de conf.d ajouté ou
+# retiré pendant le passage change la liste, donc l'empreinte.
+entrees_image() {
+  fichiers_ip
+  ENTREES_IMAGE=("$CT" "$S/selfrecover-keyscript.sh" "$S/selfrecover_derive_c" "$S/selfrecover_salt"
+    "$S/selfrecover-secours.sh" "$HOOK" "$AK" "$DBI/dropbear.conf" "${FICHIERS_IP[@]}"
+    "$ITC/modules" "$ITC/etc/motd" "$RACINE/etc/default/raspi-extra-cmdline")
+}
 contenu_entrees() {
   local f
+  entrees_image
   for f in "${ENTREES_IMAGE[@]}"; do
     if [ -e "$f" ]; then printf '%s %s\n' "$(sha256sum < "$f" | cut -c1-64)" "$f"; else printf 'absent %s\n' "$f"; fi
   done | sha256sum | cut -c1-64
@@ -1322,6 +1363,7 @@ juge_image() {
   if [ "$(contenu_entrees)" != "${ENTREES_A_LA_GENERATION[$v]:-$ENTREES_AU_DEBUT}" ]; then
     RAISON="une entrée de l'image a changé pendant ce passage : à régénérer"; return 1
   fi
+  entrees_image
   for f in "${ENTREES_IMAGE[@]}"; do
     if [ -e "$f" ] && [ "$f" -nt "$img" ]; then RAISON="plus ancienne que ${f#"$RACINE"} : à régénérer"; return 1; fi
   done
@@ -1375,7 +1417,7 @@ faire_image() {
   # Une image que le garde-fou n'a pas pu comparer au disque ne se juge pas mieux une
   # fois régénérée : la cause est l'outil qui manque, pas l'image.
   if [ -z "$aregen" ] && [ -n "$nonjugees" ] && ! rootdelay_manque; then
-    LAISSE="image(s) NON JUGÉE(S) :$nonjugees — le garde-fou n'a pas pu les comparer au disque (voir sa sortie : un outil manque, ou l'image ne s'extrait pas) ; les régénérer n'y changerait rien"
+    LAISSE="image(s) NON JUGÉE(S) :$nonjugees — le garde-fou n'a pas pu les comparer au disque (voir sa sortie : un outil manque, ou l'image ne s'extrait pas) ; régénérée, elle ne deviendrait pas jugeable. Si tu la sais périmée, régénère-la toi-même : update-initramfs -u -k <version>"
     return 0
   fi
   [ -n "$aregen" ] || aregen=" $KR"
@@ -1402,13 +1444,15 @@ faire_image() {
     # verdict le dira (INCOMPLET), avec ce que le garde-fou a vu. L'état des entrées
     # s'inscrit donc dès que l'image est réécrite (un autre fichier en place), refusée ou
     # non ; une régénération qui échoue avant de l'écrire laisse l'image d'avant, et rien
-    # ne s'inscrit.
+    # ne s'inscrit. Réécrite se lit à l'inode, à la date du contenu et à la taille, pas
+    # au ctime : update-initramfs pose un lien de sauvegarde (ln -f … .dpkg-bak) avant de
+    # générer et le retire après un échec, ce qui change le ctime d'une image intacte.
     img="$RACINE/boot/initrd.img-$v"
-    img_avant="$(stat -c '%i:%Z:%s' "$img" 2>/dev/null || true)"
+    img_avant="$(stat -c '%i:%Y:%s' "$img" 2>/dev/null || true)"
     if ! update-initramfs -u -k "$v"; then
       warn "update-initramfs -k $v a échoué — le garde-fou l'a peut-être refusée : voir ci-dessus."
     fi
-    [ "$(stat -c '%i:%Z:%s' "$img" 2>/dev/null || true)" = "$img_avant" ] \
+    [ "$(stat -c '%i:%Y:%s' "$img" 2>/dev/null || true)" = "$img_avant" ] \
       || ENTREES_A_LA_GENERATION[$v]="$(contenu_entrees)"
   done
 }

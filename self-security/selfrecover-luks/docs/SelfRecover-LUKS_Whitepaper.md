@@ -103,8 +103,9 @@ L'outillage garde aussi ce qui rendrait une machine muette au démarrage :
   une image qu'il n'a pas pu comparer au disque est dite non jugée ;
 - **Chaque noyau, pas seulement le dernier —** l'installation régénère et juge à part l'image de
   chaque noyau sur lequel la machine peut démarrer, du plus récent au plus ancien. Le port du
-  serveur SSH et la configuration réseau embarqués se comparent au disque par leur contenu ; une
-  image dont une autre entrée a changé pendant le passage est régénérée, quelle que soit sa date.
+  serveur SSH, la configuration réseau et les modules embarqués se comparent au disque par leur
+  contenu ; une image dont une autre entrée a changé pendant le passage est régénérée, quelle que
+  soit sa date.
 
 ## 9. Récupération après catastrophe
 

@@ -187,12 +187,14 @@ champs=""; cible_demandee=""
 while [ $# -gt 0 ]; do
   case "$1" in -no|-o|-n) [ "$1" = -n ] || { champs="$2"; shift; } ;; --target) cible_demandee="$2"; shift ;; esac; shift
 done
-# FAUX_FINDMNT_FICHIER="<fichier>|SOURCE|FSTYPE|TARGET" : la réponse pour ce fichier-là
-# (celui qui porte une boucle) ; FAUX_FINDMNT pour tout le reste.
+# FAUX_FINDMNT_FICHIER="<fichier>|SOURCE|FSTYPE|TARGET[;…]" : la réponse pour ces
+# fichiers-là (ceux qui portent une boucle) ; FAUX_FINDMNT pour tout le reste.
 reponse="$FAUX_FINDMNT"
-if [ -n "${FAUX_FINDMNT_FICHIER:-}" ] && [ "$cible_demandee" = "${FAUX_FINDMNT_FICHIER%%|*}" ]; then
-  reponse="${FAUX_FINDMNT_FICHIER#*|}"
-fi
+IFS=';'
+for e in ${FAUX_FINDMNT_FICHIER:-}; do
+  if [ "$cible_demandee" = "${e%%|*}" ]; then reponse="${e#*|}"; fi
+done
+unset IFS
 src="$(printf '%s' "$reponse" | cut -d'|' -f1)"; fs="$(printf '%s' "$reponse" | cut -d'|' -f2)"
 cible="$(printf '%s' "$reponse" | cut -d'|' -f3)"; out=""
 for c in $(printf '%s' "$champs" | tr ',' ' '); do
@@ -221,12 +223,16 @@ printf '%s\n' "$ligne" | cut -d'|' -f2- | tr '|' '\n' | if [ "$seul" = oui ]; th
       }
       print o }'
 DOUBLURE
-# FAUX_BOUCLE="<boucle>|<fichier>" : `losetup -nO BACK-FILE /dev/<boucle>` rend ce fichier.
+# FAUX_BOUCLE="<boucle>|<fichier>[;…]" : `losetup -nO BACK-FILE /dev/<boucle>` rend ce
+# fichier ; une boucle qu'il ne nomme pas, losetup échoue.
 cat > "$BANC/outils/losetup" <<'DOUBLURE'
 #!/bin/sh
 for a in "$@"; do dev="$a"; done
-[ -n "${FAUX_BOUCLE:-}" ] && [ "$dev" = "/dev/${FAUX_BOUCLE%%|*}" ] || exit 1
-printf '%s\n' "${FAUX_BOUCLE#*|}"
+IFS=';'
+for e in ${FAUX_BOUCLE:-}; do
+  if [ "$dev" = "/dev/${e%%|*}" ]; then printf '%s\n' "${e#*|}"; exit 0; fi
+done
+exit 1
 DOUBLURE
 chmod 0755 "$BANC/outils/findmnt" "$BANC/outils/lsblk" "$BANC/outils/losetup"
 cat > "$BANC/lsblk.table" <<TABLE
@@ -242,8 +248,12 @@ $DISQUE|disque.img part|nvme0n1 disk
 /dev/mapper/sauvegarde|sauvegarde crypt dm-10|sdf1 part|sdf disk
 /dev/sr0|sr0 rom
 /dev/loop1|loop1 loop
+/dev/loop2|loop2 loop
+/dev/md9|md9 raid1|loop1 loop|loop2 loop
 TABLE
-O=(SELFRECOVER_OUTILS="$BANC/outils" FAUX_LSBLK_TABLE="$BANC/lsblk.table")
+# Les dossiers où systemd cherche la clé d'une ligne `none` : ceux du banc, vides.
+mkdir -p "$BANC/cles.d"
+O=(SELFRECOVER_OUTILS="$BANC/outils" FAUX_LSBLK_TABLE="$BANC/lsblk.table" CLES_SYSTEMD="$BANC/cles.d")
 echo
 echo "▸ Le support de la copie (doublures de findmnt et lsblk)"
 verdict "une clé USB, autre disque : utilisable" ACCEPTE "copie utilisable" -- "$E" "$S" "${O[@]}" "FAUX_FINDMNT=/dev/sdb1|ext4|/media/cle"
@@ -260,7 +270,7 @@ verdict "⭐ le support descend du volume de données" REFUSE "descend de" -- "$
 mkdir -p "$BANC/vg"; ln -sf ../dm-7 "$BANC/vg/data"
 verdict "⭐ le support descend d'un volume de données en LUKS sur LVM (nœud dm)" REFUSE "descend de" -- "$E" "$S" "${O[@]}" \
   "VOLUMES_LOCAUX=$BANC/vg/data" "FAUX_FINDMNT=/dev/mapper/vg-data_crypt|ext4|/data"
-verdict "⭐ une image montée en boucle : aucun disque parmi ses ascendants, refusée" REFUSE "aucun disque" -- "$E" "$S" "${O[@]}" \
+verdict "⭐ une image montée en boucle que losetup ne nomme pas : refusée" REFUSE "injugeable" -- "$E" "$S" "${O[@]}" \
   "FAUX_FINDMNT=/dev/loop0|ext4|/mnt/image"
 printf '# <nom> <source> <clé> <options>\ntiers UUID=0000 /etc/cle-tiers luks\n' > "$BANC/crypttab-tiers"
 verdict "⭐ un troisième volume chiffré de la crypttab : refusé" REFUSE "descend de /dev/mapper/tiers" -- "$E" "$S" "${O[@]}" \
@@ -273,6 +283,22 @@ verdict "⭐ un disque de sauvegarde à sa propre phrase, noauto dans la cryptta
 printf 'sauvegarde UUID=0001 /etc/cle-sauvegarde luks,noauto\n' > "$BANC/crypttab-noauto-cle"
 verdict "le même, ouvert par un fichier-clé de la machine : refusé" REFUSE "descend de /dev/mapper/sauvegarde" -- \
   "$E" "$S" "${O[@]}" "CRYPTTAB=$BANC/crypttab-noauto-cle" "FAUX_FINDMNT=/dev/mapper/sauvegarde|ext4|/media/sauvegarde"
+# Une clé `none` n'est pas toujours une phrase : une option en apporte une autre, ou un
+# en-tête détaché vit sur cette machine, ou systemd charge <nom>.key de ses dossiers.
+SAUV="FAUX_FINDMNT=/dev/mapper/sauvegarde|ext4|/media/sauvegarde"
+for o in "keyscript=/etc/selfkeyguard/selfrecover-keyscript.sh" "tpm2-device=auto" "header=/etc/entete-sauvegarde.img" \
+         "fido2-device=auto" "pkcs11-uri=auto"; do
+  printf 'sauvegarde UUID=0001 none luks,noauto,%s\n' "$o" > "$BANC/crypttab-noauto-opt"
+  verdict "⭐ noauto à clé none, mais ${o%%=*}= : refusé" REFUSE "descend de /dev/mapper/sauvegarde" -- \
+    "$E" "$S" "${O[@]}" "CRYPTTAB=$BANC/crypttab-noauto-opt" "$SAUV"
+done
+: > "$BANC/cles.d/sauvegarde.key"
+verdict "⭐ noauto à clé none, une clé sauvegarde.key où systemd la cherche : refusé" REFUSE "descend de /dev/mapper/sauvegarde" -- \
+  "$E" "$S" "${O[@]}" "CRYPTTAB=$BANC/crypttab-noauto" "$SAUV"
+rm "$BANC/cles.d/sauvegarde.key"
+printf 'sauvegarde UUID=0001 - luks,noauto\n' > "$BANC/crypttab-noauto-tiret"
+verdict "⭐ noauto à clé « - » (aucune, pour systemd) : utilisable" ACCEPTE "copie utilisable" -- \
+  "$E" "$S" "${O[@]}" "CRYPTTAB=$BANC/crypttab-noauto-tiret" "$SAUV"
 verdict "⭐ un disque optique : utilisable" ACCEPTE "copie utilisable" -- "$E" "$S" "${O[@]}" "FAUX_FINDMNT=/dev/sr0|iso9660|/media/cdrom"
 # Une boucle se juge par le support du fichier qui la porte.
 verdict "⭐ une boucle dont le fichier vit sur une clé USB : utilisable" ACCEPTE "copie utilisable" -- "$E" "$S" "${O[@]}" \
@@ -281,6 +307,34 @@ verdict "⭐ une boucle dont le fichier vit sur une clé USB : utilisable" ACCEP
 verdict "⭐ une boucle dont le fichier vit dans le volume racine : refusée, et le fichier nommé" REFUSE "boucle sur /media/racine/conteneur.img" -- \
   "$E" "$S" "${O[@]}" "FAUX_FINDMNT=/dev/loop1|ext4|/mnt/conteneur" "FAUX_BOUCLE=loop1|/media/racine/conteneur.img" \
   "FAUX_FINDMNT_FICHIER=/media/racine/conteneur.img|/dev/mapper/racine|ext4|/"
+# Un miroir posé sur deux boucles dépend des deux fichiers : chacun se juge.
+FICHIERS_MIROIR="/media/cle/a.img|/dev/sdb1|ext4|/media/cle;/media/racine/b.img|/dev/mapper/racine|ext4|/"
+verdict "⭐ un miroir sur deux boucles, la seconde dans le volume racine : refusé, la boucle nommée" REFUSE "/dev/loop2 (sous /dev/md9)" -- \
+  "$E" "$S" "${O[@]}" "FAUX_FINDMNT=/dev/md9|ext4|/mnt/miroir" "FAUX_BOUCLE=loop1|/media/cle/a.img;loop2|/media/racine/b.img" \
+  "FAUX_FINDMNT_FICHIER=$FICHIERS_MIROIR"
+verdict "… les deux fichiers sur la clé USB : utilisable" ACCEPTE "copie utilisable" -- \
+  "$E" "$S" "${O[@]}" "FAUX_FINDMNT=/dev/md9|ext4|/mnt/miroir" "FAUX_BOUCLE=loop1|/media/cle/a.img;loop2|/media/cle/b.img" \
+  "FAUX_FINDMNT_FICHIER=/media/cle/a.img|/dev/sdb1|ext4|/media/cle;/media/cle/b.img|/dev/sdb1|ext4|/media/cle"
+# Une boucle posée sur un périphérique (losetup /dev/sdb1) : findmnt le dit sur devtmpfs,
+# comme le vrai ; c'est le périphérique qui se juge.
+verdict "⭐ une boucle posée sur une partition d'une clé USB : utilisable" ACCEPTE "copie utilisable" -- \
+  "$E" "$S" "${O[@]}" "FAUX_FINDMNT=/dev/loop1|ext4|/mnt/conteneur" "FAUX_BOUCLE=loop1|/dev/sdb1" \
+  "FAUX_FINDMNT_FICHIER=/dev/sdb1|udev|devtmpfs|/dev"
+verdict "⭐ … sur une partition du disque du volume : refusée, au motif du disque" REFUSE "disque physique" -- \
+  "$E" "$S" "${O[@]}" "FAUX_FINDMNT=/dev/loop1|ext4|/mnt/conteneur" "FAUX_BOUCLE=loop1|/dev/nvme0n1p4" \
+  "FAUX_FINDMNT_FICHIER=/dev/nvme0n1p4|udev|devtmpfs|/dev"
+# Une boucle posée sur une boucle : injugeable, même quand la seconde vit sur une clé USB.
+verdict "⭐ une boucle sur une boucle : refusée, et dite (un seul niveau se juge)" REFUSE "boucle posée sur une boucle" -- \
+  "$E" "$S" "${O[@]}" "FAUX_FINDMNT=/dev/loop1|ext4|/mnt/haut" "FAUX_BOUCLE=loop1|/mnt/bas/haut.img;loop0|/media/cle/bas.img" \
+  "FAUX_FINDMNT_FICHIER=/mnt/bas/haut.img|/dev/loop0|ext4|/mnt/bas;/media/cle/bas.img|/dev/sdb1|ext4|/media/cle"
+# Hors de /dev : un partage réseau est utilisable ; ce qui empile ou rassemble d'autres
+# répertoires ne dit pas où vivent ses données.
+verdict "un partage NFS : utilisable" ACCEPTE "copie utilisable" -- "$E" "$S" "${O[@]}" "FAUX_FINDMNT=nas:/sauvegardes|nfs4|/mnt/nas"
+verdict "un montage sshfs : utilisable" ACCEPTE "copie utilisable" -- "$E" "$S" "${O[@]}" "FAUX_FINDMNT=moi@nas:/sauvegardes|fuse.sshfs|/mnt/nas"
+for fs in overlay zfs fuse.gocryptfs autofs; do
+  verdict "⭐ un système de fichiers $fs : injugeable, refusé" REFUSE "système de fichiers $fs" -- "$E" "$S" "${O[@]}" \
+    "FAUX_FINDMNT=reservoir/sauvegardes|$fs|/srv/sauvegardes"
+done
 
 echo
 echo "▸ Ce que ce banc N'ÉPROUVE PAS, et qui doit se savoir"

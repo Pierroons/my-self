@@ -1268,9 +1268,11 @@ sur un travail incomplet. Mettre à jour une machine demandait des gestes recons
   après une copie de chaque image. Le contrôle déclarait absentes des pièces présentes (`grep -q` en bout de tube
   sous `pipefail`), et vérifiait l'image du noyau en marche quand `update-initramfs -u` régénérait la plus récente.
   Le port de dropbear et `IP=` se comparent entre l'image et le disque par leur contenu (`dropbear.conf`,
-  `initramfs.conf`, `conf.d/`) : une horloge reculée laissait sinon l'ancien port dans l'image, même après un
-  passage interrompu. Une image dont une autre entrée a changé pendant le passage est régénérée, quelle que soit
-  sa date.
+  `initramfs.conf`, `conf.d/`), et chaque module de `modules` doit être nommé dans l'image : une horloge reculée
+  laissait sinon l'ancien port dans l'image, même après un passage interrompu. Un fichier du disque que l'image ne
+  porte pas la périme aussi (un `conf.d/` ajouté), sauf `conf.d/root`, que `mkinitramfs` réécrit. Une image dont une
+  autre entrée a changé pendant le passage est régénérée, quelle que soit sa date, et une régénération ratée ne
+  compte pas pour faite, même quand `update-initramfs` a posé puis retiré son lien de sauvegarde.
 - **Le garde-fou post-update en dit plus**, et `install.sh` le consulte comme juge, sans qu'il écrive l'empreinte :
   le contenu de chaque pièce embarquée est comparé au disque, l'`authorized_keys` embarqué est relu comme le serveur
   SSH le lira, un keyscript à deux `--format` est refusé, et un autre crochet de déverrouillage présent dans l'image
@@ -1279,17 +1281,23 @@ sur un travail incomplet. Mettre à jour une machine demandait des gestes recons
   qu'il n'a pas pu comparer (elle ne s'extrait pas, un outil manque) est dite NON JUGÉE : l'installation reste
   INCOMPLÈTE, sans régénérer une image que la régénération ne ferait pas juger. La clé du disque se compose comme
   le crochet de `dropbear-initramfs` la compose (`authorized_keys`, sinon les `id_*.pub`) ; un `authorized_keys`
-  présent se relit toujours, et seul un poste sans clé embarque un fichier vide concordant. Une image qui embarque
-  dropbear sans la clé du disque est refusée.
+  présent sans aucune clé est refusé, et le message nomme les deux sorties (sur un serveur, y remettre la clé ; sur
+  un poste, supprimer le fichier) ; seul un poste sans clé embarque un fichier vide concordant. Une image qui
+  embarque dropbear sans la clé du disque est refusée. Sans `SSH_PUBKEY`, une clé que l'image embarquerait arrête
+  l'installation avant tout geste, et un `authorized_keys` vide aussi : le parcours poste ne jugeait pas la première,
+  qu'aucun `command=` ne bornait, et le second faisait refuser chaque image.
   `cle-amorcage.sh` perd son verbe `borner`, qui n'avait plus d'appelant.
 - **Une sauvegarde d'en-tête périmée se voit à ses sels.** Chaque slot de la copie est comparé au disque par son
   sel, en LUKS2 comme en LUKS1, et le refus nomme le slot changé, retiré ou ajouté. Mesuré sur `cryptsetup` 2.7.5 :
   le compte des slots ne voit pas un changement de phrase, et le champ `Epoch` signale des changements sans danger
   et n'existe pas en LUKS1. Le support d'une copie est refusé s'il est la partition d'amorçage, le disque du volume,
-  un descendant d'un volume chiffré de la machine (chaque volume que la crypttab ouvre — un disque `noauto` à sa
-  propre phrase n'en est pas —, comparé par son nom noyau : un volume LUKS sur LVM se reconnaît), ou un support que
-  `findmnt` et `lsblk` ne rapportent à aucun disque. Une boucle se juge par le support du fichier qui la porte ; un
-  disque optique vaut un disque. Le volume secondaire a son propre contrôle
+  un descendant d'un volume chiffré de la machine (chaque volume que la crypttab ouvre, comparé par son nom noyau :
+  un volume LUKS sur LVM se reconnaît), ou un support que `findmnt` et `lsblk` ne rapportent à aucun disque. Un
+  disque `noauto` à sa propre phrase n'est pas un volume de la machine : clé `none` ou `-`, sans option qui apporte
+  une autre clé ou un en-tête détaché, ni fichier `<nom>.key` là où systemd la chercherait. Chaque boucle d'un
+  support se juge par ce qui la porte, fichier ou périphérique, sur un niveau ; un disque optique vaut un disque ; un
+  système de fichiers qui ne dit pas où sont ses données (overlay, ZFS, FUSE hors sshfs, autofs) est refusé, un
+  partage réseau accepté. Le volume secondaire a son propre contrôle
   (`ENTETE_SAUVEGARDE_DONNEES`), jugé avant son premier slot. Après l'ajout d'un slot, une copie devenue périmée
   laisse l'installation INCOMPLÈTE sans rien arrêter. `J_ACCEPTE_SANS_SAUVEGARDE=oui` s'inscrit au journal pour
   chaque volume qui reçoit un slot sous lui.
@@ -1310,16 +1318,18 @@ sur un travail incomplet. Mettre à jour une machine demandait des gestes recons
   rougir sur un t, un m ou un p changé dans le C puis dans le Python ; le banc compile le C depuis la source à chaque
   passage, au lieu de reprendre un binaire déjà posé.
 - **Les textes.** `INSTALL.md` décrit la relance et `--verifier` ; son chemin manuel ne remplace plus un sel, un
-  fichier-clé, une adresse `IP=`, une clé d'amorçage ni le port de dropbear déjà en place, pose `cle-amorcage.sh`
-  pour le garde-fou, et ses commandes de `rootdelay` se rejouent sans le doubler. Le whitepaper dit le TPM étudié en
+  fichier-clé, une adresse `IP=`, une clé d'amorçage ni le port de dropbear déjà en place — sans prendre pour un
+  port le « -p » d'un autre mot —, pose `cle-amorcage.sh` pour le garde-fou, et ses commandes de `rootdelay` se
+  rejouent sans le doubler. Le whitepaper dit le TPM étudié en
   novembre 2026 et mis de côté.
 
-Bancs : `tests/test_installe_idempotent.sh` (neuf, 211 cas, sans root sur une racine factice), `test_verifie_slots.sh`
-(neuf, 22), `test_quorum_rnd.sh` (neuf, 12) ; `test_garde_fou_image_chargee.sh` 42, `test_format_slot.sh` 44,
-`test_cle_amorcage.sh` 48, `test_sauvegardes.sh` 34, `test_secours_sans_shell.sh` 31, `test_label_derivation.sh` 4.
+Bancs : `tests/test_installe_idempotent.sh` (neuf, 232 cas, sans root sur une racine factice), `test_verifie_slots.sh`
+(neuf, 22), `test_quorum_rnd.sh` (neuf, 12) ; `test_garde_fou_image_chargee.sh` 56, `test_format_slot.sh` 44,
+`test_cle_amorcage.sh` 61, `test_sauvegardes.sh` 52, `test_secours_sans_shell.sh` 31, `test_label_derivation.sh` 4.
 Leurs doublures suivent les paquets de Debian 13 : le crochet de `dropbear-initramfs` embarque toujours
 `authorized_keys` — composé des `id_*.pub` sans ce fichier, vide sans clé — et `dropbear.conf`, `mkinitramfs` copie
-`initramfs.conf` et `conf.d/`, et `raspi-firmware` recopie l'image sans garder sa date. Chaque correctif a son cas
+`initramfs.conf` et `conf.d/`, réécrit `conf.d/root` et nomme les modules dans `conf/modules`, `update-initramfs`
+pose un lien de sauvegarde de l'image avant de générer, et `raspi-firmware` recopie l'image sans garder sa date. Chaque correctif a son cas
 vu rouge sur le code d'avant. La CI joue les trois bancs neufs à chaque envoi, avec cinq canaris : trois pour
 l'idempotence (un slot ajouté à chaque relance, TERMINÉ sur un travail incomplet, une pièce retouchée écrasée), un
 pour la contre-épreuve de `verifie-slots.sh`, un pour la clé maîtresse du quorum.
@@ -1328,9 +1338,10 @@ pour la contre-épreuve de `verifie-slots.sh`, un pour la clé maîtresse du quo
 machine, `install.sh --verifier` d'abord, la sauvegarde d'en-tête refaite avant. Qu'une copie soit hors du bâtiment
 reste un geste humain. `--verifier` ne montre pas l'avertissement du crochet concurrent, que seule une régénération
 affiche. Pour juger une image, `install.sh` l'extrait de `/boot` en root, y compris sous `--verifier` ; `cpio`
-refuse d'écrire à travers un lien, sans essai contre une archive forgée. Les modules et le message d'amorçage
-embarqués ne se comparent qu'à leur date : une retouche à la main, ou un passage interrompu avant la régénération,
-sous une horloge reculée, peut y échapper. Un
+refuse d'écrire à travers un lien, sans essai contre une archive forgée. Le message d'amorçage embarqué ne se
+compare qu'à sa date : une retouche à la main sous une horloge reculée peut y échapper. Un fichier de `conf.d/`
+présent dans l'image seule n'est pas jugé : des crochets en écrivent, qu'on ne distingue pas d'un fichier retiré du
+disque. Un
 commentaire en fin de ligne qui cite l'autre format rend le keyscript ambigu, et il est refusé.
 
 ## [SelfDataGuard v0.10.0] — 30 novembre 2026

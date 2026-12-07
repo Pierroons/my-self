@@ -127,9 +127,15 @@ cat > "$BANC/bin/update-initramfs" <<'EOF'
 set -u
 v="$FAUX_NOYAU"
 while [ $# -gt 0 ]; do case "$1" in -k) v="$2"; shift ;; esac; shift; done
-# FAUX_UPDATE_ECHEC=1 : la régénération échoue avant d'écrire l'image.
-[ -z "${FAUX_UPDATE_ECHEC:-}" ] || { echo "faux update-initramfs : échec avant d'écrire l'image" >&2; exit 1; }
 R="$SELFRECOVER_RACINE"; img="$R/boot/initrd.img-$v"; S="$R/etc/selfkeyguard"
+# FAUX_UPDATE_ECHEC=1 : la régénération échoue avant d'écrire l'image. Comme le vrai
+# update-initramfs, un lien de sauvegarde est posé avant (ln -f … .dpkg-bak) et retiré
+# après l'échec : l'image garde son contenu, son inode et sa date, mais pas son ctime
+# (la seconde d'attente le fait changer de valeur).
+if [ -n "${FAUX_UPDATE_ECHEC:-}" ]; then
+  if [ -f "$img" ]; then sleep 1; ln -f "$img" "$img.dpkg-bak"; rm -f "$img.dpkg-bak"; fi
+  echo "faux update-initramfs : échec avant d'écrire l'image" >&2; exit 1
+fi
 D="$(mktemp -d)"
 mkdir -p "$D/usr/bin" "$D/usr/sbin" "$D/cryptroot"
 : > "$D/usr/bin/busybox"
@@ -143,10 +149,27 @@ if [ -f "$R/etc/initramfs-tools/hooks/selfrecover" ]; then
 fi
 : > "$D/usr/sbin/cryptsetup"
 grep -E '^[[:space:]]*[^#[:space:]].*keyscript=' "$R/etc/crypttab" > "$D/cryptroot/crypttab" 2>/dev/null || true
-# Comme mkinitramfs : initramfs.conf dans conf/, chaque fichier de conf.d dans conf/conf.d/.
+# Comme mkinitramfs : initramfs.conf dans conf/, chaque fichier de conf.d au nom retenu
+# (maybe_add_conf) dans conf/conf.d/, puis conf/conf.d/root réécrit en « ROOT=${ROOT} »
+# dès qu'un fichier pose ROOT ; chaque module de modules nommé dans conf/modules
+# (add_modules_from_file, force_load).
 mkdir -p "$D/conf/conf.d"
 cp -p "$R/etc/initramfs-tools/initramfs.conf" "$D/conf/" 2>/dev/null || true
-for f in "$R"/etc/initramfs-tools/conf.d/*; do if [ -f "$f" ]; then cp -p "$f" "$D/conf/conf.d/"; fi; done
+for f in "$R"/etc/initramfs-tools/conf.d/*; do
+  [ -f "$f" ] || continue
+  case "${f##*/}" in *.dpkg-*|[!a-zA-Z0-9]*|*[!a-zA-Z0-9._-]*) continue ;; esac
+  cp -p "$f" "$D/conf/conf.d/"
+done
+( set +u; ROOT=""
+  for f in "$R/etc/initramfs-tools/initramfs.conf" "$R"/etc/initramfs-tools/conf.d/*; do
+    if [ -f "$f" ]; then . "$f"; fi
+  done
+  if [ -n "$ROOT" ]; then echo "ROOT=${ROOT}" > "$D/conf/conf.d/root"; fi )
+if [ -f "$R/etc/initramfs-tools/modules" ]; then
+  grep '^[^#]' "$R/etc/initramfs-tools/modules" | while read -r m a; do
+    if [ -n "$m" ]; then echo "$m $a"; fi
+  done > "$D/conf/modules"
+fi
 # Comme le crochet de dropbear-initramfs de Debian 13 : dropbear.conf copié, et
 # authorized_keys toujours écrit — sans fichier sur le disque, composé des id_*.pub du
 # dossier, vide quand il n'y en a pas.
@@ -1143,13 +1166,42 @@ lancer "$R" ROOT_DEV="$BANC/l4-poste.img" J_ACCEPTE_SANS_SAUVEGARDE=oui
 cas "⭐ poste avec dropbear-initramfs et sans clé : parcours poste, TERMINÉ" \
   test "$CODE:$(dit 'parcours poste' && echo poste)" = "0:poste"
 
-# Le même poste, une clé dans id_ed25519.pub et pas d'authorized_keys : le crochet de
-# dropbear-initramfs l'embarque, et l'image est celle du disque.
+# Une clé dans id_ed25519.pub et pas d'authorized_keys : le crochet de dropbear-initramfs
+# l'embarque, sans command= qui la borne. Sans SSH_PUBKEY, ce n'est pas un poste.
 racine_l3c l4-poste-id 3b3b3b3b-banc-0000-0000-00000000003b
 printf '#DROPBEAR_OPTIONS=\n' > "$R/etc/dropbear/initramfs/dropbear.conf"
 cp "$BANC/cle.pub" "$R/etc/dropbear/initramfs/id_ed25519.pub"
+AVANT="$(photo "$R")"
+: > "$JOURNAL"
 lancer "$R" ROOT_DEV="$BANC/l4-poste-id.img" J_ACCEPTE_SANS_SAUVEGARDE=oui
-cas "⭐ poste, clé dans id_ed25519.pub sans authorized_keys : TERMINÉ" code_est 0
+cas "⭐ clé dans id_ed25519.pub, sans authorized_keys ni SSH_PUBKEY : refus (code 1), la clé nommée" \
+  test "$CODE:$(dit 'id_ed25519.pub porte une clé que l.image embarquera' && echo dit)" = "1:dit"
+cas "⭐ … avant tout geste : rien d'écrit, aucun slot" test "$(photo "$R"):$(wc -l < "$JOURNAL")" = "$AVANT:0"
+lancer "$R" ROOT_DEV="$BANC/l4-poste-id.img" DROPBEAR=non J_ACCEPTE_SANS_SAUVEGARDE=oui
+cas "⭐ … DROPBEAR=non : TERMINÉ, et il dit que l'image embarque cette clé" \
+  test "$CODE:$(dit 'reste installé : l.image embarque dropbear et la clé de .*id_ed25519.pub' && echo dit)" = "0:dit"
+lancer "$R" ROOT_DEV="$BANC/l4-poste-id.img" DROPBEAR=auto SSH_PUBKEY="$BANC/cle.pub" SHELL_AMORCAGE=ferme \
+  J_ACCEPTE_SANS_SAUVEGARDE=oui
+cas "… SSH_PUBKEY donnée : parcours serveur, la clé bornée, TERMINÉ" \
+  test "$CODE:$(grep -c 'command=' "$R/etc/dropbear/initramfs/authorized_keys")" = "0:1"
+
+# Un poste où dropbear-initramfs est installé et authorized_keys est vide : le garde-fou
+# refuserait chaque image. L'installation s'arrête avant tout geste, et nomme la sortie.
+racine_l3c l11d-ak-vide 3c3c3c3c-banc-0000-0000-00000000003c
+printf '#DROPBEAR_OPTIONS=\n' > "$R/etc/dropbear/initramfs/dropbear.conf"
+: > "$R/etc/dropbear/initramfs/authorized_keys"
+AVANT="$(photo "$R")"
+: > "$JOURNAL"
+lancer "$R" ROOT_DEV="$BANC/l11d-ak-vide.img" J_ACCEPTE_SANS_SAUVEGARDE=oui
+cas "⭐ poste à authorized_keys vide : refus (code 1), la sortie nommée" \
+  test "$CODE:$(dit 'supprime ce fichier vide' && echo dit)" = "1:dit"
+cas "⭐ … avant tout geste : rien d'écrit, aucune régénération" test "$(photo "$R"):$(wc -l < "$JOURNAL")" = "$AVANT:0"
+lancer "$R" ROOT_DEV="$BANC/l11d-ak-vide.img" DROPBEAR=non J_ACCEPTE_SANS_SAUVEGARDE=oui
+cas "⭐ … DROPBEAR=non n'y change rien : refus (code 1)" code_est 1
+rm "$R/etc/dropbear/initramfs/authorized_keys"
+lancer "$R" ROOT_DEV="$BANC/l11d-ak-vide.img" DROPBEAR=auto J_ACCEPTE_SANS_SAUVEGARDE=oui
+cas "… le fichier vide retiré : parcours poste, TERMINÉ" \
+  test "$CODE:$(dit 'parcours poste' && echo poste)" = "0:poste"
 
 # Un Raspberry Pi à deux noyaux, le plus récent pas encore démarré : raspi-firmware
 # recopie l'image la plus récente après chaque régénération.
@@ -1223,6 +1275,90 @@ volume "$BANC/l5-renonce-donnees.img" 54545454-banc-0000-0000-000000000054
 lancer "$R" ROOT_DEV="$BANC/l5-renonce.img" DATA_DEV="$BANC/l5-renonce-donnees.img" DROPBEAR=non J_ACCEPTE_SANS_SAUVEGARDE=oui
 cas "⭐ contrôle désarmé : le volume secondaire s'inscrit au journal, comme la racine" \
   test "$(grep -c "desarme.*: $BANC/l5-renonce-donnees.img\$" "$R/etc/selfkeyguard/renoncements.log"):$(grep -c "desarme.*: $BANC/l5-renonce.img\$" "$R/etc/selfkeyguard/renoncements.log")" = "1:1"
+
+# ======================================================================
+# Chaque cas ⭐ de cette section rougit sur l'install.sh et le garde-fou de c4a10c02
+# (correctif L11c) ; les autres tiennent un geste qu'aucun banc ne gardait.
+echo
+echo "▸ Ce que l'image doit porter : conf.d, root, modules, et l'état des entrées"
+SRV=(DROPBEAR=oui SSH_PUBKEY="$BANC/cle.pub" SHELL_AMORCAGE=ferme J_ACCEPTE_SANS_SAUVEGARDE=oui)
+# Un fichier de conf.d ajouté après la pose (une IP= statique) : l'image ne le porte pas.
+racine_l3c l11d-confd 3d3d3d3d-banc-0000-0000-00000000003d
+lancer "$R" ROOT_DEV="$BANC/l11d-confd.img" "${SRV[@]}"
+cas "pose : TERMINÉ" code_est 0
+mkdir -p "$R/etc/initramfs-tools/conf.d"
+printf 'IP=192.0.2.77::192.0.2.1:255.255.255.0::eth0:off\n' > "$R/etc/initramfs-tools/conf.d/reseau"
+lancer "$R" ROOT_DEV="$BANC/l11d-confd.img" "${SRV[@]}" -- --verifier
+cas "⭐ un fichier de conf.d ajouté : --verifier ne le dit pas à jour (code 3)" code_est 3
+: > "$JOURNAL"
+lancer "$R" ROOT_DEV="$BANC/l11d-confd.img" "${SRV[@]}"
+cas "⭐ … relancé : l'image est régénérée, porte le fichier, TERMINÉ" \
+  test "$CODE:$(journal_n "update-initramfs $KR"):$(tar -tf "$R/boot/initrd.img-$KR" | grep -c 'conf/conf.d/reseau$')" = "0:1:1"
+# Le même fichier changé, l'image datée dans le futur : le garde-fou le voit par son contenu.
+printf 'IP=192.0.2.78::192.0.2.1:255.255.255.0::eth0:off\n' > "$R/etc/initramfs-tools/conf.d/reseau"
+touch -d '+2 hours' "$R/boot/initrd.img-$KR"
+: > "$JOURNAL"
+lancer "$R" ROOT_DEV="$BANC/l11d-confd.img" "${SRV[@]}"
+cas "⭐ … changé sous une image datée dans le futur : régénérée, l'image porte la nouvelle IP=" \
+  test "$CODE:$(journal_n "update-initramfs $KR"):$(tar -xOf "$R/boot/initrd.img-$KR" ./conf/conf.d/reseau | grep -c 192.0.2.78)" = "0:1:1"
+# Une image que le garde-fou ne sait pas juger : un fichier de conf.d plus récent qu'elle
+# suffit à la régénérer, comme initramfs.conf.
+# L'image plus récente que toute autre entrée, le fichier de conf.d plus récent qu'elle.
+touch "$R/boot/initrd.img-$KR"; sleep 1
+printf 'IP=192.0.2.79::192.0.2.1:255.255.255.0::eth0:off\n' > "$R/etc/initramfs-tools/conf.d/reseau"
+: > "$JOURNAL"
+lancer "$R" ROOT_DEV="$BANC/l11d-confd.img" "${SRV[@]}" FAUX_UNMK_ECHEC=1
+cas "⭐ … changé, image non jugée : régénérée à sa date, l'image porte la nouvelle IP=" \
+  test "$(journal_n "update-initramfs $KR"):$(tar -xOf "$R/boot/initrd.img-$KR" ./conf/conf.d/reseau | grep -c 192.0.2.79)" = "1:1"
+
+# conf.d/root : mkinitramfs le réécrit dans l'image, guillemets ôtés.
+racine_l3c l11d-root 3e3e3e3e-banc-0000-0000-00000000003e
+mkdir -p "$R/etc/initramfs-tools/conf.d"
+printf '# la racine\nROOT="/dev/mapper/racine_crypt"\n' > "$R/etc/initramfs-tools/conf.d/root"
+lancer "$R" ROOT_DEV="$BANC/l11d-root.img" DROPBEAR=non J_ACCEPTE_SANS_SAUVEGARDE=oui
+cas "⭐ un conf.d/root que mkinitramfs réécrit : TERMINÉ" code_est 0
+cas "… l'image porte bien la ligne réécrite" \
+  test "$(tar -xOf "$R/boot/initrd.img-$KR" ./conf/conf.d/root)" = "ROOT=/dev/mapper/racine_crypt"
+
+# Un module ajouté à modules sous une image datée dans le futur : ni la date ni le passage
+# ne le voient, le garde-fou si.
+racine_l3c l11d-mod 3f3f3f3f-banc-0000-0000-00000000003f
+lancer "$R" ROOT_DEV="$BANC/l11d-mod.img" "${SRV[@]}" NET_MODULE=r8169
+cas "pose avec le module réseau : TERMINÉ" code_est 0
+printf 'e1000e\n' >> "$R/etc/initramfs-tools/modules"
+touch -d '+2 hours' "$R/boot/initrd.img-$KR"
+lancer "$R" ROOT_DEV="$BANC/l11d-mod.img" "${SRV[@]}" NET_MODULE=r8169 -- --verifier
+cas "⭐ un module ajouté, image datée dans le futur : --verifier le nomme (code 3)" \
+  test "$CODE:$(dit 'modules(e1000e)' && echo dit)" = "3:dit"
+: > "$JOURNAL"
+lancer "$R" ROOT_DEV="$BANC/l11d-mod.img" "${SRV[@]}" NET_MODULE=r8169
+cas "⭐ … relancé : l'image est régénérée et nomme le module, TERMINÉ" \
+  test "$CODE:$(journal_n "update-initramfs $KR"):$(tar -xOf "$R/boot/initrd.img-$KR" ./conf/modules | grep -c '^e1000e')" = "0:1:1"
+
+# Une régénération qui échoue sur une entrée encore jugée à sa date (le message
+# d'amorçage), sous une image datée dans le futur : le lien de sauvegarde que pose
+# update-initramfs change le ctime de l'image, pas l'image.
+racine_l3c l11d-motd 40404040-banc-0000-0000-000000000040
+lancer "$R" ROOT_DEV="$BANC/l11d-motd.img" "${SRV[@]}"
+cas "pose : TERMINÉ" code_est 0
+printf 'retouche\n' > "$R/etc/initramfs-tools/etc/motd"
+touch -d '+2 hours' "$R/boot/initrd.img-$KR"
+lancer "$R" ROOT_DEV="$BANC/l11d-motd.img" "${SRV[@]}" FAUX_UPDATE_ECHEC=1
+cas "⭐ message réécrit par le passage, régénération en échec : INCOMPLET (code 3)" code_est 3
+
+# Raspberry Pi : rootdelay ôté de cmdline.txt, et une image que le garde-fou ne sait pas
+# juger. La régénération remet rootdelay : on ne la laisse pas.
+racine_l3c l11d-rpi 41414141-banc-0000-0000-000000000041
+rm "$R/etc/default/grub"
+mkdir -p "$R/boot/firmware"; printf 'console=serial0,115200\n' > "$R/boot/firmware/cmdline.txt"
+RPI=(ROOT_DEV="$BANC/l11d-rpi.img" "${SRV[@]}" FAUX_RASPI=1)
+lancer "$R" "${RPI[@]}"
+cas "Raspberry Pi : TERMINÉ" code_est 0
+sed -i 's/ *rootdelay=[0-9]*//' "$R/boot/firmware/cmdline.txt"
+: > "$JOURNAL"
+lancer "$R" "${RPI[@]}" FAUX_UNMK_ECHEC=1
+cas "rootdelay ôté, image non jugée : une régénération, et rootdelay revenu dans cmdline.txt" \
+  test "$(journal_n "update-initramfs $KR"):$(grep -c 'rootdelay=' "$R/boot/firmware/cmdline.txt")" = "1:1"
 
 echo
 if [ "$echec" -eq 0 ]; then

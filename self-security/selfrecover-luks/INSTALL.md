@@ -66,7 +66,10 @@ SEL_SAUVEGARDE=/media/cle-usb/selfrecover_salt \
 Pour le parcours serveur, ajoute `SSH_PUBKEY` (la clé publique autorisée au démarrage), et
 `NET_MODULE` si ta carte réseau demande un module ; pour un volume secondaire, `DATA_DEV` et
 `ENTETE_SAUVEGARDE_DONNEES`, la copie de son propre en-tête. Les copies d'en-tête et de sel
-sont celles du §4.
+sont celles du §4. Sans `SSH_PUBKEY`, `dropbear-initramfs` installé, une clé que l'image
+embarquerait (`authorized_keys`, sinon un `id_*.pub` de son dossier) arrête l'installation
+avant tout geste : rien ne la bornerait sur le script de secours. Un `authorized_keys` sans
+aucune clé l'arrête aussi : sur un poste, supprime-le.
 
 ### Chaque étape se juge avant de se faire
 
@@ -136,9 +139,9 @@ garde-fou du §11 tel que le dépôt le livre, consulté sans qu'il écrive rien
 version antérieure a posé sur la machine ne connaît pas le mode juge. Une image qu'il n'a
 pas pu comparer au disque (elle ne s'extrait pas, un outil manque) est dite NON JUGÉE : le
 verdict reste INCOMPLET, et elle n'est pas régénérée, puisque la cause est l'outil qui
-manque. Le port de dropbear et `IP=` se comparent entre l'image et le disque par leur
-contenu ; une image dont une autre entrée (les modules, le message) a changé pendant le
-passage est régénérée, quelle que soit sa date.
+manque. Le port de dropbear, `IP=` (avec chaque fichier de `conf.d/`) et les modules se
+comparent entre l'image et le disque par leur contenu ; une image dont une autre entrée (le
+message) a changé pendant le passage est régénérée, quelle que soit sa date.
 
 ### Avant de te fier au système
 
@@ -317,10 +320,15 @@ Il vérifie ce qui est mesurable :
 - son support est un disque qu'il sait nommer, et ce n'est ni une mémoire volatile, ni la
   partition d'amorçage (`/boot`, `/boot/efi`, `/boot/firmware`), ni le disque physique du
   volume, ni un support qui descend d'un volume chiffré de la machine : chaque volume que la
-  crypttab ouvre — un disque `noauto` ouvert par sa propre phrase n'en est pas —, et ceux
-  que `VOLUMES_LOCAUX` nomme. Une image montée en boucle se juge par le support du fichier
-  qui la porte. Un support qu'il ne sait rapporter ni à un disque ni à un disque optique est
-  refusé.
+  crypttab ouvre, et ceux que `VOLUMES_LOCAUX` nomme. Un disque `noauto` ouvert par sa propre
+  phrase n'en est pas : clé `none` ou `-`, sans `keyscript=`, `tpm2-device=`, `fido2-device=`,
+  `pkcs11-uri=` ni `header=`, et sans fichier `<nom>.key` dans `/etc/cryptsetup-keys.d/` ou
+  `/run/cryptsetup-keys.d/`, où systemd chercherait sa clé. Une image montée en boucle se
+  juge par ce qui la porte — le support de son fichier, ou le périphérique où elle est
+  posée —, chaque boucle d'un support qui en a plusieurs, sur un seul niveau. Un support
+  qu'il ne sait rapporter ni à un disque ni à un disque optique est refusé, comme un système
+  de fichiers qui ne dit pas où sont ses données (overlay, ZFS, FUSE hors sshfs, autofs) ;
+  un partage réseau est accepté.
 
 `install.sh` le lance pour la racine, et pour le volume secondaire avec
 `ENTETE_SAUVEGARDE_DONNEES`, **avant l'ajout de leur slot** — le premier geste
@@ -581,10 +589,11 @@ bash cle-amorcage.sh verifier /etc/dropbear/initramfs/authorized_keys
 
 # dropbear sur un port dédié : seule la ligne DROPBEAR_OPTIONS est la nôtre, le reste du
 # fichier se garde. Le port que la machine emploie déjà se garde aussi — `-p 4748`,
-# `-p4748`, entre guillemets doubles ou simples, derrière `export` : relancé, ce bloc ne
-# la remet pas sur 2222.
+# `-p4748`, `-p 0.0.0.0:4748`, entre guillemets doubles ou simples, derrière `export` :
+# relancé, ce bloc ne la remet pas sur 2222. Un « -p » au milieu d'un mot
+# (`-b /etc/dropbear/banner-prod`) n'est pas un port.
 DB=/etc/dropbear/initramfs/dropbear.conf
-PORT="$(sed -n "s/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}DROPBEAR_OPTIONS=.*-p[[:space:]]*\([^[:space:]\"']\{1,\}\).*/\2/p" "$DB" 2>/dev/null | tail -1)"
+PORT="$(sed -n "s/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}DROPBEAR_OPTIONS=\(.*[[:space:]\"']\)\{0,1\}-p[[:space:]]*\(\([^[:space:]\"']*:\)\{0,1\}[0-9]\{1,5\}\)\([[:space:]\"'].*\)\{0,1\}$/\3/p" "$DB" 2>/dev/null | tail -1)"
 PORT="${PORT:-2222}"
 if grep -Eq '^[[:space:]]*(export[[:space:]]+)?DROPBEAR_OPTIONS=' "$DB" 2>/dev/null; then
   sed -Ei "s/^[[:space:]]*(export[[:space:]]+)?DROPBEAR_OPTIONS=.*/DROPBEAR_OPTIONS=\"-p $PORT -s -j -k -I 300\"/" "$DB"
@@ -890,12 +899,17 @@ disque : une pièce présente mais d'une autre version dit une image à régén�
 l'`authorized_keys` embarqué comme le serveur SSH le lira (`cle-amorcage.sh verifier`) :
 illisible, la machine serait injoignable au démarrage. La clé du disque est celle que le
 crochet de `dropbear-initramfs` compose : `authorized_keys` s'il existe, sinon les `id_*.pub`
-de son dossier. Un `authorized_keys` présent se relit toujours — vidé ou tout en
-commentaires, il est refusé ; seul un poste, sans l'un ni l'autre, embarque un fichier vide
-qu'il n'y a pas à relire. Une image qui embarque dropbear sans la clé que le disque porte est
-refusée. Sans `cle-amorcage.sh` dans `$SKG`, il dit « CLE D AMORCAGE NON VERIFIEE ». Il
-compare aussi, par leur contenu, `dropbear.conf` (le port) et `initramfs.conf` avec
-`conf.d/` (la ligne `IP=`), que l'image copie tels quels. Il refuse un keyscript embarqué qui
+de son dossier. Un `authorized_keys` présent sans aucune clé — vidé ou tout en
+commentaires — est refusé, et le message nomme les deux sorties : sur un serveur, y remettre
+la clé ; sur un poste qui s'ouvre au clavier, supprimer ce fichier. Seul un poste, sans l'un
+ni l'autre, embarque un fichier vide qu'il n'y a pas à relire. Une image qui embarque dropbear
+sans la clé que le disque porte est refusée. Sans `cle-amorcage.sh` dans `$SKG`, il dit
+« CLE D AMORCAGE NON VERIFIEE ». Il compare aussi, par leur contenu, `dropbear.conf` (le
+port) et `initramfs.conf` avec `conf.d/` (la ligne `IP=`), que l'image copie tels quels :
+un fichier du disque que l'image ne porte pas la périme aussi, sauf `conf.d/root`, que
+`mkinitramfs` réécrit. Un fichier présent dans l'image seule n'est pas jugé : des crochets en
+écrivent, qu'on ne distingue pas d'un fichier retiré du disque. Chaque module du fichier
+`modules` doit être nommé dans le `conf/modules` de l'image. Il refuse un keyscript embarqué qui
 porte deux `--format` hors commentaires, car la clé qu'il présenterait est alors
 indéterminée — un commentaire en fin de ligne qui cite l'autre format compte : une retouche
 locale de cette forme est refusée. Et il signale, sans échouer, un autre crochet de déverrouillage présent dans
