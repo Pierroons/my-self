@@ -83,6 +83,29 @@ printf '%s\n' '<?php echo "OK — 4/4 contrôles conformes.\n"; exit(255);' \
   printf '%s\n' 'exit 4'
 } > "$BAC/bancs/muet-non-nul.sh"
 
+# 🔑 Le banc qui ne rougit QUE sous SIGPIPE ignoré — la condition du runner.
+# Un lecteur qui rend dès la première ligne ferme le tube sous son écrivain :
+# SIGPIPE par défaut le tue en silence, ignoré il écrit sur la sortie d'erreur.
+# Sans le trap du contrôle, ce banc passe ; avec, il rougit, et c'est le défaut
+# qu'un poste de développement ne voit jamais.
+cat > "$BAC/bancs/sigpipe.sh" <<'BANC'
+#!/usr/bin/env bash
+# Le lecteur rend dès la première ligne ; l'écrivain a 20 000 lignes à écrire et
+# trouve le tube fermé. SIGPIPE par défaut le tue sans un mot ; ignoré, il écrit
+# sur la sortie d'erreur, et c'est ce bruit que le cas ci-dessous attrape.
+premiere() {
+  local l
+  while IFS= read -r l; do printf '%s\n' "$l"; return 0; done \
+    < <(for i in $(seq 1 20000); do printf 'ligne %s\n' "$i"; done)
+}
+bruit=$({ premiere >/dev/null; } 2>&1)
+if [ -n "$bruit" ]; then
+  echo "❌ 1 échec(s) sur 3 — bruit sur la sortie d'erreur de l'écrivain"
+  exit 1
+fi
+echo "OK — 3/3 contrôles conformes."
+BANC
+
 # Le workflow du bac. Chaque étape porte un banc et sa porte, dans la forme que
 # l'extracteur reconnaît : `$(php …)` ou `$(bash …)`, puis `grep -qx '…'`.
 {
@@ -96,7 +119,8 @@ printf '%s\n' '<?php echo "OK — 4/4 contrôles conformes.\n"; exit(255);' \
              "perime.php:php:OK — 9/9 contrôles conformes." \
              "total-puis-mort.php:php:OK — 4/4 contrôles conformes." \
              "mot-dans-un-succes.sh:bash:OK — 7/7 contrôles conformes." \
-             "muet-non-nul.sh:bash:OK — 7/7 contrôles conformes."; do
+             "muet-non-nul.sh:bash:OK — 7/7 contrôles conformes." \
+             "sigpipe.sh:bash:OK — 3/3 contrôles conformes."; do
     banc="${cas%%:*}"; reste="${cas#*:}"
     interprete="${reste%%:*}"; porte="${reste#*:}"
     printf '      - name: %s\n' "${banc%.*}"
@@ -164,6 +188,27 @@ case "$ligne" in
     printf '  ✗ aucune cause annoncée pour un échec muet\n     %s\n' "$ligne"
     FAUX=$((FAUX + 1)) ;;
 esac
+
+echo "▸ les bancs se rejouent sous la condition du runner (SIGPIPE ignoré)"
+cas_porte "un banc qui ne cède que sous SIGPIPE ignoré est VU" sigpipe.sh "•"
+ligne=$(printf '%s\n' "$SORTIE" | grep -m1 -F 'bancs/sigpipe.sh')
+case "$ligne" in
+  *"échec(s) sur 3"*)
+    printf '  ✓ la raison cite la ligne que le banc marque en échec\n'
+    JUSTES=$((JUSTES + 1)) ;;
+  *)
+    printf '  ✗ la raison ne cite pas la ligne d'"'"'échec du banc\n     %s\n' "$ligne"
+    FAUX=$((FAUX + 1)) ;;
+esac
+# Témoin du témoin : sans le trap, ce banc rend 3/3 et serait ✓. S'il passe au
+# vert ici, le contrôle a cessé de porter la condition du runner.
+if printf '%s\n' "$SORTIE" | grep -qE '^  ✓ .*bancs/sigpipe\.sh'; then
+  printf '  ✗ le banc SIGPIPE est vert : le trap du contrôle ne joue plus\n'
+  FAUX=$((FAUX + 1))
+else
+  printf '  ✓ il ne passe pas au vert : le trap joue bien\n'
+  JUSTES=$((JUSTES + 1))
+fi
 
 echo "▸ le verdict global"
 if printf '%s\n' "$SORTIE" | grep -q 'NON CONTRÔLÉE'; then

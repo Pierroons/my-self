@@ -162,10 +162,23 @@ while IFS=$'\t' read -r interprete banc drapeau motif; do
   fi
   # Le plafond ne concerne que PHP : c'est son `memory_limit = -1` en CLI qui
   # laisse une récursion manger la machine au lieu de nommer sa ligne.
+  # 🔑 **Les bancs se rejouent sous SIGPIPE IGNORÉ, parce que c'est la condition
+  # du runner** : la CI tourne dans un processus Node qui ignore SIGPIPE, et
+  # chaque enfant hérite de la disposition. Un banc dont un écrivain écrit dans
+  # un tube déjà fermé meurt en silence quand SIGPIPE tue, et écrit « Relais
+  # brisé » sur sa sortie d'erreur quand il est ignoré : il passe en local et
+  # rougit en CI. Mesuré le 08/12/2026 par la conv Recover sur
+  # `test_cle_amorcage.sh` — 70/70 sans le trap, « ❌ 3 échec(s) sur 70 » avec.
+  # Sa suggestion, et elle est juste : ce contrôle doit mesurer ce que la CI va
+  # faire, pas ce que ce poste-ci fait.
+  #
+  # ⚠️ Le trap est posé dans le SOUS-SHELL du banc, jamais au niveau du script :
+  # les tubes de ce script recevraient EPIPE au lieu d'être tués, et ses propres
+  # `grep -m1` écriraient des erreurs parasites dans les verdicts.
   if [ "$interprete" = bash ]; then
-    sortie=$(timeout 300 bash "$banc" 2>&1); rc_banc=$?
+    sortie=$(trap '' PIPE; timeout 300 bash "$banc" 2>&1); rc_banc=$?
   else
-    sortie=$(timeout 300 "$PHP" -d memory_limit="$PLAFOND" "$banc" 2>&1); rc_banc=$?
+    sortie=$(trap '' PIPE; timeout 300 "$PHP" -d memory_limit="$PLAFOND" "$banc" 2>&1); rc_banc=$?
   fi
   # 🔑 Chaque porte se rejoue avec SON drapeau. `-qx` exige la ligne entière là
   # où `-qE` cherche un motif : tout rejouer en `-qE` rendrait ce contrôle plus
@@ -209,7 +222,13 @@ while IFS=$'\t' read -r interprete banc drapeau motif; do
   # cas, et ses mots ressemblent à ceux d'une panne : seules les lignes qui ne
   # portent pas de marque de succès peuvent nommer une cause.
   if [ -z "$raison" ] && [ "$rc_banc" != 0 ]; then
-    raison=$(printf '%s\n' "$sortie" | grep -v -e '✓' -e '✅' \
+    # 🔑 Une ligne que le banc MARQUE en échec vaut mieux qu'un mot deviné : elle
+    # dit ce qui a cédé, là où le code de sortie ne dit que « quelque chose ».
+    # Suggestion de la conv Recover le 08/12/2026, après un rouge où « code de
+    # sortie 1, sans ligne d'échec lisible » était honnête mais s'arrêtait juste
+    # avant d'être utile — « ❌ 3 échec(s) sur 70 » nommait le défaut.
+    raison=$(printf '%s\n' "$sortie" | grep -m1 -E '(❌|✗|ÉCHEC|échec\(s\))' | cut -c1-60) || true
+    [ -n "$raison" ] || raison=$(printf '%s\n' "$sortie" | grep -v -e '✓' -e '✅' \
              | grep -m1 -E '(absent|introuvable|command not found|No such file|Uncaught|Fatal error|Parse error)' \
              | cut -c1-60) || true
     # Sans ligne d'échec lisible, le code de sortie est tout ce qu'on sait, et
@@ -224,6 +243,10 @@ while IFS=$'\t' read -r interprete banc drapeau motif; do
   fi
   if [ -n "$raison" ]; then
     printf '  • %-50s non contrôlée — %s\n' "$banc" "$raison"
+    # Les trois premières lignes marquées en échec, sous le verdict : le lecteur
+    # a le défaut sous les yeux au premier passage, sans rejouer le banc à la
+    # main — et la ligne de verdict reste d'une seule ligne, lisible en liste.
+    printf '%s\n' "$sortie" | grep -m3 -E '(❌|✗|ÉCHEC|échec\(s\))' | sed 's/^/       /' || true
     ABSENTS=$((ABSENTS + 1))
     continue
   fi
