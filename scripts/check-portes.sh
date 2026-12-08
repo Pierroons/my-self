@@ -201,10 +201,26 @@ while IFS=$'\t' read -r interprete banc drapeau motif; do
     126|127) raison="exécutable absent ou non exécutable (code $rc_banc)" ;;
     255)     raison="erreur fatale ou exception non interceptée (code 255)" ;;
   esac
+  # 🔑 La cause se cherche dans les lignes qui disent l'ÉCHEC, jamais dans toute
+  # la sortie. Le 08/12/2026, « absent » a été lu dans une ligne de SUCCÈS d'un
+  # banc — « ✅ fichier en place absent, shell ouvert » — et la raison affichée a
+  # envoyé le lecteur sur un prérequis manquant qui n'existait pas, masquant le
+  # vrai diagnostic pendant que la branche restait rouge. Un banc sain décrit ses
+  # cas, et ses mots ressemblent à ceux d'une panne : seules les lignes qui ne
+  # portent pas de marque de succès peuvent nommer une cause.
   if [ -z "$raison" ] && [ "$rc_banc" != 0 ]; then
-    raison=$(printf '%s\n' "$sortie" \
+    raison=$(printf '%s\n' "$sortie" | grep -v -e '✓' -e '✅' \
              | grep -m1 -E '(absent|introuvable|command not found|No such file|Uncaught|Fatal error|Parse error)' \
              | cut -c1-60) || true
+    # Sans ligne d'échec lisible, le code de sortie est tout ce qu'on sait, et
+    # c'est ce qui s'écrit : une raison inventée coûte plus cher qu'une raison
+    # vide. ⚠️ Ce défaut fait donc entrer dans « non contrôlée » tout banc qui
+    # sort non nul sans rendre son motif, là où il tombait avant dans « porte
+    # périmée ». C'est le fond de ce tri : un banc qui n'a pas conclu ne prouve
+    # rien sur son littéral. Les deux classes rougissent, seul le message change
+    # — et une porte vraiment périmée se voit encore, par un banc qui RÉUSSIT en
+    # rendant un autre total.
+    [ -n "$raison" ] || raison="code de sortie $rc_banc, sans ligne d'échec lisible"
   fi
   if [ -n "$raison" ]; then
     printf '  • %-50s non contrôlée — %s\n' "$banc" "$raison"
