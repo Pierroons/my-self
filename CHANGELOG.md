@@ -10,6 +10,65 @@ Ce changelog agrège les jalons transversaux du projet.
 
 ## [Non publié]
 
+### Le recopieur de journaux du panneau de veille distingue ses pannes, et n'écrit jamais en privilégié — 7 décembre 2026
+
+`admin_feed.sh` recopie le journal d'accès de nginx là où le panneau de veille de SelfJustice peut le
+lire. Ces journaux sont en `0640`, groupe `adm` : tant que le compte de PHP-FPM y appartenait, le script
+tournait sous lui. Le découpage des sites en identités séparées lui retire ce groupe — et sur un journal
+présent mais illisible, la fonction de copie sortait en `0` : le script rendait SUCCÈS, la copie se
+figeait, et le panneau affichait des accès périmés sans qu'une ligne le dise.
+
+- Le script admet root pour **lire**, à condition que `SELFJUSTICE_ADMIN_USER` nomme le compte qui
+  écrira : tout ce qui touche au répertoire des copies passe par `runuser` sous ce compte, nettoyage du
+  temporaire compris. Sans ce nom, il refuse de démarrer. Ce qui était interdit n'était pas root, c'était
+  une écriture privilégiée dans un répertoire que PHP peut modifier.
+- La bascule du temporaire vers la copie attend les deux statuts du tube. Elle avait lieu dans le même
+  shell que l'écriture : une source retirée entre la garde et la lecture — ce que la rotation fait au
+  journal tourné — remplaçait une copie bonne par du vide, et le code rendu désignait une autre cause.
+- Le statut de l'écriture se lit **avant** celui de la lecture. Un refus d'écriture tue le lecteur du
+  tube : au-delà de la capacité du tube — 64 Kio, quelques centaines de lignes de journal — `grep` prend
+  SIGPIPE et rend 141. Jugé en premier, ce 141 faisait rendre « la lecture du journal de nginx a
+  échoué » quand la panne était le répertoire des copies, soit l'inverse du diagnostic utile ; le même
+  refus sur un petit journal était correctement nommé.
+- `runuser` est cherché en `/usr/sbin` et `/sbin` quand son nom seul ne le trouve pas. Le `PATH` que cron
+  donne à une tâche de `/etc/cron.d/` qui n'en déclare pas est `/usr/bin:/bin`, root compris : la ligne
+  de cron documentée s'arrêtait sur un refus toutes les deux minutes.
+- Les états d'une source sont désormais distincts : absente, qui reste nominale ; présente et
+  inutilisable, `1`, qu'elle soit illisible, un lien symbolique ou autre chose qu'un fichier régulier ;
+  **aucune copie posée**, `2`, que les sources soient toutes indisponibles ou l'écriture refusée. Un
+  journal renommé rendait les deux sources absentes, cas nominal une fois chacun, et le panneau servait
+  sa dernière copie — figée, annoncée à jour. Une configuration qui empêche de commencer rend `3`, pour
+  ne pas se confondre avec une source inutilisable. Le `1` et le `2` reprennent le sens de
+  `tools/lib_journal.sh`, qui n'écrit rien et ne connaît donc pas la panne d'écriture.
+- Un tube nommé à la place du journal faisait attendre `grep` sans fin, et une instance s'ajoutait
+  toutes les deux minutes.
+- Le temporaire est **retiré avant d'être écrit**, et son nom porte le numéro du passage. Une
+  redirection suit un lien symbolique : un lien posé au nom du temporaire envoyait le journal dans le
+  fichier désigné — dont le mode s'élargissait — et la bascule installait ensuite ce lien comme copie,
+  si bien que le panneau lisait hors de son répertoire. C'est le seul nom que le script ouvre en
+  écriture. Avec un nom fixe, deux passages qui se croisent écrivaient le même fichier et publiaient un
+  mélange de leurs deux lectures.
+- `SELFJUSTICE_ADMIN_USER` doit nommer un compte non privilégié : un uid 0 passait toutes les gardes et
+  n'abaissait rien.
+- Un octet nul dans le journal — arrêt brutal, écriture tronquée — faisait traiter le fichier comme
+  binaire : `grep` n'émettait rien sur la sortie standard, et la copie publiée faisait zéro octet avec
+  le code `0`. Le filtre lit désormais en mode texte.
+- Le banc `self-right/selfjustice/tests/test_admin_feed.sh` passe de 3 à 31 cas et exige des codes
+  **exacts** : une sortie non nulle quelconque validait un refus. Il mesure l'identité apparente et les
+  arguments de chaque outil d'écriture, au lieu de compter les appels à `runuser`, et éprouve le lien
+  posé à la place de la copie, le corpus plus gros que le tube, l'octet nul, le jeton sans barre finale,
+  le journal vide, les deux sources absentes, le rafraîchissement d'une copie en place, l'écriture qui
+  meurt en cours et la lecture qui échoue après la garde.
+- Six cas de plus ferment des classes que rien ne mesurait : le répertoire des copies **absent**, et
+  son **mode**, qu'aucune assertion ne lisait ; un `umask` large hérité du planificateur ; le journal
+  **tourné** cassé seul, alors que le décor le faisait toujours identique à la source courante ; ce que
+  le script écrit sur ses **sorties**, qui partent au courrier de root sous cron ; les restes de
+  temporaire sur les cinq chemins d'échec et non sur deux ; un **second** jeton et des lignes autres que
+  `GET … 200`, pour qu'un filtre rétréci aux traits du corpus ne reste pas invisible.
+- La ligne de cron et le propriétaire de `/var/lib/selfjustice/admin/` se posent dans le même geste : le
+  compte de lancement décide du propriétaire des copies (`self-right/selfjustice/admin/README.md`,
+  `deploy/my-self/README.md`).
+
 ### La démo bi-self relance un flux d'événements que le serveur refuse — 2 décembre 2026
 
 Le journal en direct des pages de la démo passe par un flux d'événements. Un flux coupé en cours de
@@ -285,24 +344,6 @@ absent du manifeste et un porteur juste rendent la même couleur.
   la prose mesure le style, pas une propriété.
 
 `check-versions.sh` : 77 porteurs de 7 modules, 29 disent le statut.
-
-### SelfRecover-LUKS 0.6.3 — la clé d'amorçage se pose avec une espace, et rien ne la remplace sans l'avoir relue — 11 novembre 2026
-
-Correctif. `INSTALL.md` (§8b) et `install.sh` (réponse par défaut à « Fermer le shell d'amorçage ? ») posaient une
-**virgule** entre les options et la clé du dropbear d'amorçage : `command="…",no-X11-forwarding,ssh-ed25519 AAAA…`. Le
-type de clé y est lu comme une option, la ligne ne désigne plus aucune clé, et la machine reste injoignable au
-démarrage, ce qui ne se voit qu'au redémarrage. Mesuré au lecteur d'OpenSSH : la ligne à virgule est refusée, la même
-avec une espace est lue. Le contre-témoin d'`install.sh` comptait des motifs et la laissait passer. Signalé sur
-`INSTALL.md` en migrant trois machines, qui avaient été éditées à la main et n'étaient pas touchées ; le même défaut
-dans `install.sh` a été trouvé en le vérifiant.
-
-- **`cle-amorcage.sh`, neuf**, assemble la ligne (une espace devant une clé nue, une virgule devant des options déjà
-  présentes) et la relit : la forme d'abord, puis la lecture par `ssh-keygen` quand il est installé. `install.sh`
-  l'appelle et ne remplace le fichier que si la relecture passe ; le §8b le fait relancer avant la régénération.
-- **La vérification finale d'`install.sh` juge chaque pièce de l'image**, au lieu de se taire dès qu'une seule est
-  présente, et exige le script de secours quand dropbear est embarqué, comme le garde-fou post-update.
-- **`tests/test_cle_amorcage.sh`** : 25 cas, rouge sur 8 contre la 0.6.2 ; deux canaris replantent la virgule et une
-  relecture qui laisse tout passer.
 
 ### SelfRecover-Lite — le whitepaper est publié, avant tout code — 11 novembre 2026
 
@@ -1248,6 +1289,134 @@ ayant renoncé aux contrôles qui touchent au système.
 
 ---
 
+## [SelfRecover-LUKS v0.7.0] — 8 décembre 2026
+
+### SelfRecover-LUKS 0.7.0 — l'installateur finit le travail quand on le relance, et ne dit TERMINÉ que si tout est en place — 8 décembre 2026
+
+Version mineure : `install.sh` change de forme, et une machine déjà équipée se met à jour en le relançant.
+
+Jusqu'à la 0.6.3, une relance d'`install.sh` ajoutait un slot LUKS à chaque passage ; elle écrasait sans copie
+`authorized_keys`, `dropbear.conf`, le message d'amorçage, la ligne `IP=` et les pièces livrées ; elle se bloquait
+elle-même après un arrêt entre la pose du keyscript et l'écriture du marqueur ; et elle disait TERMINÉ, en code 0,
+sur un travail incomplet. Mettre à jour une machine demandait des gestes reconstitués à la main.
+
+- **Chaque étape se juge, puis se fait.** Relancé, `install.sh` ne fait que ce qui reste. `--verifier` liste ce qui
+  reste sans rien écrire (0 rien ne reste, 3 il reste). Le verdict rejuge chaque étape : TERMINÉ en 0, ou INCOMPLET
+  en 3 avec la liste ; une commande en échec sort en 1 et le dit. Un seul passage tourne à la fois.
+- **Aucun slot de trop.** La clé dérivée est éprouvée avant `luksAddKey` : si elle ouvre déjà, seul le marqueur de
+  format est assuré. Un slot ne s'ajoute que sur la réponse « mauvaise clé » de `cryptsetup` (code 2), et un slot
+  ajouté que le dérivateur de l'amorçage n'ouvre pas est retiré aussitôt. Une phrase vide, ou bordée d'un blanc, est
+  refusée à l'enrôlement ; le repli du keyscript et le script de secours lisent la frappe sans en ôter les blancs.
+- **Ce qui est local reste local.** Les paramètres de la pose sont relus (`$SKG/installe.conf`), la clé d'amorçage
+  aussi (`$SKG/cle-amorcage.pub`). Dans `authorized_keys`, la clé s'ajoute si elle manque et les autres lignes
+  restent ; dans `dropbear.conf`, seule `DROPBEAR_OPTIONS` est retouchée ; une ligne `IP=` existante est gardée ;
+  une ligne `crypttab` ou `fstab` du volume secondaire qui diffère est signalée, jamais réécrite. Une copie datée
+  n'est faite que pour un fichier qui change.
+- **Les pièces livrées suivent trois voies**, selon un manifeste écrit par la pose (`$SKG/installe.sha256` :
+  version, chemin, somme). Identique au dépôt : rien. Inchangée depuis la pose : copiée, puis remplacée. Retouchée
+  à la main : gardée, et l'installation reste INCOMPLÈTE (`PIECES_RETOUCHEES=remplacer` la remplace). Sur une
+  machine posée avant le manifeste, `pieces-avant-manifeste.sha256` porte la somme de chaque version publiée.
+- **Le keyscript n'est posé qu'après le slot et son marqueur**, et `format-slot.sh` ne refuse plus qu'un keyscript
+  actif dans `crypttab` sans marqueur : un keyscript orphelin se reprend. Ce qui peut arrêter l'installation — un
+  volume secondaire qui n'est pas LUKS, le choix du shell d'amorçage, un format incompatible — se juge avant le
+  premier geste irréversible. Une racine sans marqueur dont le keyscript actif rend l'autre format — une machine
+  équipée en `raw` avant le marqueur — est refusée avant tout geste : y ajouter un slot hex et poser le keyscript du
+  dépôt serait la migration du §15 sans le redémarrage qui la prouve.
+- **Chaque image d'amorçage, et la même que celle qu'on régénère.** Le noyau en marche et chaque image de `/boot`
+  dont le noyau a ses modules sont régénérés et jugés un par un (`-k <version>`), du plus récent au plus ancien,
+  après une copie de chaque image. Le contrôle déclarait absentes des pièces présentes (`grep -q` en bout de tube
+  sous `pipefail`), et vérifiait l'image du noyau en marche quand `update-initramfs -u` régénérait la plus récente.
+  Le port de dropbear et `IP=` se comparent entre l'image et le disque par leur contenu (`dropbear.conf`,
+  `initramfs.conf`, `conf.d/`), et chaque module de `modules`, avec ses arguments, doit être nommé dans l'image : une
+  horloge reculée laissait sinon l'ancien port dans l'image, même après un passage interrompu. Un fichier du disque que
+  l'image ne porte pas la périme aussi (un `conf.d/` ajouté), sauf `conf.d/root`, que `mkinitramfs` réécrit ; les
+  noms retenus sont ceux du filtre de `mkinitramfs`, qui suit la locale ; un fichier sous un dossier en lien se
+  compare par le lien que `copy_file` pose dans l'image, et un lien de l'image qui mène hors d'elle la périme. Une
+  ligne de `modules` dont les arguments portent une barre oblique inverse se juge à son nom. La ligne `IP=` que le
+  démarrage lirait doit être la même dans l'image et sur le disque : une `IP=` retirée du disque ne reste pas dans
+  l'image. Une image dont une
+  autre entrée a changé pendant le passage est régénérée, quelle que soit sa date, et une régénération ratée ne
+  compte pas pour faite, même quand `update-initramfs` a posé puis retiré son lien de sauvegarde.
+- **Le garde-fou post-update en dit plus**, et `install.sh` le consulte comme juge, sans qu'il écrive l'empreinte :
+  le contenu de chaque pièce embarquée est comparé au disque, l'`authorized_keys` embarqué est relu comme le serveur
+  SSH le lira, un keyscript à deux `--format` est refusé, et un autre crochet de déverrouillage présent dans l'image
+  est signalé. Le juge est le garde-fou du dépôt, avec ses outils : celui qu'une version antérieure a posé ignore le
+  mode juge, et `--verifier` lui faisait réécrire l'empreinte qui témoigne d'une altération de `/boot`. Une image
+  qu'il n'a pas pu comparer (elle ne s'extrait pas, un outil manque) est dite NON JUGÉE : l'installation reste
+  INCOMPLÈTE, sans régénérer une image que la régénération ne ferait pas juger. La clé du disque se compose comme
+  le crochet de `dropbear-initramfs` la compose (`authorized_keys`, sinon les `id_*.pub`) ; un `authorized_keys`
+  présent sans aucune clé est refusé, et le message nomme les deux sorties (sur un serveur, y remettre la clé ; sur
+  un poste, supprimer le fichier) ; seul un poste sans clé embarque un fichier vide concordant. Une image qui
+  embarque dropbear sans la clé du disque est refusée. Sans `SSH_PUBKEY`, une clé que l'image embarquerait arrête
+  l'installation avant tout geste, et un `authorized_keys` vide aussi : le parcours poste ne jugeait pas la première,
+  qu'aucun `command=` ne bornait, et le second faisait refuser chaque image. `dropbear-initramfs` se juge à son état
+  installé : retiré sans purge, `dpkg -s` le disait encore là, son crochet parti. Quand l'étape 6 crée
+  `authorized_keys`, l'installation dit que les clés des `id_*.pub` ne seront plus embarquées.
+  `cle-amorcage.sh` perd son verbe `borner`, qui n'avait plus d'appelant.
+- **Une sauvegarde d'en-tête périmée se voit à ses sels.** Chaque slot de la copie est comparé au disque par son
+  sel, en LUKS2 comme en LUKS1, et le refus nomme le slot changé, retiré ou ajouté. Mesuré sur `cryptsetup` 2.7.5 :
+  le compte des slots ne voit pas un changement de phrase, et le champ `Epoch` signale des changements sans danger
+  et n'existe pas en LUKS1. Le support d'une copie est refusé s'il est la partition d'amorçage, le disque du volume,
+  un descendant d'un volume chiffré de la machine (chaque volume que la crypttab ouvre, comparé par son nom noyau :
+  un volume LUKS sur LVM se reconnaît), ou un support que `findmnt` et `lsblk` ne rapportent à aucun disque. Un
+  disque `noauto` à sa propre phrase n'est pas un volume de la machine : clé `none` ou `-`, sans option qui apporte
+  une autre clé ou un en-tête détaché, ni fichier `<nom>.key` là où systemd la chercherait. Chaque boucle d'un
+  support se juge par ce qui la porte, fichier ou périphérique, sur un niveau ; un disque optique vaut un disque ; un
+  système de fichiers qui ne dit pas où sont ses données (overlay, eCryptfs, un pool ZFS, autofs, un FUSE local,
+  rclone compris) est refusé, un partage réseau accepté, comme les FUSE qui en sont un ou mènent à un appareil branché
+  (sshfs, glusterfs, s3fs, MTP, WebDAV) — sauf quand sa source désigne la machine même (`localhost`, `127.x`, `::1`,
+  son nom). Le volume secondaire a son propre contrôle
+  (`ENTETE_SAUVEGARDE_DONNEES`), jugé avant son premier slot. Après l'ajout d'un slot, une copie devenue périmée
+  laisse l'installation INCOMPLÈTE sans rien arrêter. `J_ACCEPTE_SANS_SAUVEGARDE=oui` s'inscrit au journal pour
+  chaque volume qui reçoit un slot sous lui.
+- **L'invite dit l'essai.** Après un refus, le keyscript lit `CRYPTTAB_TRIED` et précise que la phrase attendue est
+  la phrase Recover : `cryptsetup` n'écrit que « bad password or options? ». Une valeur qui n'est pas un entier de
+  quatre chiffres au plus, sans zéro en tête, donne l'invite simple.
+- **`verifie-slots.sh`, neuf**, dit si la phrase Recover ouvre aujourd'hui chaque volume enrôlé de la crypttab
+  (`--eprouve`) et quel secret ouvre quel slot (`--inventaire`), sans rien ouvrir ni écrire. Une phrase fausse doit
+  être refusée sur chaque volume ; un outil en échec rend « épreuve impossible », jamais « refusée ». Un volume
+  inscrit au marqueur qu'aucune ligne lisible de la crypttab ne désigne est nommé « non visité ». La table des formats est celle qui
+  accompagne l'outil : celle d'une version antérieure ne connaît pas ses verbes. TERMINÉ dit un slot prouvé le jour
+  de son enrôlement ; l'écran final renvoie à cet outil avant le redémarrage.
+- **`quorum-rnd/` (R&D, non activé)** trouve le script d'ajout de slot du module, efface la clé maîtresse à toute
+  sortie, sort en 1 sur un refus ou sur un essai à blanc dont la clé n'ouvre rien, et prend son label de
+  `LABEL_DERIVATION`. Ses trois limites sont écrites : aucun seuil k-sur-n, `keyguard.conf` lu tel quel, et un repli
+  SelfRecover qui dérive en brut et n'ouvre aucun slot posé par le module.
+- **Le profil Argon2id du disque** (t=3, m=64 Mio, p=4) est tenu par le vecteur de référence d'`INSTALL.md`, vu
+  rougir sur un t, un m ou un p changé dans le C puis dans le Python ; le banc compile le C depuis la source à chaque
+  passage, au lieu de reprendre un binaire déjà posé.
+- **Les textes.** `INSTALL.md` décrit la relance et `--verifier` ; son chemin manuel ne remplace plus un sel, un
+  fichier-clé, une adresse `IP=`, une clé d'amorçage ni le port de dropbear déjà en place — sans prendre pour un
+  port le « -p » d'un autre mot, d'un commentaire, de la commande forcée ou d'une option à valeur (`-Ip`), ni ramener
+  à 2222 un port en variable, en nom de service ou au bout d'un groupe d'options —, pose `cle-amorcage.sh` pour le garde-fou, et ses commandes de `rootdelay` se
+  rejouent sans le doubler. Le whitepaper dit le TPM étudié en
+  novembre 2026 et mis de côté.
+
+Bancs : `tests/test_installe_idempotent.sh` (neuf, 243 cas, sans root sur une racine factice), `test_verifie_slots.sh`
+(neuf, 22), `test_quorum_rnd.sh` (neuf, 12) ; `test_garde_fou_image_chargee.sh` 74, `test_format_slot.sh` 44,
+`test_cle_amorcage.sh` 70, `test_sauvegardes.sh` 71, `test_secours_sans_shell.sh` 31, `test_label_derivation.sh` 4.
+Leurs doublures suivent les paquets de Debian 13 : le crochet de `dropbear-initramfs` embarque toujours
+`authorized_keys` — composé des `id_*.pub` sans ce fichier, vide sans clé — et `dropbear.conf`, `mkinitramfs` copie
+`initramfs.conf`, `conf.d/` et le `conf.d` du paquet que `/etc` ne masque pas, au nom retenu par son filtre (en
+lien, par `copy_file`, ce qu'atteint un lien), réécrit `conf.d/root` et nomme les modules dans `conf/modules`, `update-initramfs` pose un lien de sauvegarde de l'image avant de générer, `dpkg -s` dit
+présent un paquet retiré sans purge, et `raspi-firmware` recopie l'image sans garder sa date. Chaque correctif a son cas
+vu rouge sur le code d'avant. La CI joue les trois bancs neufs à chaque envoi, avec cinq canaris : trois pour
+l'idempotence (un slot ajouté à chaque relance, TERMINÉ sur un travail incomplet, une pièce retouchée écrasée), un
+pour la contre-épreuve de `verifie-slots.sh`, un pour la clé maîtresse du quorum.
+
+**Limites.** La version n'est pas encore éprouvée sur une machine en service : la mise à jour se fait machine par
+machine, `install.sh --verifier` d'abord, la sauvegarde d'en-tête refaite avant. Qu'une copie soit hors du bâtiment
+reste un geste humain. `--verifier` ne montre pas l'avertissement du crochet concurrent, que seule une régénération
+affiche. Pour juger une image, `install.sh` l'extrait de `/boot` en root, y compris sous `--verifier` ; `cpio`
+refuse d'écrire à travers un lien, sans essai contre une archive forgée. Le message d'amorçage embarqué ne se
+compare qu'à sa date : un passage interrompu après sa réécriture, ou une régénération ratée, suivis d'une relance
+sous une horloge reculée, peuvent y laisser l'ancien texte. Un fichier de `conf.d/` présent dans l'image seule n'est
+jugé que par la ligne `IP=` qu'il laisserait : des crochets en écrivent (`zz-resume-auto`). ZFS est refusé comme
+support de copie : son pool ne se juge pas sans l'interroger. Une ligne `IP=` qui ne commence pas sa ligne
+(`MODULES=most; IP=…`) n'est lue d'aucun côté. Un paquet `dropbear-initramfs` à l'état `half-installed` compte pour
+installé : l'installation s'arrête alors plutôt que d'embarquer une clé sans la juger. Un
+commentaire en fin de ligne qui cite l'autre format rend le keyscript ambigu, et il est refusé.
+
 ## [SelfModerate v0.9.0] — 4 décembre 2026
 
 ### SelfModerate 0.9.0 — chaque peine se conteste, et en service la machine signale sans sanctionner — 4 décembre 2026
@@ -1352,6 +1521,26 @@ s'ajoutent, `ErasesArchives` et `TracesLostIndexes`. Le détail, la migration et
 
 Mesuré : 1 067 cas sur 14 suites (l'archive 121, la façade 189, la conformité du stockage 114) ; 24 canaris neufs,
 joués par la CI de `dev`.
+
+## [SelfRecover-LUKS v0.6.3] — 11 novembre 2026
+
+### SelfRecover-LUKS 0.6.3 — la clé d'amorçage se pose avec une espace, et rien ne la remplace sans l'avoir relue — 11 novembre 2026
+
+Correctif. `INSTALL.md` (§8b) et `install.sh` (réponse par défaut à « Fermer le shell d'amorçage ? ») posaient une
+**virgule** entre les options et la clé du dropbear d'amorçage : `command="…",no-X11-forwarding,ssh-ed25519 AAAA…`. Le
+type de clé y est lu comme une option, la ligne ne désigne plus aucune clé, et la machine reste injoignable au
+démarrage, ce qui ne se voit qu'au redémarrage. Mesuré au lecteur d'OpenSSH : la ligne à virgule est refusée, la même
+avec une espace est lue. Le contre-témoin d'`install.sh` comptait des motifs et la laissait passer. Signalé sur
+`INSTALL.md` en migrant trois machines, qui avaient été éditées à la main et n'étaient pas touchées ; le même défaut
+dans `install.sh` a été trouvé en le vérifiant.
+
+- **`cle-amorcage.sh`, neuf**, assemble la ligne (une espace devant une clé nue, une virgule devant des options déjà
+  présentes) et la relit : la forme d'abord, puis la lecture par `ssh-keygen` quand il est installé. `install.sh`
+  l'appelle et ne remplace le fichier que si la relecture passe ; le §8b le fait relancer avant la régénération.
+- **La vérification finale d'`install.sh` juge chaque pièce de l'image**, au lieu de se taire dès qu'une seule est
+  présente, et exige le script de secours quand dropbear est embarqué, comme le garde-fou post-update.
+- **`tests/test_cle_amorcage.sh`** : 25 cas, rouge sur 8 contre la 0.6.2 ; deux canaris replantent la virgule et une
+  relecture qui laisse tout passer.
 
 ## [SelfModerate v0.8.0] — 7 novembre 2026
 

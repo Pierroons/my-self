@@ -17,7 +17,7 @@
 set -e
 VER="${1:?version attendue}"
 INITRD="${2:-/boot/initrd.img-$VER}"
-# Les trois racines sont surchargeables par l'environnement, avec les chemins
+# Les racines sont surchargeables par l'environnement, avec les chemins
 # reels par defaut. Sans cela ce controle n'etait epprouvable que sur une machine
 # amorcable — c'est-a-dire nulle part, et c'est pourquoi il a pu viser la mauvaise
 # cible pendant des mois sans que personne le voie. Le banc tests/ s'en sert pour
@@ -25,6 +25,21 @@ INITRD="${2:-/boot/initrd.img-$VER}"
 SKG="${SKG:-/etc/selfkeyguard}"
 CRYPTTAB="${CRYPTTAB:-/etc/crypttab}"
 FW="${FW:-/boot/firmware}"
+AK="${AK:-/etc/dropbear/initramfs/authorized_keys}"
+ITC="${ITC:-/etc/initramfs-tools}"
+ITC_USR="${ITC_USR:-/usr/share/initramfs-tools}"
+# SELFRECOVER_GARDE_JUGE=oui : install.sh le consulte pour juger une image deja
+# produite. Le verdict est le meme, a deux differences : l'empreinte n'est pas
+# consignee, car un juge n'ecrit rien ; et un controle qui n'a pas pu se faire sort
+# en 3, car un juge qui n'a pas pu juger n'est pas d'accord. Le crochet, lui, sort
+# en 0 dans ce cas : faire echouer update-initramfs pour une capacite manquante
+# pousserait a desinstaller le crochet.
+# SELFRECOVER_JUGE_OUTILS=<rep> (mode juge seulement) : ou lire format-slot.sh et
+# cle-amorcage.sh. install.sh y met le depot : sur une machine pas encore mise a
+# jour, ceux de $SKG sont d'une version anterieure.
+JUGE="${SELFRECOVER_GARDE_JUGE:-non}"
+OUTILS="$SKG"
+if [ "$JUGE" = oui ] && [ -n "${SELFRECOVER_JUGE_OUTILS:-}" ]; then OUTILS="$SELFRECOVER_JUGE_OUTILS"; fi
 
 [ -f "$INITRD" ] || exit 0
 # Une ligne active, pas un commentaire : le controle de la crypttab embarquee
@@ -156,12 +171,103 @@ fi
 # — une borne raw sous un keyscript hex tronque la cle. Comparer les fichiers du
 # disque dirait vrai pendant que l'image dit autre chose. L'image chargee par
 # l'amorceur (Raspberry Pi), elle, n'est inventoriee que pour ses pieces.
+# La cle d'amorcage que le crochet de dropbear-initramfs (Debian 13, hooks/dropbear)
+# embarque : authorized_keys s'il existe, sinon les id_*.pub de son dossier, dans cet
+# ordre ; ni l'un ni l'autre, un fichier vide.
+ak_disque() {
+  if [ -e "$AK" ]; then cat "$AK"; return; fi
+  for _t in dsa rsa ecdsa ed25519; do
+    if [ -e "${AK%/*}/id_${_t}.pub" ]; then cat "${AK%/*}/id_${_t}.pub"; fi
+  done
+}
+# conf_concorde <chemin dans l'image> <fichier du disque> [exige] : un fichier que l'image
+# copie tel quel ; different, l'image est perimee. Avec « exige », le fichier du disque
+# que l'image ne porte pas la perime aussi : son copieur le copie a chaque generation.
+# Quand le fichier, ou un dossier au-dessus de lui, est un lien, copy_file pose dans
+# l'image un lien relatif vers la copie du fichier vise : il se trouve comme un fichier,
+# et cmp le suit. Un lien qui mene hors de l'arbre extrait, copy_file n'en pose pas : le
+# suivre comparerait le disque a lui-meme, et il pendrait au demarrage. Absent du
+# disque, rien a comparer.
+conf_concorde() {
+  [ -f "$2" ] || return 0
+  _img=$(find "$TMP" -path "*/$1" \( -type f -o -type l \) 2>/dev/null | head -1)
+  if [ -z "$_img" ]; then
+    if [ "${3:-}" = exige ]; then PERIMEES="$PERIMEES ${1##*/}(absent-de-l-image)"; fi
+    return 0
+  fi
+  if hors_image "$_img"; then PERIMEES="$PERIMEES ${1##*/}(lien-hors-image)"; return 0; fi
+  [ -r "$2" ] || return 0
+  cmp -s "$_img" "$2" || PERIMEES="$PERIMEES ${1##*/}"
+}
+
+# derniere_ip : lit sur son entree une liste de fichiers, un par ligne, et rend la valeur
+# de la derniere ligne IP= (export compris) de ces fichiers lus dans l'ordre, telle
+# qu'ecrite ; vide s'il n'y en a pas.
+derniere_ip() {
+  awk '{ f = $0
+         while ((getline l < f) > 0)
+           if (l ~ /^[ \t]*(export[ \t]+)?IP=/) { v = l; sub(/^[ \t]*(export[ \t]+)?IP=/, "", v); sub(/[ \t]+$/, "", v) }
+         close(f) }
+       END { print v }'
+}
+# nom_retenu <nom> : les noms de conf.d que maybe_add_conf (mkinitramfs) copie, par le
+# meme filtre — le sien suit la locale ([[:alnum:]] retient « réseau » sous UTF-8), et
+# ce crochet tourne dans l'environnement d'update-initramfs, donc sous la meme. root
+# est ecarte : mkinitramfs reecrit conf/conf.d/root en « ROOT=${ROOT} » des qu'un fichier
+# de configuration pose ROOT, et sa copie ne dit rien du fichier du disque.
+nom_retenu() {
+  [ "$1" != root ] || return 1
+  printf '%s\n' "$1" | grep '^[[:alnum:]][[:alnum:]\._-]*$' | grep -qv '\.dpkg-.*$'
+}
+# hors_image <chemin> : vrai pour un lien de l'arbre extrait qui mene hors de lui.
+hors_image() {
+  [ -L "$1" ] || return 1
+  case "$(readlink -f "$1" 2>/dev/null)" in "$RACINE_IMAGE"/*) return 1 ;; esac
+}
+# conf_d_image : les fichiers de conf/conf.d de l'image, dans l'ordre ou init les lit
+# (tous, ceux des crochets compris), root ecarte ; un lien hors de l'image n'est pas lu
+# (liens_hors_image le nomme).
+conf_d_image() {
+  _d=$(find "$TMP" -path '*/conf/conf.d' -type d 2>/dev/null | head -1)
+  [ -n "$_d" ] || return 0
+  for _f in $(cd "$_d" && LC_ALL=C ls); do
+    [ "$_f" != root ] || continue
+    hors_image "$_d/$_f" || printf '%s\n' "$_d/$_f"
+  done
+}
+# liens_hors_image : les fichiers de conf/ de l'image (initramfs.conf, conf.d/*) en lien
+# hors de l'arbre extrait, chacun sous la forme « nom(lien-hors-image) ».
+liens_hors_image() {
+  _d=$(find "$TMP" -path '*/conf/conf.d' -type d 2>/dev/null | head -1)
+  for _f in $(find "$TMP" -path '*/conf/initramfs.conf' 2>/dev/null) ${_d:+"$_d"/*}; do
+    if hors_image "$_f"; then printf ' %s(lien-hors-image)' "${_f##*/}"; fi
+  done
+}
+# conf_d_disque : ceux que mkinitramfs y copie, dans le meme ordre. Sous set -e, un ls
+# en echec (un conf.d absent) arreterait le groupe avant l'autre : chacun a son || true.
+conf_d_disque() {
+  for _f in $( { ls "$ITC_USR/conf.d" 2>/dev/null || true; ls "$ITC/conf.d" 2>/dev/null || true; } | LC_ALL=C sort -u); do
+    nom_retenu "$_f" || continue
+    if [ -f "$ITC/conf.d/$_f" ]; then printf '%s\n' "$ITC/conf.d/$_f"
+    elif [ -f "$ITC_USR/conf.d/$_f" ]; then printf '%s\n' "$ITC_USR/conf.d/$_f"; fi
+  done
+}
+
 SEL_ECART=""
 SEL_SAUTE=""
 BORNE_ECART=""
 BORNE_SAUTE=""
 NOMS_ECART=""
 CT_ECART=""
+PERIMEES=""
+AK_ECART=""
+AK_VIDE=""
+AK_SAUTE=""
+KS_AMBIGU=""
+# Un crochet de deverrouillage qui n'est pas celui du module (clevis, yubikey, mandos,
+# tpm2) repond a la meme invite : il coute des essais avant que la phrase Recover ne
+# soit demandee. Signale, sans bloquer : c'est un choix possible de l'operateur.
+CONCURRENT=$(lsinitramfs "$INITRD" 2>/dev/null | grep -E '(^|/)(clevis|ykluks|mandos)([-./]|$)|tpm2-initramfs' | head -n 3 || true)
 if ! command -v unmkinitramfs >/dev/null 2>&1; then
   SEL_SAUTE="unmkinitramfs absent (paquet initramfs-tools-bin)"
   BORNE_SAUTE="$SEL_SAUTE"
@@ -171,6 +277,7 @@ else
     SEL_SAUTE="repertoire temporaire indisponible"
     BORNE_SAUTE="$SEL_SAUTE"
   else
+    RACINE_IMAGE=$(readlink -f "$TMP")
     if ! unmkinitramfs "$INITRD" "$TMP" >/dev/null 2>&1; then
       SEL_SAUTE="extraction de l'image impossible"
       BORNE_SAUTE="$SEL_SAUTE"
@@ -201,6 +308,102 @@ else
         [ "$A" = "$B" ] || SEL_ECART="oui"
       fi
 
+      # Chaque piece embarquee doit etre CELLE DU DISQUE. Les dates ne le disent pas
+      # (une horloge reculee, un chmod seul) : le contenu, si. Juste apres une
+      # generation, un ecart trahit le hook ; a la relance d'install.sh, il dit une
+      # image a regenerer.
+      for _p in selfrecover_derive_c selfrecover-keyscript.sh selfrecover-secours.sh; do
+        _img=$(find "$TMP" -path "*/etc/selfkeyguard/$_p" -type f 2>/dev/null | head -1)
+        [ -n "$_img" ] && [ -r "$SKG/$_p" ] || continue
+        cmp -s "$_img" "$SKG/$_p" || PERIMEES="$PERIMEES $_p"
+      done
+      # La cle d'amorcage embarquee : dropbear-initramfs la copie sous un nom de
+      # dossier tire au hasard, elle se trouve donc par son nom. Elle doit etre celle
+      # que le crochet compose depuis le disque (ak_disque), et lisible comme le
+      # serveur SSH la lira : illisible, la machine serait injoignable au demarrage.
+      # Un authorized_keys PRESENT sans aucune cle — vide ou tout en commentaires — :
+      # personne n'entrerait. Un serveur serait injoignable ; un poste s'ouvre au
+      # clavier, et ce fichier vide est a retirer. Le garde-fou ne sait pas lequel des
+      # deux il juge : il refuse, et le message nomme les deux sorties. Seul un poste
+      # sans fichier ni id_*.pub embarque un fichier vide qu'il n'y a pas a relire.
+      AK_IMAGE=$(find "$TMP" -name authorized_keys -type f 2>/dev/null | head -1)
+      if [ -n "$AK_IMAGE" ]; then
+        if ! ak_disque | cmp -s "$AK_IMAGE" -; then
+          PERIMEES="$PERIMEES authorized_keys"
+        elif [ -e "$AK" ] && ! grep -q '^[[:space:]]*[^#[:space:]]' "$AK_IMAGE"; then
+          AK_VIDE="oui"
+        elif grep -q '^[[:space:]]*[^#[:space:]]' "$AK_IMAGE"; then
+          if [ ! -r "$OUTILS/cle-amorcage.sh" ]; then
+            AK_SAUTE="$OUTILS/cle-amorcage.sh absent"
+          elif ! bash "$OUTILS/cle-amorcage.sh" verifier "$AK_IMAGE" >/dev/null 2>&1; then
+            AK_ECART="oui"
+          fi
+        fi
+      elif [ -n "$(find "$TMP" -path '*/sbin/dropbear' 2>/dev/null | head -1)" ] \
+           && ak_disque | grep -q '^[[:space:]]*[^#[:space:]]'; then
+        PERIMEES="$PERIMEES authorized_keys(absente-de-l-image)"
+      fi
+
+      # Le port de dropbear et la ligne IP= vivent dans des fichiers que l'image copie
+      # tels quels : etc/dropbear/dropbear.conf (le crochet de dropbear-initramfs),
+      # conf/initramfs.conf et conf/conf.d/* (mkinitramfs). Compares par leur contenu,
+      # ils ne dependent d'aucune date : une image d'avant un changement de port reste
+      # a regenerer, quelle que soit l'horloge. Un fichier du disque que l'image ne
+      # porte pas est exige : une IP= posee dans un conf.d neuf n'y serait pas. Il ne
+      # l'est que si l'extraction a rendu l'arbre de l'image (le sel y est trouve), et
+      # dropbear.conf seulement dans une image qui embarque dropbear : le paquet retire,
+      # son fichier de configuration reste sur le disque. Un fichier de l'image seule
+      # n'est pas juge : les crochets en ecrivent (zz-resume-auto), sans qu'on puisse
+      # les distinguer d'un fichier retire du disque.
+      EXIGE=""; EXIGE_DB=""
+      if [ -n "$SEL_IMAGE" ]; then
+        EXIGE=exige
+        [ -z "$(find "$TMP" -path '*/sbin/dropbear' 2>/dev/null | head -1)" ] || EXIGE_DB=exige
+      fi
+      conf_concorde etc/dropbear/dropbear.conf "${AK%/*}/dropbear.conf" "$EXIGE_DB"
+      conf_concorde conf/initramfs.conf "$ITC/initramfs.conf" "$EXIGE"
+      for _f in "$ITC"/conf.d/*; do
+        [ -f "$_f" ] || continue
+        nom_retenu "${_f##*/}" || continue
+        conf_concorde "conf/conf.d/${_f##*/}" "$_f" "$EXIGE"
+      done
+      # Les modules de $ITC/modules : mkinitramfs les ajoute un a un (force_load), et
+      # ecrit dans conf/modules chacun avec ses arguments (« echo "$module $args" »). Un
+      # module du disque que l'image ne nomme pas, ou avec d'autres arguments, n'y est
+      # pas tel quel : celui de la carte reseau manque, et dropbear reste muet. Lus comme
+      # add_modules_from_file les lit — chaque ligne qui ne commence pas par #, son
+      # premier mot, puis le reste, blancs (espace, tabulation) retires aux bords. L'echo de
+      # force_load interprete les barres obliques inverses (\t, \\) : une ligne qui en porte
+      # se juge a son seul nom. L'image en nomme d'autres (modules.d, crochets) : seuls
+      # ceux du disque sont exiges.
+      if [ -n "$EXIGE" ] && [ -r "$ITC/modules" ]; then
+        _mod=$(find "$TMP" -path '*/conf/modules' -type f 2>/dev/null | head -1)
+        _manque=$(awk -v img="${_mod:-/dev/null}" '
+          function ligne(t,   m) {
+            sub(/^[ \t]+/, "", t); sub(/[ \t]+$/, "", t)
+            m = t; sub(/[ \t].*$/, "", m); t = substr(t, length(m) + 1); sub(/^[ \t]+/, "", t)
+            return (t == "") ? m : m " " t
+          }
+          BEGIN { while ((getline l < img) > 0) { k = ligne(l); vu[k] = 1; split(k, w, " "); nom[w[1]] = 1 } }
+          /^[^#]/ { k = ligne($0); if (k == "") next; split(k, w, " ")
+                    if (index(k, "\\") ? !(w[1] in nom) : !(k in vu)) printf " %s", w[1] }' "$ITC/modules")
+        [ -z "$_manque" ] || PERIMEES="$PERIMEES modules(${_manque# })"
+      fi
+      # La ligne IP= que le demarrage lit : la derniere de conf/initramfs.conf puis de
+      # conf/conf.d/* (init les lit dans cet ordre). Un fichier de l'image seule n'est
+      # pas juge un a un — des crochets en ecrivent (zz-resume-auto) — mais l'IP= qu'il
+      # laisserait, si : une IP= retiree du disque resterait sinon dans l'image. Cote
+      # disque, les memes fichiers que mkinitramfs copie : initramfs.conf, puis conf.d
+      # de $ITC_USR que $ITC ne masque pas et conf.d de $ITC, au nom retenu ; root n'est
+      # lu d'aucun cote, mkinitramfs le reecrit.
+      if [ -n "$EXIGE" ]; then
+        PERIMEES="$PERIMEES$(liens_hors_image)"
+        _ip_img=$( { find "$TMP" -path '*/conf/initramfs.conf' -type f 2>/dev/null | head -1; conf_d_image; } | derniere_ip)
+        _ip_dsq=$( { printf '%s\n' "$ITC/initramfs.conf"; conf_d_disque; } | derniere_ip)
+        [ "$_ip_img" = "$_ip_dsq" ] \
+          || PERIMEES="$PERIMEES IP=(image:${_ip_img:-aucune},disque:${_ip_dsq:-aucune})"
+      fi
+
       # Chaque ligne a keyscript SelfRecover de l'image, jugee avec le keyscript
       # qu'elle designe : c'est lui qui tournera. format-slot.sh tient la longueur
       # de cle de chaque format.
@@ -218,8 +421,8 @@ else
         # volume. cryptsetup-initramfs ecarte en effet une entree dont une option est
         # invalide — keyfile-size=0 ou vide, keyscript non executable.
         CT_ECART="oui"
-      elif [ ! -r "$SKG/format-slot.sh" ]; then
-        BORNE_SAUTE="$SKG/format-slot.sh absent"
+      elif [ ! -r "$OUTILS/format-slot.sh" ]; then
+        BORNE_SAUTE="$OUTILS/format-slot.sh absent"
       else
         _IFS=$IFS; IFS='
 '
@@ -231,13 +434,19 @@ else
             continue
           fi
           _RC=0
-          BORNE_DIT=$(bash "$SKG/format-slot.sh" borne "$_nom" "$KS_IMAGE" "$CT_IMAGE" 2>&1) || _RC=$?
+          BORNE_DIT=$(bash "$OUTILS/format-slot.sh" borne "$_nom" "$KS_IMAGE" "$CT_IMAGE" 2>&1) || _RC=$?
           case "$_RC" in
             0|3) ;;
             1) BORNE_ECART="$BORNE_ECART
   $(printf '%s\n' "$BORNE_DIT" | head -n 1)"
                NOMS_ECART="$NOMS_ECART $_nom" ;;
-            *) BORNE_SAUTE="$_nom : format-slot.sh a rendu $_RC" ;;
+            *) case "$BORNE_DIT" in
+                 # Deux --format hors commentaires : la cle presentee au demarrage
+                 # est indeterminee. C'est un defaut du keyscript, pas une capacite
+                 # manquante du controle.
+                 *"deux formats"*) KS_AMBIGU="$KS_AMBIGU $_nom" ;;
+                 *) BORNE_SAUTE="$_nom : format-slot.sh a rendu $_RC" ;;
+               esac ;;
           esac
         done
         IFS=$_IFS
@@ -247,8 +456,13 @@ else
   fi
 fi
 
+if [ -n "$CONCURRENT" ]; then
+  printf '\n  ATTENTION SelfRecover-LUKS : un autre crochet de deverrouillage est dans l image\n  (%s).\n  Il repond a la meme invite : chaque essai qu il consomme passe avant la phrase Recover.\n' \
+    "$(printf '%s' "$CONCURRENT" | tr '\n' ' ')" >&2
+fi
+
 if [ -n "$MANQUE" ] || [ -n "$SEL_ECART" ] || [ -n "$ALERTE_CHARGEE" ] || [ -n "$BORNE_ECART" ] \
-   || [ -n "$CT_ECART" ]; then
+   || [ -n "$CT_ECART" ] || [ -n "$PERIMEES" ] || [ -n "$AK_ECART" ] || [ -n "$AK_VIDE" ] || [ -n "$KS_AMBIGU" ]; then
   cat >&2 <<MSG
 
   ############################################################
@@ -263,6 +477,10 @@ MSG
   [ -n "$SEL_ECART" ] && printf '\n  Le sel embarque DIFFERE de %s/selfrecover_salt.\n  La derivation ne reproduira pas la cle du slot.\n' "$SKG" >&2
   [ -n "$CT_ECART" ] && printf '\n  La crypttab embarquee ne porte AUCUNE ligne a keyscript SelfRecover, alors que\n  %s en porte une. cryptsetup-initramfs ecarte une entree a option invalide :\n  relire cette ligne (keyfile-size, keyscript executable). Le module ne prend en\n  charge le keyscript que sur la racine.\n' "$CRYPTTAB" >&2
   [ -n "$BORNE_ECART" ] && printf '\n  BORNE keyfile-size de la crypttab embarquee :%s\n' "$BORNE_ECART" >&2
+  [ -n "$PERIMEES" ] && printf '\n  Pieces embarquees DIFFERENTES de celles du disque :%s\n  L image ne porte pas ce que le disque porte : elle est a regenerer.\n' "$PERIMEES" >&2
+  [ -n "$KS_AMBIGU" ] && printf '\n  Le keyscript embarque pour%s porte deux formats (hex et raw) hors commentaires :\n  la cle qu il presente au demarrage est indeterminee. Reposer celui du depot (install.sh).\n' "$KS_AMBIGU" >&2
+  [ -n "$AK_VIDE" ] && printf '\n  %s est present mais ne porte AUCUNE CLE : personne n entrerait par SSH au demarrage.\n  Un serveur : y remettre la cle d amorcage. Un poste qui s ouvre au clavier : supprimer ce fichier vide.\n' "$AK" >&2
+  [ -n "$AK_ECART" ] && printf '\n  La cle d amorcage embarquee (authorized_keys) est ILLISIBLE pour le serveur SSH :\n  la machine serait injoignable au demarrage. Verifier : bash %s/cle-amorcage.sh verifier %s\n' "$SKG" "$AK" >&2
   for _nom in $NOMS_ECART; do
     printf "  Corriger : bash '%s/format-slot.sh' borne '%s' '%s/selfrecover-keyscript.sh' '%s' --ecrire\n" \
       "$SKG" "$_nom" "$SKG" "$CRYPTTAB" >&2
@@ -303,7 +521,7 @@ else
   CIBLE="image chargee par l amorceur verifiee et concordante : $CHARGEE"
 fi
 
-if [ -n "$SEL_SAUTE" ] || [ -n "$BORNE_SAUTE" ]; then
+if [ -n "$SEL_SAUTE" ] || [ -n "$BORNE_SAUTE" ] || [ -n "$AK_SAUTE" ]; then
   # Pas d'exit 1 : une capacite manquante n'est pas une image cassee, et faire
   # echouer update-initramfs pousserait a desinstaller le hook. Mais la sortie
   # part sur stderr et ne dit pas "complet" — elle nomme ce qui reste a etablir.
@@ -314,6 +532,9 @@ if [ -n "$SEL_SAUTE" ] || [ -n "$BORNE_SAUTE" ]; then
          "$SEL_SAUTE" >&2
   [ -n "$BORNE_SAUTE" ] && printf '  BORNE NON VERIFIEE : %s. L accord de la borne keyfile-size et du keyscript reste a etablir.\n' \
          "$BORNE_SAUTE" >&2
+  [ -n "$AK_SAUTE" ] && printf '  CLE D AMORCAGE NON VERIFIEE : %s. La lecture de l authorized_keys embarque par le serveur SSH reste a etablir.\n' \
+         "$AK_SAUTE" >&2
+  [ "$JUGE" = oui ] && exit 3
 else
   echo "SelfRecover-LUKS : initramfs $VER complet (${PRESENTES#, })."
   echo "  $CIBLE"
@@ -338,7 +559,9 @@ fi
 # L'ecriture est la derniere chose que fait ce script : consigner une empreinte
 # avant d'avoir verifie les pieces reviendrait a certifier une image cassee.
 EMPREINTES="${SKG}/initramfs.sha256"
-if [ -d "$SKG" ] && [ -r "$INITRD" ]; then
+if [ "$JUGE" = oui ]; then
+  :   # consulte comme juge : rien ne s'ecrit
+elif [ -d "$SKG" ] && [ -r "$INITRD" ]; then
   SOMME=$(sha256sum < "$INITRD" | cut -d' ' -f1)
   TMP="${EMPREINTES}.nouveau"
   # Les autres versions de noyau sont conservees : une machine porte souvent

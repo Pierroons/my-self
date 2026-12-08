@@ -18,16 +18,26 @@
 #       appelé par setup-add-selfrecover-slot.sh, une fois le slot PROUVÉ ouvrant ;
 #       remplace la ligne de ce volume, garde les autres.
 #
-#   verifier <volume-racine> <keyscript-à-poser> [répertoire-selfkeyguard]
+#   verifier <volume-racine> <keyscript-à-poser> [répertoire-selfkeyguard] [crypttab]
 #       appelé par install.sh avant de poser le keyscript. Refuse :
 #         - un keyscript dont le format enrôlé pour ce volume n'est pas celui qu'il produit ;
-#         - un keyscript déjà en place sans marqueur pour ce volume — le format réel
-#           est alors inconnu, et deviner est le seul geste interdit ici ;
-#         - un marqueur ou un keyscript illisible.
-#       Accepte une installation neuve : ni keyscript en place, ni marqueur.
+#         - un keyscript ACTIF (nommé par une ligne de la crypttab) sans marqueur pour ce
+#           volume — le format réel est alors inconnu, et deviner est le seul geste
+#           interdit ici ;
+#         - un marqueur, un keyscript ou une crypttab illisible.
+#       Accepte une installation neuve (ni keyscript en place, ni marqueur), et un
+#       keyscript orphelin — posé, mais qu'aucune ligne de la crypttab ne nomme : le
+#       démarrage ne l'appelle pas, une installation interrompue le reprend.
 #
-#   taille <keyscript>
-#       la longueur de la clé que ce keyscript présente à cryptsetup : 64 en hex, 32 en raw.
+#   taille <keyscript|hex|raw>
+#       la longueur de la clé que ce keyscript, ou ce format, présente à cryptsetup : 64 en
+#       hex, 32 en raw.
+#
+#   format <keyscript>
+#       le format que ce keyscript produit (hex ou raw), lu comme verifier le lit.
+#
+#   enrole <volume> [répertoire-selfkeyguard]
+#       le format inscrit au marqueur pour ce volume ; rien et la sortie 3 s'il n'y est pas.
 #
 #   borne <nom-crypttab> <keyscript> [crypttab] [--ecrire]
 #       l'option keyfile-size= de la ligne <nom> est-elle cette longueur ? cryptsetup lit
@@ -43,15 +53,19 @@
 # Un garde-fou distingue ainsi une borne fausse d'une borne qu'il n'a pas pu lire.
 set -uo pipefail
 
-# cryptsetup vit dans /sbin, absent du PATH d'un shell non interactif.
-export PATH="/usr/sbin:/sbin:$PATH"
+# cryptsetup vit dans /sbin, absent du PATH d'un shell non interactif. Ajouté en
+# TÊTE, comme dans install.sh ; un banc nomme ses doublures par SELFRECOVER_OUTILS.
+export PATH="${SELFRECOVER_OUTILS:+$SELFRECOVER_OUTILS:}/usr/sbin:/sbin:$PATH"
 
 refus() { printf '❌ %s\n' "$*" >&2; exit 1; }
+[ -z "${SELFRECOVER_OUTILS:-}" ] || [ "$(id -u)" != 0 ] || refus "SELFRECOVER_OUTILS est une variable de banc : refusée en root."
 injugeable() { printf '❔ %s\n' "$*" >&2; exit 4; }
 usage() {
   echo "usage : $0 inscrire <volume> <hex|raw> [répertoire-selfkeyguard]" >&2
-  echo "        $0 verifier <volume-racine> <keyscript-à-poser> [répertoire-selfkeyguard]" >&2
-  echo "        $0 taille <keyscript>" >&2
+  echo "        $0 verifier <volume-racine> <keyscript-à-poser> [répertoire-selfkeyguard] [crypttab]" >&2
+  echo "        $0 taille <keyscript|hex|raw>" >&2
+  echo "        $0 format <keyscript>" >&2
+  echo "        $0 enrole <volume> [répertoire-selfkeyguard]" >&2
   echo "        $0 borne <nom-crypttab> <keyscript> [crypttab] [--ecrire]" >&2
   exit 2
 }
@@ -63,11 +77,15 @@ uuid_de() {
   printf '%s' "$u"
 }
 
-# Le dernier `--format` du fichier est celui de la ligne exécutée : les
-# commentaires le citent avant elle.
+# Le format que produit un keyscript : ses --format hors commentaires. Deux formats
+# différents rendent « ambigu » : jugé sur le dernier, un keyscript dont une ligne
+# exécutée produit raw et une autre hex passait en silence.
 format_de() {
-  grep -oE -- '--format[= ](hex|raw)' "$1" | tail -n1 | sed -E 's/^--format[= ]//'
+  local f
+  f="$(grep -v '^[[:space:]]*#' "$1" | grep -oE -- '--format[= ](hex|raw)' | sed -E 's/^--format[= ]//' | sort -u)"
+  if [ "$(printf '%s\n' "$f" | grep -c .)" -gt 1 ]; then printf 'ambigu'; else printf '%s' "$f"; fi
 }
+AMBIGU="porte deux formats (hex et raw) hors commentaires : impossible de dire lequel il produit."
 
 # 32 octets : la longueur par défaut de selfrecover_derive.c, que le keyscript ne
 # change pas ; l'hexadécimal en écrit deux caractères par octet.
@@ -102,9 +120,19 @@ case "$VERBE" in
     [ -d "$SKG" ] || refus "$SKG absent — marqueur non écrit."
     UUID="$(uuid_de "$VOLUME")" || exit 1
     MARQUEUR="$SKG/format-slot"
-    NOUVEAU="$SKG/.format-slot.nouveau"
+    [ -w "$SKG" ] || refus "écriture impossible dans $SKG."
+    # Lu, complété puis renommé sous verrou : deux inscriptions simultanées, sans lui,
+    # se partageaient un nom d'attente et chacune effaçait la ligne de l'autre.
+    # À root seul (0600) : lisible par un autre compte, un `flock` posé par lui suffisait
+    # à bloquer l'inscription sans fin. Et l'attente se borne.
+    VERROU="$SKG/.format-slot.verrou"
+    if [ ! -e "$VERROU" ]; then ( umask 077; : > "$VERROU" ) || refus "verrou impossible dans $SKG."; fi
+    chmod 0600 "$VERROU" 2>/dev/null || true
+    exec 8< "$VERROU" || refus "verrou impossible dans $SKG."
+    flock -w 30 8 || refus "le verrou du marqueur ($VERROU) est tenu depuis 30 s : marqueur non écrit."
     # Écrit à côté puis renommé : un marqueur tronqué par une coupure laisserait un
     # format faux, et c'est lui qu'install.sh croirait.
+    NOUVEAU="$(mktemp "$SKG/.format-slot.XXXXXX")" || refus "écriture impossible dans $SKG."
     {
       [ -f "$MARQUEUR" ] && awk -v u="$UUID" '$1 != u' "$MARQUEUR"
       printf '%s %s\n' "$UUID" "$FORMAT"
@@ -116,9 +144,10 @@ case "$VERBE" in
 
   verifier)
     [ $# -ge 2 ] || usage
-    VOLUME="$1"; KEYSCRIPT="$2"; SKG="${3:-/etc/selfkeyguard}"
+    VOLUME="$1"; KEYSCRIPT="$2"; SKG="${3:-/etc/selfkeyguard}"; CRYPTTAB="${4:-/etc/crypttab}"
     [ -r "$KEYSCRIPT" ] || refus "keyscript à poser introuvable : $KEYSCRIPT"
     LIVRE="$(format_de "$KEYSCRIPT")"
+    [ "$LIVRE" != ambigu ] || refus "le keyscript $KEYSCRIPT $AMBIGU"
     [ -n "$LIVRE" ] || refus "le keyscript $KEYSCRIPT ne dit pas quel format il produit (aucun --format hex|raw)."
     UUID="$(uuid_de "$VOLUME")" || exit 1
     MARQUEUR="$SKG/format-slot"
@@ -127,8 +156,15 @@ case "$VERBE" in
 
     if [ -z "$ENROLE" ]; then
       if [ -e "$SKG/selfrecover-keyscript.sh" ]; then
+        [ -r "$CRYPTTAB" ] || refus "un keyscript est en place, et $CRYPTTAB est illisible : impossible de savoir
+   si le démarrage l'appelle."
+        # La forme que lit le garde-fou post-update : une ligne active, pas un commentaire.
+        if ! grep -q '^[[:space:]]*[^#[:space:]].*keyscript=[^,]*selfrecover-keyscript' "$CRYPTTAB"; then
+          echo "✅ keyscript orphelin sur $VOLUME : posé, mais aucune ligne de $CRYPTTAB ne le nomme — il se remplace."
+          exit 0
+        fi
         EN_PLACE="$(format_de "$SKG/selfrecover-keyscript.sh")"
-        refus "un keyscript est déjà en place (il produit : ${EN_PLACE:-format inconnu}), mais le format
+        refus "un keyscript est déjà actif (il produit : ${EN_PLACE:-format inconnu}), mais le format
    enrôlé pour $VOLUME ($UUID) n'est écrit nulle part. Poser un keyscript $LIVRE
    sans le savoir peut rendre la machine inamorçable.
    Établis le format qui OUVRE le volume (INSTALL.md §6, par --test-passphrase avec
@@ -149,9 +185,32 @@ case "$VERBE" in
 
   taille)
     [ $# -ge 1 ] || usage
+    case "$1" in hex|raw) taille_de "$1"; exit 0 ;; esac
     [ -r "$1" ] || refus "keyscript introuvable : $1"
     FORMAT="$(format_de "$1")"
+    [ "$FORMAT" != ambigu ] || refus "le keyscript $1 $AMBIGU"
     taille_de "$FORMAT" || refus "le keyscript $1 ne dit pas quel format il produit (aucun --format hex|raw)."
+    ;;
+
+  format)
+    [ $# -ge 1 ] || usage
+    [ -r "$1" ] || refus "keyscript introuvable : $1"
+    FORMAT="$(format_de "$1")"
+    [ "$FORMAT" != ambigu ] || refus "le keyscript $1 $AMBIGU"
+    case "$FORMAT" in hex|raw) echo "$FORMAT" ;; *) refus "le keyscript $1 ne dit pas quel format il produit (aucun --format hex|raw)." ;; esac
+    ;;
+
+  enrole)
+    [ $# -ge 1 ] || usage
+    SKG="${2:-/etc/selfkeyguard}"
+    UUID="$(uuid_de "$1")" || exit 1
+    ENROLE=""
+    [ -f "$SKG/format-slot" ] && ENROLE="$(awk -v u="$UUID" '$1 == u { f = $2 } END { print f }' "$SKG/format-slot")"
+    case "$ENROLE" in
+      hex|raw) echo "$ENROLE" ;;
+      "") exit 3 ;;
+      *) refus "marqueur illisible pour $UUID dans $SKG/format-slot : « $ENROLE »." ;;
+    esac
     ;;
 
   borne)
@@ -164,6 +223,7 @@ case "$VERBE" in
     [ -r "$CRYPTTAB" ] || injugeable "crypttab illisible : $CRYPTTAB"
     [ -r "$KEYSCRIPT" ] || injugeable "keyscript introuvable : $KEYSCRIPT"
     FORMAT="$(format_de "$KEYSCRIPT")"
+    [ "$FORMAT" != ambigu ] || injugeable "le keyscript $KEYSCRIPT $AMBIGU"
     TAILLE="$(taille_de "$FORMAT")" \
       || injugeable "le keyscript $KEYSCRIPT ne dit pas quel format il produit (aucun --format hex|raw)."
     ACTUELLE="$(lire_borne "$NOM" "$CRYPTTAB")"

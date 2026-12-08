@@ -84,8 +84,10 @@ jobs:
 
       # ⚠️ **Les outils LUKS s'installent AVANT le contrôle des portes, et c'est
       # l'ordre qui le rend juste.** Ce contrôle RELANCE chaque banc apparié, dont
-      # six bancs shell de `selfrecover-luks` qui sortent en 1 sans `cryptsetup` —
-      # absent du runner, comme le dit l'étape ci-dessous. Posé avant elle, le
+      # les bancs shell de `selfrecover-luks` qui appellent le vrai `cryptsetup`
+      # (`test_format_slot`, `test_lecture_keyfile`, `test_preuve_binaire_boot`,
+      # `test_sauvegardes`) et sortent en 1 sans lui — absent du runner, comme le dit
+      # l'étape ci-dessous. Posé avant elle, le
       # contrôle rendait trois faux rouges et envoyait corriger des littéraux justes :
       # le défaut même qu'il existe pour attraper, retourné contre lui.
       # cryptsetup n'est pas sur le runner, et argon2 non plus : les installer coûte
@@ -709,8 +711,8 @@ jobs:
           # `N/N` suffirait à dire que les cas joués ont réussi, jamais qu'aucun
           # n'a disparu. Ajouter un cas au banc demande donc de le monter ici —
           # cette friction est le contrôle.
-          echo "$sortie" | grep -qE '^✅ 26/26 ' \
-            || { echo "::error::le banc du garde-fou n'a pas joué ses 26 cas"; exit 1; }
+          echo "$sortie" | grep -qE '^✅ 74/74 ' \
+            || { echo "::error::le banc du garde-fou n'a pas joué ses 74 cas"; exit 1; }
 
       - name: Canari — le banc du garde-fou rougit quand le correctif disparaît
         run: |
@@ -769,13 +771,13 @@ jobs:
       # L'enrôlement, le démarrage et le secours dérivent la clé du slot sous un label.
       # Changé d'un seul côté, la machine ne s'ouvre plus au boot — et la preuve de
       # setup-add, qui relit son propre label, ne le verrait pas.
-      - name: Garde-fou — un seul label de dérivation pour les trois scripts LUKS
+      - name: Garde-fou — un seul label de dérivation pour les quatre scripts LUKS
         run: |
           # @plante
           sortie=$(bash self-security/selfrecover-luks/tests/test_label_derivation.sh)
           echo "$sortie"
-          echo "$sortie" | grep -qE '^✅ 3/3 ' \
-            || { echo "::error::le banc du label n'a pas jugé les trois scripts"; exit 1; }
+          echo "$sortie" | grep -qE '^✅ 4/4 ' \
+            || { echo "::error::le banc du label n'a pas jugé les quatre scripts"; exit 1; }
           F=self-security/selfrecover-luks/selfrecover-unlock.sh
           cp "$F" /tmp/unlock.intact
           avant=$(md5sum "$F" | cut -d" " -f1)
@@ -803,8 +805,8 @@ jobs:
           echo "$sortie"
           # ⚠️ Le compte est écrit en dur : un `N/N` dirait que les cas joués ont
           # réussi, jamais qu'aucun n'a disparu.
-          echo "$sortie" | grep -qE '^✅ 11/11 ' \
-            || { echo "::error::le banc des sauvegardes n'a pas joué ses 11 cas"; exit 1; }
+          echo "$sortie" | grep -qE '^✅ 71/71 ' \
+            || { echo "::error::le banc des sauvegardes n'a pas joué ses 71 cas"; exit 1; }
 
       - name: Canari — le contrôle des sauvegardes rougit quand il cesse de mordre
         run: |
@@ -813,7 +815,7 @@ jobs:
           # lit, elle appartient au bon volume — et elle ressuscite un slot révoqué.
           # C'est celui-là qu'on neutralise.
           V=self-security/selfrecover-luks/verifie-sauvegardes.sh
-          sed 's|^\[ "\$N_DISQUE" = "\$N_SAUVE" \] \\|if false; then : ; fi; [ 1 = 1 ] \\|' \
+          sed 's|^if \[ "\$S_DISQUE" != "\$S_SAUVE" \]; then$|if false; then|' \
             "$V" > /tmp/verif-neutralise.sh
           chmod 0755 /tmp/verif-neutralise.sh
           grep -q 'if false; then' /tmp/verif-neutralise.sh \
@@ -831,6 +833,7 @@ jobs:
             || { echo "$sortie"
                  echo "::error::rouge, mais pas sur le cas de la sauvegarde périmée"
                  exit 1; }
+          echo "✓ le banc rougit, et sur le cas de la sauvegarde périmée"
 
       - name: Garde-fou — un keyscript ne se pose pas sur un slot d'un autre format
         run: |
@@ -841,8 +844,8 @@ jobs:
           # conteneurs LUKS de 32 Mo, ni root ni device-mapper.
           sortie=$(bash self-security/selfrecover-luks/tests/test_format_slot.sh)
           echo "$sortie"
-          echo "$sortie" | grep -qE '^✅ 40/40 ' \
-            || { echo "::error::le banc du format de slot n'a pas joué ses 40 cas"; exit 1; }
+          echo "$sortie" | grep -qE '^✅ 44/44 ' \
+            || { echo "::error::le banc du format de slot n'a pas joué ses 44 cas"; exit 1; }
 
       - name: Canari — le contrôle du format rougit quand il ne compare plus
         run: |
@@ -957,8 +960,8 @@ jobs:
           echo "$sortie"
           # Compte en dur : un `N/N` dirait que les cas joués passent, jamais
           # qu'aucun n'a disparu.
-          echo "$sortie" | grep -qE '^✅ 23/23 ' \
-            || { echo "::error::le banc du secours n'a pas joué ses 23 cas"; exit 1; }
+          echo "$sortie" | grep -qE '^✅ 31/31 ' \
+            || { echo "::error::le banc du secours n'a pas joué ses 31 cas"; exit 1; }
 
       - name: Canari — le banc du secours rougit si le shell revient
         run: |
@@ -984,7 +987,6 @@ jobs:
                  echo "::error::rouge, mais pas sur le cas du shell rendu"
                  exit 1; }
           echo "✓ le banc rougit, et il rougit SUR LE SHELL — pas sur un contretemps"
-          echo "✓ le banc rougit, et sur le cas de la sauvegarde périmée"
 
       - name: Garde-fou — la clé d'amorçage se pose lisible, et une ligne illisible est refusée
         run: |
@@ -997,8 +999,8 @@ jobs:
           echo "$sortie"
           # Compte en dur : un `N/N` dirait que les cas joués passent, jamais
           # qu'aucun n'a disparu.
-          echo "$sortie" | grep -qE '^✅ 25/25 ' \
-            || { echo "::error::le banc de la clé d'amorçage n'a pas joué ses 25 cas"; exit 1; }
+          echo "$sortie" | grep -qE '^✅ 70/70 ' \
+            || { echo "::error::le banc de la clé d'amorçage n'a pas joué ses 70 cas"; exit 1; }
 
       - name: Canari — le banc de la clé d'amorçage rougit si la virgule revient
         run: |
@@ -1017,7 +1019,7 @@ jobs:
             echo "::error::le banc reste VERT alors que la virgule est revenue"
             exit 1
           fi
-          echo "$sortie" | grep -q '❌ clé nue : les options, UNE espace' \
+          echo "$sortie" | grep -q "❌ la clé à poser s'ajoute en fin, bornée" \
             || { echo "$sortie"
                  echo "::error::rouge, mais pas sur la ligne à virgule"
                  exit 1; }
@@ -1045,6 +1047,161 @@ jobs:
                  echo "::error::rouge, mais pas sur la relecture de la ligne à virgule"
                  exit 1; }
           echo "✓ le banc rougit, et il rougit SUR LA RELECTURE"
+
+      - name: Garde-fou — install.sh relancé ne fait que ce qui reste, et dit vrai sur ce qui reste
+        run: |
+          # Jusqu'à la 0.6.3, une relance d'install.sh ajoutait un slot LUKS à chaque
+          # passage, écrasait sans copie les fichiers de la machine et les pièces livrées,
+          # et disait TERMINÉ en code 0 sur un travail incomplet. Ce banc joue install.sh
+          # sur une racine factice, avec des doublures de cryptsetup, update-initramfs et
+          # lsinitramfs : ni root ni device-mapper. Il refuse de tourner en root.
+          sortie=$(bash self-security/selfrecover-luks/tests/test_installe_idempotent.sh)
+          echo "$sortie"
+          # Compte en dur : un `N/N` dirait que les cas joués passent, jamais qu'aucun
+          # n'a disparu.
+          echo "$sortie" | grep -qE '^✅ 243/243 ' \
+            || { echo "::error::le banc d'idempotence n'a pas joué ses 243 cas"; exit 1; }
+
+      # Trois canaris pour ce banc, un par défaut d'origine de la 0.7.0. Chacun le relance
+      # en entier (environ deux minutes) dans un job qui tourne à chaque envoi : les autres
+      # cas ont été vus rougir lot par lot, hors de la CI (décision de Pierroons, 04/12/2026).
+      - name: Canari — le banc d'idempotence rougit si une relance ajoute un slot
+        run: |
+          # @plante
+          # setup-add n'éprouvait pas la clé dérivée avant luksAddKey : chaque relance
+          # consommait un slot. On fait répondre « mauvaise clé » à l'épreuve, toujours.
+          S=self-security/selfrecover-luks/setup-add-selfrecover-slot.sh
+          sed 's|^cryptsetup open --test-passphrase --key-file=- "\$DEV" < "\$TMP/essai.key" 2>/dev/null \|\| essai=\$?$|essai=2|' \
+            "$S" > /tmp/setup-sans-epreuve.sh
+          grep -qx 'essai=2' /tmp/setup-sans-epreuve.sh \
+            || { echo "::error::la plantation n'a pas pris — ce canari ne prouve rien"; exit 1; }
+          bash -n /tmp/setup-sans-epreuve.sh \
+            || { echo "::error::la version plantée ne compile pas — le rouge viendrait de la syntaxe"; exit 1; }
+          if sortie=$(SETUP=/tmp/setup-sans-epreuve.sh \
+               bash self-security/selfrecover-luks/tests/test_installe_idempotent.sh 2>&1); then
+            echo "$sortie"
+            echo "::error::le banc reste VERT alors que chaque relance ajoute un slot"
+            exit 1
+          fi
+          echo "$sortie" | grep -q '❌ même phrase relancée : aucun slot de plus' \
+            || { echo "$sortie"
+                 echo "::error::rouge, mais pas sur le slot ajouté à la relance"
+                 exit 1; }
+          echo "✓ le banc rougit, et il rougit SUR LE SLOT DE TROP"
+
+      - name: Canari — le banc d'idempotence rougit si le verdict croit le parcours
+        run: |
+          # @plante
+          # install.sh disait TERMINÉ, en code 0, sur un travail incomplet. On fait
+          # conclure le verdict sans rejuger les étapes.
+          I=self-security/selfrecover-luks/install.sh
+          sed 's|^if \[ \${#BILAN\[@\]} -eq 0 \]; then$|if true; then|' "$I" > /tmp/install-verdict-aveugle.sh
+          grep -qx 'if true; then' /tmp/install-verdict-aveugle.sh \
+            || { echo "::error::la plantation n'a pas pris — ce canari ne prouve rien"; exit 1; }
+          bash -n /tmp/install-verdict-aveugle.sh \
+            || { echo "::error::la version plantée ne compile pas — le rouge viendrait de la syntaxe"; exit 1; }
+          if sortie=$(INSTALL=/tmp/install-verdict-aveugle.sh \
+               bash self-security/selfrecover-luks/tests/test_installe_idempotent.sh 2>&1); then
+            echo "$sortie"
+            echo "::error::le banc reste VERT alors que le verdict dit TERMINÉ sans rejuger"
+            exit 1
+          fi
+          echo "$sortie" | grep -q '❌ image sans libgcc : INCOMPLET, code 3' \
+            || { echo "$sortie"
+                 echo "::error::rouge, mais pas sur le verdict d'une installation incomplète"
+                 exit 1; }
+          echo "✓ le banc rougit, et il rougit SUR LE VERDICT"
+
+      - name: Canari — le banc d'idempotence rougit si une pièce retouchée est écrasée
+        run: |
+          # @plante
+          # Une pièce livrée retouchée à la main était remplacée sans un mot. On fait
+          # passer toute pièce différente du manifeste pour une pièce d'origine.
+          I=self-security/selfrecover-luks/install.sh
+          sed 's|^    if \[ "\$somme" = "\$releve" \]; then echo posee; else echo retouchee; fi$|    echo posee|' \
+            "$I" > /tmp/install-sans-retouche.sh
+          grep -qx '    echo posee' /tmp/install-sans-retouche.sh \
+            || { echo "::error::la plantation n'a pas pris — ce canari ne prouve rien"; exit 1; }
+          bash -n /tmp/install-sans-retouche.sh \
+            || { echo "::error::la version plantée ne compile pas — le rouge viendrait de la syntaxe"; exit 1; }
+          if sortie=$(INSTALL=/tmp/install-sans-retouche.sh \
+               bash self-security/selfrecover-luks/tests/test_installe_idempotent.sh 2>&1); then
+            echo "$sortie"
+            echo "::error::le banc reste VERT alors qu'une pièce retouchée est écrasée"
+            exit 1
+          fi
+          echo "$sortie" | grep -q '❌ … le secours retouché est intact' \
+            || { echo "$sortie"
+                 echo "::error::rouge, mais pas sur la pièce retouchée"
+                 exit 1; }
+          echo "✓ le banc rougit, et il rougit SUR LA RETOUCHE"
+
+      - name: Garde-fou — verifie-slots.sh dit vrai sur ce qui ouvre quoi
+        run: |
+          # TERMINÉ dit un slot prouvé le jour de son enrôlement. verifie-slots.sh dit s'il
+          # ouvre aujourd'hui, sans redémarrer : une phrase fausse doit être refusée sur
+          # chaque volume, et un outil en échec rend « épreuve impossible », jamais
+          # « refusée ». Doublure de cryptsetup, ni root ni device-mapper.
+          sortie=$(bash self-security/selfrecover-luks/tests/test_verifie_slots.sh)
+          echo "$sortie"
+          echo "$sortie" | grep -qE '^✅ 22/22 ' \
+            || { echo "::error::le banc de verifie-slots n'a pas joué ses 22 cas"; exit 1; }
+
+      - name: Canari — le banc de verifie-slots rougit sans la contre-épreuve
+        run: |
+          # @plante
+          # Sans la contre-épreuve, un « ouvre » ne se distingue pas d'un test qui répond
+          # toujours oui. On la neutralise sur chaque volume.
+          V=self-security/selfrecover-luks/verifie-slots.sh
+          sed 's#^      0) faux_ouvre="\$faux_ouvre \$nom" ;;$#      0) : ;;#' "$V" > /tmp/verifie-slots-credule.sh
+          grep -qx '      0) : ;;' /tmp/verifie-slots-credule.sh \
+            || { echo "::error::la plantation n'a pas pris — ce canari ne prouve rien"; exit 1; }
+          bash -n /tmp/verifie-slots-credule.sh \
+            || { echo "::error::la version plantée ne compile pas — le rouge viendrait de la syntaxe"; exit 1; }
+          if sortie=$(VS=/tmp/verifie-slots-credule.sh \
+               bash self-security/selfrecover-luks/tests/test_verifie_slots.sh 2>&1); then
+            echo "$sortie"
+            echo "::error::le banc reste VERT sans la contre-épreuve"
+            exit 1
+          fi
+          echo "$sortie" | grep -q '❌ ⭐ la racine accepte une phrase fausse' \
+            || { echo "$sortie"
+                 echo "::error::rouge, mais pas sur la phrase fausse acceptée"
+                 exit 1; }
+          echo "✓ le banc rougit, et il rougit SUR LA CONTRE-ÉPREUVE"
+
+      - name: Garde-fou — la piste quorum efface sa clé maîtresse et dit son échec
+        run: |
+          # quorum-rnd/ est de la R&D, non activée. Ce qu'elle annonce se tient quand même :
+          # trouver le script du module, effacer la clé maîtresse à toute sortie, sortir en
+          # 1 sur un refus ou sur un essai à blanc dont la clé n'ouvre rien.
+          sortie=$(bash self-security/selfrecover-luks/tests/test_quorum_rnd.sh)
+          echo "$sortie"
+          echo "$sortie" | grep -qE '^✅ 12/12 ' \
+            || { echo "::error::le banc du quorum n'a pas joué ses 12 cas"; exit 1; }
+
+      - name: Canari — le banc du quorum rougit si la clé maîtresse survit à un échec
+        run: |
+          # @plante
+          # La clé maîtresse reconstituée ouvre le volume sans aucune phrase. Sans le trap,
+          # un échec en chemin la laisse sur le disque.
+          A=self-security/selfrecover-luks/quorum-rnd/add-slot-via-quorum.sh
+          sed 's#^trap efface_master EXIT$#:#' "$A" > /tmp/quorum-sans-trap.sh
+          grep -q 'trap efface_master EXIT' /tmp/quorum-sans-trap.sh \
+            && { echo "::error::la plantation n'a pas pris — ce canari ne prouve rien"; exit 1; }
+          bash -n /tmp/quorum-sans-trap.sh \
+            || { echo "::error::la version plantée ne compile pas — le rouge viendrait de la syntaxe"; exit 1; }
+          if sortie=$(AJOUT=/tmp/quorum-sans-trap.sh \
+               bash self-security/selfrecover-luks/tests/test_quorum_rnd.sh 2>&1); then
+            echo "$sortie"
+            echo "::error::le banc reste VERT alors que la clé maîtresse survit à un échec"
+            exit 1
+          fi
+          echo "$sortie" | grep -q '❌ ⭐ setup-add en échec' \
+            || { echo "$sortie"
+                 echo "::error::rouge, mais pas sur la clé maîtresse laissée"
+                 exit 1; }
+          echo "✓ le banc rougit, et il rougit SUR LA CLÉ MAÎTRESSE"
 
       - name: Garde-fou — un seul plancher pour les secrets de déploiement
         run: bash scripts/check-plancher-secret.sh

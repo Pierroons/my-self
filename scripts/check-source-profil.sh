@@ -12,6 +12,12 @@
 # reprend sans la définir, et `sanity_couplage_dataguard.php` tient l'égalité des
 # valeurs partagées. Mais rien ne tenait la PHRASE qui nomme le propriétaire.
 #
+# Ce script ne juge que cette phrase ; les nombres ont leur garde ailleurs. Ceux du
+# disque LUKS : le vecteur de référence que publie `INSTALL.md` de SelfRecover-LUKS,
+# que `self-security/selfrecover-luks/tests/test_preuve_binaire_boot.sh` fait rendre
+# au dérivateur C du démarrage et au Python de l'enrôlement — un t, un m ou un p
+# changé d'un seul côté le fait rougir.
+#
 # Le 7 octobre 2026, `demo/lab/README.md` annonçait « Argon2id (m=64 Mo, t=4, p=2)
 # pour tout » : vrai des seules empreintes serveur. Le 10 octobre, la page security
 # du laboratoire annonçait encore « 64 Mio, le profil de SelfRecover » pour le

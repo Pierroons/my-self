@@ -23,7 +23,7 @@ what it does, how to install it, and what it does not protect.
 | Module | Question | Status |
 |---|---|---|
 | [SelfRecover](./bi-self/selfrecover/) | Who are you? | **v0.13.4** — library + deployed implementation |
-| [SelfRecover-LUKS](./self-security/selfrecover-luks/) | What if the disk is stolen? | **v0.6.3** — documented, hex key |
+| [SelfRecover-LUKS](./self-security/selfrecover-luks/) | What if the disk is stolen? | **v0.7.0** — documented, hex key, installer that can be run again |
 | [SelfDataGuard](./self-security/selfdataguard/) | How do you protect data at rest? | **v0.10.0** — available, three locks, two of them under a pepper kept outside the database, a sealed vault, an escrow read through a witnessed ceremony — which the administrator no longer opens alone when a keeper holds its second key |
 | [SelfJustice](./self-right/selfjustice/) | What does the law say? | **v0.4.5 beta** — French law in force (LEGI), EU/ECHR texts, administrative case law |
 | [SelfAct](./self-right/selfact/) | How do you act on it? | **v0.1.4 beta** — over 1,800 official resources |
