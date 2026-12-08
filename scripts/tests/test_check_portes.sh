@@ -63,6 +63,26 @@ printf '%s\n' '<?php echo "OK — 3/3 contrôles conformes.\n";' > "$BAC/bancs/p
 printf '%s\n' '<?php echo "OK — 4/4 contrôles conformes.\n"; exit(255);' \
   > "$BAC/bancs/total-puis-mort.php"
 
+# 🔑 Un banc SAIN décrit ses cas, et ses mots ressemblent à ceux d'une panne.
+# Celui-ci échoue en sortant 3 — ni délai, ni exécutable, ni erreur fatale — et
+# sa sortie porte « absent » dans une ligne de SUCCÈS. La raison affichée ne doit
+# pas citer cette ligne : le 08/12/2026 elle l'a fait, et le diagnostic d'une
+# branche rouge a été envoyé sur un prérequis qui n'existait pas.
+{
+  printf '%s\n' '#!/usr/bin/env bash'
+  printf '%s\n' 'echo "✅ fichier en place absent, shell ouvert : la clé seule"'
+  printf '%s\n' 'echo "quelque chose a cédé plus loin"'
+  printf '%s\n' 'exit 3'
+} > "$BAC/bancs/mot-dans-un-succes.sh"
+
+# Et un banc qui échoue sans aucun mot reconnaissable : la seule chose qu'on
+# sache est son code de sortie, et c'est ce qui doit s'écrire.
+{
+  printf '%s\n' '#!/usr/bin/env bash'
+  printf '%s\n' 'echo "rien de comptable ici"'
+  printf '%s\n' 'exit 4'
+} > "$BAC/bancs/muet-non-nul.sh"
+
 # Le workflow du bac. Chaque étape porte un banc et sa porte, dans la forme que
 # l'extracteur reconnaît : `$(php …)` ou `$(bash …)`, puis `grep -qx '…'`.
 {
@@ -74,7 +94,9 @@ printf '%s\n' '<?php echo "OK — 4/4 contrôles conformes.\n"; exit(255);' \
              "muet.php:php:OK — 7/7 contrôles conformes." \
              "prerequis.sh:bash:OK — 7/7 contrôles conformes." \
              "perime.php:php:OK — 9/9 contrôles conformes." \
-             "total-puis-mort.php:php:OK — 4/4 contrôles conformes."; do
+             "total-puis-mort.php:php:OK — 4/4 contrôles conformes." \
+             "mot-dans-un-succes.sh:bash:OK — 7/7 contrôles conformes." \
+             "muet-non-nul.sh:bash:OK — 7/7 contrôles conformes."; do
     banc="${cas%%:*}"; reste="${cas#*:}"
     interprete="${reste%%:*}"; porte="${reste#*:}"
     printf '      - name: %s\n' "${banc%.*}"
@@ -120,6 +142,28 @@ echo "▸ et le rouge légitime reste rouge"
 cas_porte "témoin : un banc qui tourne et dont la porte attend un autre total" perime.php "✗"
 cas_porte "témoin : un banc qui rend son total est vert" sain.php "✓"
 cas_porte "un total annoncé AVANT la mort garde sa porte juste" total-puis-mort.php "✓"
+
+echo "▸ la raison affichée ne se prend jamais sur une ligne de succès"
+cas_porte "un banc qui échoue en 3 reste NON CONTRÔLÉE" mot-dans-un-succes.sh "•"
+cas_porte "un banc qui échoue en 4 sans mot reconnu, aussi" muet-non-nul.sh "•"
+ligne=$(printf '%s\n' "$SORTIE" | grep -m1 -F 'bancs/mot-dans-un-succes.sh')
+case "$ligne" in
+  *"fichier en place absent"*)
+    printf '  ✗ la raison cite une ligne de SUCCÈS du banc\n     %s\n' "$ligne"
+    FAUX=$((FAUX + 1)) ;;
+  *)
+    printf '  ✓ la raison ne cite pas la ligne de succès qui porte « absent »\n'
+    JUSTES=$((JUSTES + 1)) ;;
+esac
+ligne=$(printf '%s\n' "$SORTIE" | grep -m1 -F 'bancs/muet-non-nul.sh')
+case "$ligne" in
+  *"code de sortie 4"*)
+    printf '  ✓ sans ligne d'"'"'échec lisible, le code de sortie est annoncé\n'
+    JUSTES=$((JUSTES + 1)) ;;
+  *)
+    printf '  ✗ aucune cause annoncée pour un échec muet\n     %s\n' "$ligne"
+    FAUX=$((FAUX + 1)) ;;
+esac
 
 echo "▸ le verdict global"
 if printf '%s\n' "$SORTIE" | grep -q 'NON CONTRÔLÉE'; then
