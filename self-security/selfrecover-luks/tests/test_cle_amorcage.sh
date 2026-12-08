@@ -186,6 +186,12 @@ verifier "⭐ un port en nom de service : gardé" ssh "$(port_lu 'DROPBEAR_OPTIO
 verifier "⭐ -p au bout d'un groupe d'options" 4748 "$(port_lu 'DROPBEAR_OPTIONS="-jksp 4748 -I 300"')"
 verifier "adresse IPv6 entre crochets et port" '[::]:4748' "$(port_lu 'DROPBEAR_OPTIONS="-p [::]:4748"')"
 verifier "-P (fichier de PID) n'est pas -p" 2222 "$(port_lu 'DROPBEAR_OPTIONS="-P /run/dropbear.pid"')"
+verifier "⭐ un commentaire en fin de ligne qui cite un ancien port : le port de la ligne" 4748 \
+  "$(port_lu 'DROPBEAR_OPTIONS="-p 4748" # ancien : -sjkp 22')"
+verifier "⭐ un -p dans la commande forcée : pas un port" 4748 \
+  "$(port_lu "DROPBEAR_OPTIONS=\"-p 4748 -s -c 'mkdir -p /run/secours'\"")"
+verifier "⭐ -Ip 300 : -I prend une valeur, ce n'est pas un port" 4748 "$(port_lu 'DROPBEAR_OPTIONS="-p 4748 -Ip 300"')"
+verifier "la commande forcée courante : le port gardé" 2222 "$(port_lu 'DROPBEAR_OPTIONS="-p 2222 -s -c cryptroot-unlock"')"
 
 echo
 if [ "$echec" -eq 0 ]; then

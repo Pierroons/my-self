@@ -185,7 +185,9 @@ ak_disque() {
 # que l'image ne porte pas la perime aussi : son copieur le copie a chaque generation.
 # Quand le fichier, ou un dossier au-dessus de lui, est un lien, copy_file pose dans
 # l'image un lien relatif vers la copie du fichier vise : il se trouve comme un fichier,
-# et cmp le suit. Absent du disque, rien a comparer.
+# et cmp le suit. Un lien qui mene hors de l'arbre extrait, copy_file n'en pose pas : le
+# suivre comparerait le disque a lui-meme, et il pendrait au demarrage. Absent du
+# disque, rien a comparer.
 conf_concorde() {
   [ -f "$2" ] || return 0
   _img=$(find "$TMP" -path "*/$1" \( -type f -o -type l \) 2>/dev/null | head -1)
@@ -193,6 +195,7 @@ conf_concorde() {
     if [ "${3:-}" = exige ]; then PERIMEES="$PERIMEES ${1##*/}(absent-de-l-image)"; fi
     return 0
   fi
+  if hors_image "$_img"; then PERIMEES="$PERIMEES ${1##*/}(lien-hors-image)"; return 0; fi
   [ -r "$2" ] || return 0
   cmp -s "$_img" "$2" || PERIMEES="$PERIMEES ${1##*/}"
 }
@@ -207,22 +210,43 @@ derniere_ip() {
          close(f) }
        END { print v }'
 }
-# Les noms retenus de conf.d, comme maybe_add_conf les retient, root ecarte.
+# nom_retenu <nom> : les noms de conf.d que maybe_add_conf (mkinitramfs) copie, par le
+# meme filtre — le sien suit la locale ([[:alnum:]] retient « réseau » sous UTF-8), et
+# ce crochet tourne dans l'environnement d'update-initramfs, donc sous la meme. root
+# est ecarte : mkinitramfs reecrit conf/conf.d/root en « ROOT=${ROOT} » des qu'un fichier
+# de configuration pose ROOT, et sa copie ne dit rien du fichier du disque.
 nom_retenu() {
-  case "$1" in root|*.dpkg-*|[!a-zA-Z0-9]*|*[!a-zA-Z0-9._-]*) return 1 ;; esac
+  [ "$1" != root ] || return 1
+  printf '%s\n' "$1" | grep '^[[:alnum:]][[:alnum:]\._-]*$' | grep -qv '\.dpkg-.*$'
+}
+# hors_image <chemin> : vrai pour un lien de l'arbre extrait qui mene hors de lui.
+hors_image() {
+  [ -L "$1" ] || return 1
+  case "$(readlink -f "$1" 2>/dev/null)" in "$RACINE_IMAGE"/*) return 1 ;; esac
 }
 # conf_d_image : les fichiers de conf/conf.d de l'image, dans l'ordre ou init les lit
-# (tous, ceux des crochets compris), root ecarte.
+# (tous, ceux des crochets compris), root ecarte ; un lien hors de l'image n'est pas lu
+# (liens_hors_image le nomme).
 conf_d_image() {
   _d=$(find "$TMP" -path '*/conf/conf.d' -type d 2>/dev/null | head -1)
   [ -n "$_d" ] || return 0
   for _f in $(cd "$_d" && LC_ALL=C ls); do
-    [ "$_f" = root ] || printf '%s\n' "$_d/$_f"
+    [ "$_f" != root ] || continue
+    hors_image "$_d/$_f" || printf '%s\n' "$_d/$_f"
   done
 }
-# conf_d_disque : ceux que mkinitramfs y copie, dans le meme ordre.
+# liens_hors_image : les fichiers de conf/ de l'image (initramfs.conf, conf.d/*) en lien
+# hors de l'arbre extrait, chacun sous la forme « nom(lien-hors-image) ».
+liens_hors_image() {
+  _d=$(find "$TMP" -path '*/conf/conf.d' -type d 2>/dev/null | head -1)
+  for _f in $(find "$TMP" -path '*/conf/initramfs.conf' 2>/dev/null) ${_d:+"$_d"/*}; do
+    if hors_image "$_f"; then printf ' %s(lien-hors-image)' "${_f##*/}"; fi
+  done
+}
+# conf_d_disque : ceux que mkinitramfs y copie, dans le meme ordre. Sous set -e, un ls
+# en echec (un conf.d absent) arreterait le groupe avant l'autre : chacun a son || true.
 conf_d_disque() {
-  for _f in $( { ls "$ITC_USR/conf.d" 2>/dev/null; ls "$ITC/conf.d" 2>/dev/null; } | LC_ALL=C sort -u); do
+  for _f in $( { ls "$ITC_USR/conf.d" 2>/dev/null || true; ls "$ITC/conf.d" 2>/dev/null || true; } | LC_ALL=C sort -u); do
     nom_retenu "$_f" || continue
     if [ -f "$ITC/conf.d/$_f" ]; then printf '%s\n' "$ITC/conf.d/$_f"
     elif [ -f "$ITC_USR/conf.d/$_f" ]; then printf '%s\n' "$ITC_USR/conf.d/$_f"; fi
@@ -253,6 +277,7 @@ else
     SEL_SAUTE="repertoire temporaire indisponible"
     BORNE_SAUTE="$SEL_SAUTE"
   else
+    RACINE_IMAGE=$(readlink -f "$TMP")
     if ! unmkinitramfs "$INITRD" "$TMP" >/dev/null 2>&1; then
       SEL_SAUTE="extraction de l'image impossible"
       BORNE_SAUTE="$SEL_SAUTE"
@@ -339,10 +364,7 @@ else
       conf_concorde conf/initramfs.conf "$ITC/initramfs.conf" "$EXIGE"
       for _f in "$ITC"/conf.d/*; do
         [ -f "$_f" ] || continue
-        case "${_f##*/}" in *.dpkg-*|[!a-zA-Z0-9]*|*[!a-zA-Z0-9._-]*) continue ;; esac
-        # mkinitramfs reecrit conf/conf.d/root en « ROOT=${ROOT} » des qu'un fichier de
-        # configuration pose ROOT : sa copie ne dit rien du fichier du disque.
-        [ "${_f##*/}" = root ] && continue
+        nom_retenu "${_f##*/}" || continue
         conf_concorde "conf/conf.d/${_f##*/}" "$_f" "$EXIGE"
       done
       # Les modules de $ITC/modules : mkinitramfs les ajoute un a un (force_load), et
@@ -350,8 +372,10 @@ else
       # module du disque que l'image ne nomme pas, ou avec d'autres arguments, n'y est
       # pas tel quel : celui de la carte reseau manque, et dropbear reste muet. Lus comme
       # add_modules_from_file les lit — chaque ligne qui ne commence pas par #, son
-      # premier mot, puis le reste, blancs (espace, tabulation) retires aux bords. L'image
-      # en nomme d'autres (modules.d, crochets) : seuls ceux du disque sont exiges.
+      # premier mot, puis le reste, blancs (espace, tabulation) retires aux bords. L'echo de
+      # force_load interprete les barres obliques inverses (\t, \\) : une ligne qui en porte
+      # se juge a son seul nom. L'image en nomme d'autres (modules.d, crochets) : seuls
+      # ceux du disque sont exiges.
       if [ -n "$EXIGE" ] && [ -r "$ITC/modules" ]; then
         _mod=$(find "$TMP" -path '*/conf/modules' -type f 2>/dev/null | head -1)
         _manque=$(awk -v img="${_mod:-/dev/null}" '
@@ -360,8 +384,9 @@ else
             m = t; sub(/[ \t].*$/, "", m); t = substr(t, length(m) + 1); sub(/^[ \t]+/, "", t)
             return (t == "") ? m : m " " t
           }
-          BEGIN { while ((getline l < img) > 0) vu[ligne(l)] = 1 }
-          /^[^#]/ { k = ligne($0); if (k != "" && !(k in vu)) { split(k, w, " "); printf " %s", w[1] } }' "$ITC/modules")
+          BEGIN { while ((getline l < img) > 0) { k = ligne(l); vu[k] = 1; split(k, w, " "); nom[w[1]] = 1 } }
+          /^[^#]/ { k = ligne($0); if (k == "") next; split(k, w, " ")
+                    if (index(k, "\\") ? !(w[1] in nom) : !(k in vu)) printf " %s", w[1] }' "$ITC/modules")
         [ -z "$_manque" ] || PERIMEES="$PERIMEES modules(${_manque# })"
       fi
       # La ligne IP= que le demarrage lit : la derniere de conf/initramfs.conf puis de
@@ -372,6 +397,7 @@ else
       # de $ITC_USR que $ITC ne masque pas et conf.d de $ITC, au nom retenu ; root n'est
       # lu d'aucun cote, mkinitramfs le reecrit.
       if [ -n "$EXIGE" ]; then
+        PERIMEES="$PERIMEES$(liens_hors_image)"
         _ip_img=$( { find "$TMP" -path '*/conf/initramfs.conf' -type f 2>/dev/null | head -1; conf_d_image; } | derniere_ip)
         _ip_dsq=$( { printf '%s\n' "$ITC/initramfs.conf"; conf_d_disque; } | derniere_ip)
         [ "$_ip_img" = "$_ip_dsq" ] \

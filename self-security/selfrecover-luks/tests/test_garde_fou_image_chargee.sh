@@ -294,6 +294,14 @@ if [ -n "${BANC_DBCONF_IMAGE:-}" ]; then mkdir -p "$racine/etc/dropbear"; cp "$B
 if [ -n "${BANC_ITC_IMAGE:-}" ]; then mkdir -p "$racine/conf"; cp -r "$BANC_ITC_IMAGE"/. "$racine/conf/"; fi
 # BANC_IMAGE_EXTRA=<dossier> : copié à la racine de l'image (la cible d'un lien que copy_file pose).
 if [ -n "${BANC_IMAGE_EXTRA:-}" ]; then cp -r "$BANC_IMAGE_EXTRA"/. "$racine/"; fi
+# BANC_LIEN_HORS="<nom>|<cible>|abs|rel" : conf/conf.d/<nom> devient un lien qui mène hors de
+# l'image, absolu ou relatif — ce que copy_file ne pose jamais.
+if [ -n "${BANC_LIEN_HORS:-}" ]; then
+  n="${BANC_LIEN_HORS%%|*}"; r="${BANC_LIEN_HORS#*|}"; c="${r%%|*}"; m="${r#*|}"
+  mkdir -p "$racine/conf/conf.d"; rm -f "$racine/conf/conf.d/$n"
+  if [ "$m" = abs ]; then ln -s "$c" "$racine/conf/conf.d/$n"
+  else ln -s "$(realpath -m --relative-to="$racine/conf/conf.d" "$c")" "$racine/conf/conf.d/$n"; fi
+fi
 [ -z "${1##*sanscrypttab*}" ] && exit 0
 case "$1" in
   *sansligne*)
@@ -590,6 +598,46 @@ verdict "une IP= dans conf.d/root, que mkinitramfs réécrit : elle n'est lue d'
 rm "$BANC/itc/conf.d/root" "$BANC/itc-image/conf.d/root"
 printf 'IP=192.0.2.10\n' > "$BANC/itc/conf.d/reseau"; cp "$BANC/itc/conf.d/reseau" "$BANC/itc-image/conf.d/reseau"
 rm -f "$BANC/itc/modules"
+# Sans conf.d dans le paquet : celui de /etc se lit quand même.
+ITC_USR_BANC="$BANC/itc-usr"; mv "$BANC/itc-usr" "$BANC/itc-usr.ecarte"
+verdict "⭐ aucun conf.d dans le paquet : celui de /etc porte l'IP=, complet" VERT "complet" \
+  lancer "$GEN_AK"
+mv "$BANC/itc-usr.ecarte" "$ITC_USR_BANC"
+# Un nom accentué : le filtre de mkinitramfs le retient sous UTF-8, celui du garde-fou aussi.
+printf 'IP=192.0.2.44\n' > "$BANC/itc/conf.d/réseau-fixe"; cp "$BANC/itc/conf.d/réseau-fixe" "$BANC/itc-image/conf.d/"
+LC_ALL=C.UTF-8 verdict "⭐ un nom de conf.d accentué qui porte l'IP=, des deux côtés : complet" VERT "complet" \
+  lancer "$GEN_AK"
+rm "$BANC/itc/conf.d/réseau-fixe" "$BANC/itc-image/conf.d/réseau-fixe"
+# Un lien de l'image qui mène hors d'elle : vers le fichier du disque lui-même.
+export BANC_LIEN_HORS="reseau|$BANC/itc/conf.d/reseau|abs"
+verdict "⭐ un lien absolu de l'image vers le disque de la machine : refusé" ROUGE "reseau(lien-hors-image)" \
+  lancer "$GEN_AK"
+export BANC_LIEN_HORS="reseau|$BANC/itc/conf.d/reseau|rel"
+verdict "⭐ un lien relatif qui remonte hors de l'image : refusé" ROUGE "reseau(lien-hors-image)" \
+  lancer "$GEN_AK"
+export BANC_LIEN_HORS="zz-ip|$BANC/itc/conf.d/reseau|abs"
+verdict "⭐ … un fichier de l'image seule, en lien hors d'elle : refusé, sans être lu" ROUGE "zz-ip(lien-hors-image)" \
+  lancer "$GEN_AK"
+export BANC_LIEN_HORS=''
+# L'echo de force_load interprète \t : la ligne se juge à son nom.
+printf 'pilote option=a\\tb\n' > "$BANC/itc/modules"; printf 'pilote option=a\tb \n' > "$BANC/itc-image/modules"
+verdict "⭐ un argument de module à barre oblique inverse, réécrit par echo : complet" VERT "complet" \
+  lancer "$GEN_AK"
+rm -f "$BANC/itc/modules" "$BANC/itc-image/modules"
+# L'IP= effective : root écarté côté image, export lu, l'ordre de lecture tenu.
+printf 'ROOT=/dev/mapper/racine\nIP=192.0.2.66\n' > "$BANC/itc-image/conf.d/root"
+verdict "une IP= dans le conf.d/root de l'image seule : écartée, complet" VERT "complet" \
+  lancer "$GEN_AK"
+rm "$BANC/itc-image/conf.d/root"
+printf 'export IP=192.0.2.67\n' > "$BANC/itc-image/conf.d/zz-ip"
+verdict "une IP= écrite « export IP= » dans un fichier de l'image seule : refusée" ROUGE "IP=(image:192.0.2.67" \
+  lancer "$GEN_AK"
+rm "$BANC/itc-image/conf.d/zz-ip"
+printf 'IP=192.0.2.70\n' > "$BANC/itc/conf.d/a-ip"; printf 'IP=192.0.2.71\n' > "$BANC/itc/conf.d/z-ip"
+cp "$BANC/itc/conf.d/a-ip" "$BANC/itc/conf.d/z-ip" "$BANC/itc-image/conf.d/"
+verdict "deux fichiers à IP= : le dernier dans l'ordre de lecture, le même des deux côtés, complet" VERT "complet" \
+  lancer "$GEN_AK"
+rm "$BANC/itc/conf.d/a-ip" "$BANC/itc/conf.d/z-ip" "$BANC/itc-image/conf.d/a-ip" "$BANC/itc-image/conf.d/z-ip"
 rm -f "$BANC/itc/conf.d/reseau" "$BANC/itc-image/conf.d/reseau" "$BANC/dropbear.conf"
 export BANC_DROPBEAR='' BANC_AK_IMAGE='' BANC_DBCONF_IMAGE='' BANC_ITC_IMAGE=''
 GEN_ILL="$BANC/boot/initrd.img-$VER.complete.illisible"

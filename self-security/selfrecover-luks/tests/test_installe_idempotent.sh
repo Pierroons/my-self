@@ -155,11 +155,19 @@ grep -E '^[[:space:]]*[^#[:space:]].*keyscript=' "$R/etc/crypttab" > "$D/cryptro
 # (add_modules_from_file, force_load).
 mkdir -p "$D/conf/conf.d"
 cp -p "$R/etc/initramfs-tools/initramfs.conf" "$D/conf/" 2>/dev/null || true
-# copy_file : quand le fichier, ou un dossier au-dessus de lui, est un lien, l'image porte
-# un lien relatif vers la copie du fichier visé, posée à son chemin réel.
-for f in "$R"/etc/initramfs-tools/conf.d/*; do
+# maybe_add_conf : le conf.d du paquet que /etc ne masque pas, puis celui de /etc, au nom
+# retenu par le même filtre (la locale compte). copy_file : quand le fichier, ou un dossier
+# au-dessus de lui, est un lien, l'image porte un lien relatif vers la copie du fichier
+# visé, posée à son chemin réel.
+confd=()
+for f in "$R"/usr/share/initramfs-tools/conf.d/*; do
+  [ -e "$R/etc/initramfs-tools/conf.d/${f##*/}" ] || confd+=("$f")
+done
+confd+=("$R"/etc/initramfs-tools/conf.d/*)
+for f in "${confd[@]}"; do
   [ -f "$f" ] || continue
-  case "${f##*/}" in *.dpkg-*|[!a-zA-Z0-9]*|*[!a-zA-Z0-9._-]*) continue ;; esac
+  n="${f##*/}"
+  if ! [[ $n =~ ^[[:alnum:]][[:alnum:]._-]*$ ]] || [[ $n == *.dpkg-* ]]; then continue; fi
   reel="$(readlink -f "$f")"
   if [ "$reel" != "$(realpath -s "$f")" ]; then
     mkdir -p "$D$(dirname "$reel")"; cp -p "$reel" "$D$reel"
@@ -169,7 +177,7 @@ for f in "$R"/etc/initramfs-tools/conf.d/*; do
   fi
 done
 ( set +u; ROOT=""
-  for f in "$R/etc/initramfs-tools/initramfs.conf" "$R"/etc/initramfs-tools/conf.d/*; do
+  for f in "$R/etc/initramfs-tools/initramfs.conf" "${confd[@]}"; do
     if [ -f "$f" ]; then . "$f"; fi
   done
   if [ -n "$ROOT" ]; then echo "ROOT=${ROOT}" > "$D/conf/conf.d/root"; fi )
@@ -210,7 +218,7 @@ for h in "$R"/etc/initramfs/post-update.d/*; do
   [ -x "$h" ] || continue
   case "${h##*/}" in *[!A-Za-z0-9_-]*) continue ;; esac
   SKG="$S" CRYPTTAB="$R/etc/crypttab" FW="$R/boot/firmware" AK="$R/etc/dropbear/initramfs/authorized_keys" \
-    ITC="$R/etc/initramfs-tools" "$h" "$v" "$img" || exit 1
+    ITC="$R/etc/initramfs-tools" ITC_USR="$R/usr/share/initramfs-tools" "$h" "$v" "$img" || exit 1
 done
 EOF
 # La taille d'une vraie liste (plus de 64 Kio, ce que tient un tube) : un `grep -q` en
@@ -1144,7 +1152,8 @@ GF="$R/etc/initramfs/post-update.d/zz-verifie-selfrecover"
 printf '# retouche après la génération\n' >> "$R/etc/selfkeyguard/selfrecover-keyscript.sh"
 touch -d '+2 hours' "$R/boot/initrd.img-$KR"
 SORTIE="$(env PATH="$BANC/bin:$PATH" SKG="$R/etc/selfkeyguard" CRYPTTAB="$R/etc/crypttab" FW="$R/boot/firmware" \
-  AK="$R/etc/dropbear/initramfs/authorized_keys" ITC="$R/etc/initramfs-tools" SELFRECOVER_GARDE_JUGE=oui \
+  AK="$R/etc/dropbear/initramfs/authorized_keys" ITC="$R/etc/initramfs-tools" ITC_USR="$R/usr/share/initramfs-tools" \
+  SELFRECOVER_GARDE_JUGE=oui \
   timeout 60 sh "$GF" "$KR" "$R/boot/initrd.img-$KR" 2>&1)"; CODE=$?
 cas "⭐ une pièce du disque différente de celle de l'image (datée dans le futur) : le garde-fou refuse" \
   test "$CODE" = 1
@@ -1426,6 +1435,21 @@ cas "⭐ l'IP= retirée du disque, restée dans l'image : --verifier la nomme (c
 lancer "$R" ROOT_DEV="$BANC/l11e-ip.img" "${SRV[@]}"
 cas "⭐ … relancé : régénérée, l'image ne la porte plus, TERMINÉ" \
   test "$CODE:$(journal_n "update-initramfs $KR"):$(tar -tf "$R/boot/initrd.img-$KR" | grep -c 'conf/conf.d/reseau$')" = "0:1:0"
+# Le conf.d du paquet (/usr/share/initramfs-tools/conf.d) : mkinitramfs le copie, et le
+# juge le lit sous la racine posée, jamais sur la machine qui joue le banc.
+racine_l3c l11f-paquet 46464646-banc-0000-0000-000000000146
+mkdir -p "$R/usr/share/initramfs-tools/conf.d"
+printf 'IP=192.0.2.82::192.0.2.1:255.255.255.0::eth0:off\n' > "$R/usr/share/initramfs-tools/conf.d/reseau-paquet"
+lancer "$R" ROOT_DEV="$BANC/l11f-paquet.img" "${SRV[@]}"
+cas "⭐ une IP= dans le conf.d du paquet : TERMINÉ, l'image la porte" \
+  test "$CODE:$(tar -xOf "$R/boot/initrd.img-$KR" ./conf/conf.d/reseau-paquet 2>/dev/null | grep -c 192.0.2.82)" = "0:1"
+# Un nom accentué dans conf.d : mkinitramfs le copie sous une locale UTF-8, et le juge aussi.
+racine_l3c l11f-accent 47474747-banc-0000-0000-000000000147
+mkdir -p "$R/etc/initramfs-tools/conf.d"
+printf 'IP=192.0.2.83::192.0.2.1:255.255.255.0::eth0:off\n' > "$R/etc/initramfs-tools/conf.d/réseau"
+LC_ALL=C.UTF-8 lancer "$R" ROOT_DEV="$BANC/l11f-accent.img" "${SRV[@]}"
+cas "⭐ un nom de conf.d accentué qui porte l'IP= : TERMINÉ, l'IP= gardée, aucune ajoutée à initramfs.conf" \
+  test "$CODE:$(grep -c '^IP=' "$R/etc/initramfs-tools/initramfs.conf")" = "0:0"
 
 echo
 if [ "$echec" -eq 0 ]; then

@@ -234,7 +234,9 @@ for e in ${FAUX_BOUCLE:-}; do
 done
 exit 1
 DOUBLURE
-chmod 0755 "$BANC/outils/findmnt" "$BANC/outils/lsblk" "$BANC/outils/losetup"
+# Le nom de la machine, pour qu'une source qui la désigne soit reconnue.
+printf '#!/bin/sh\necho banc-machine.lan\n' > "$BANC/outils/hostname"
+chmod 0755 "$BANC/outils/findmnt" "$BANC/outils/lsblk" "$BANC/outils/losetup" "$BANC/outils/hostname"
 cat > "$BANC/lsblk.table" <<TABLE
 $DISQUE|disque.img part|nvme0n1 disk
 /dev/sdb1|sdb1 part|sdb disk
@@ -331,13 +333,13 @@ verdict "⭐ une boucle sur une boucle : refusée, et dite (un seul niveau se ju
 # répertoires ne dit pas où vivent ses données.
 verdict "un partage NFS : utilisable" ACCEPTE "copie utilisable" -- "$E" "$S" "${O[@]}" "FAUX_FINDMNT=nas:/sauvegardes|nfs4|/mnt/nas"
 verdict "un montage sshfs : utilisable" ACCEPTE "copie utilisable" -- "$E" "$S" "${O[@]}" "FAUX_FINDMNT=moi@nas:/sauvegardes|fuse.sshfs|/mnt/nas"
-for fs in overlay zfs fuse.gocryptfs autofs fuse.gvfsd-fuse; do
+for fs in overlay fuse.gocryptfs autofs fuse.gvfsd-fuse; do
   verdict "⭐ un système de fichiers $fs : injugeable, refusé" REFUSE "système de fichiers $fs" -- "$E" "$S" "${O[@]}" \
     "FAUX_FINDMNT=reservoir/sauvegardes|$fs|/srv/sauvegardes"
 done
 verdict "⭐ eCryptfs, empilé sur un dossier local : injugeable, refusé, la sortie nommée" REFUSE "un disque à part ou un partage réseau" -- \
   "$E" "$S" "${O[@]}" "FAUX_FINDMNT=/srv/coffre/.Private|ecryptfs|/srv/coffre/Private"
-for fs in fuse.rclone fuse.glusterfs fuse.s3fs fuse.jmtpfs; do
+for fs in fuse.glusterfs fuse.s3fs fuse.jmtpfs fuse.simple-mtpfs fuse.go-mtpfs; do
   verdict "⭐ un montage $fs, hors de la machine : utilisable" ACCEPTE "copie utilisable" -- "$E" "$S" "${O[@]}" \
     "FAUX_FINDMNT=distant:sauvegardes|$fs|/mnt/distant"
 done
@@ -345,6 +347,19 @@ verdict "⭐ un montage WebDAV (FUSE, source https://) : utilisable" ACCEPTE "co
   "FAUX_FINDMNT=https://nuage.example/dav|fuse|/mnt/dav"
 verdict "un FUSE sans nom de type ni adresse : injugeable, refusé" REFUSE "système de fichiers fuse" -- "$E" "$S" "${O[@]}" \
   "FAUX_FINDMNT=/srv/coffre/chiffre|fuse|/mnt/clair"
+verdict "⭐ un pool ZFS : refusé, au motif du pool" REFUSE "pool ZFS" -- "$E" "$S" "${O[@]}" \
+  "FAUX_FINDMNT=reservoir/sauvegardes|zfs|/srv/sauvegardes"
+verdict "⭐ rclone : un remote peut chiffrer un dossier de la machine, injugeable, refusé" REFUSE "système de fichiers fuse.rclone" -- \
+  "$E" "$S" "${O[@]}" "FAUX_FINDMNT=coffre:|fuse.rclone|/mnt/coffre"
+verdict "⭐ un WebDAV dont l'adresse est en majuscules : utilisable" ACCEPTE "copie utilisable" -- "$E" "$S" "${O[@]}" \
+  "FAUX_FINDMNT=HTTPS://nuage.example/dav|fuse|/mnt/dav"
+# Une source « réseau » qui désigne cette machine même : la copie vivrait sur elle.
+for src in "http://localhost/dav|fuse" "https://127.0.0.1:8443/dav|fuse" "localhost:/srv/sauvegardes|nfs4" \
+           "moi@127.0.0.1:/srv|fuse.sshfs" "[::1]:/srv/sauvegardes|nfs4" "banc-machine:/srv/sauvegardes|nfs4" \
+           "moi@banc-machine.lan:/srv|fuse.sshfs"; do
+  verdict "⭐ une source qui désigne la machine même (${src%%|*}) : refusée" REFUSE "désigne cette machine même" -- \
+    "$E" "$S" "${O[@]}" "FAUX_FINDMNT=$src|/mnt/distant"
+done
 
 echo
 echo "▸ Ce que ce banc N'ÉPROUVE PAS, et qui doit se savoir"

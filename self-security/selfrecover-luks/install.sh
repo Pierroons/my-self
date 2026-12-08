@@ -931,12 +931,14 @@ FICHIERS_IP=()
 fichiers_ip() {
   local f
   FICHIERS_IP=("$ITC/initramfs.conf")
-  # Ceux que mkinitramfs met dans l'image (maybe_add_conf) : un nom qui commence par une
+  # Ceux que mkinitramfs met dans l'image (maybe_add_conf), par son filtre : un nom fait
+  # de lettres (au sens de la locale), de chiffres, de « . _ - », qui commence par une
   # lettre ou un chiffre, sans « .dpkg- » — un .dpkg-old n'est jamais lu au démarrage.
+  local n
   for f in "$ITC"/conf.d/*; do
     [ -f "$f" ] || continue
-    case "$(basename "$f")" in *.dpkg-*|[!a-zA-Z0-9]*|*[!a-zA-Z0-9._-]*) continue ;; esac
-    FICHIERS_IP+=("$f")
+    n="${f##*/}"
+    if [[ $n =~ ^[[:alnum:]][[:alnum:]._-]*$ ]] && [[ $n != *.dpkg-* ]]; then FICHIERS_IP+=("$f"); fi
   done
 }
 etat_ip() {
@@ -1389,7 +1391,8 @@ juge_image() {
     grep -q -- "$m" <<<"$contenu" || manquent="$manquent $m"
   done
   [ -z "$manquent" ] || { RAISON="pièces absentes de l'image :$manquent — NE PAS redémarrer avant de comprendre"; return 1; }
-  SKG="$S" CRYPTTAB="$CT" FW="$RACINE/boot/firmware" AK="$AK" ITC="$ITC" SELFRECOVER_GARDE_JUGE=oui \
+  SKG="$S" CRYPTTAB="$CT" FW="$RACINE/boot/firmware" AK="$AK" ITC="$ITC" \
+    ITC_USR="$RACINE/usr/share/initramfs-tools" SELFRECOVER_GARDE_JUGE=oui \
     SELFRECOVER_JUGE_OUTILS="$HERE" sh "$HERE/initramfs-post-update-verifie-selfrecover" "$v" "$img" \
     > "$TMP/garde.txt" 2>&1 || rc=$?
   case "$rc" in

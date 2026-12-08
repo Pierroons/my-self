@@ -116,21 +116,40 @@ support_inutilisable() {
       return 0 ;;
   esac
   # Un sous-volume btrfs se lit « /dev/X[/sous-volume] » : le périphérique est avant le
-  # crochet. Avec lui, lsblk échoue, et l'échec passait pour « rien en commun ».
-  src="${src%%\[*}"
-  case "$src" in /dev/*) source_inutilisable "$src"; return $? ;; esac
-  # Hors de /dev : un partage réseau, ou un appareil branché, n'est pas notre volume — les
+  # crochet. Avec lui, lsblk échoue, et l'échec passait pour « rien en commun ». Hors de
+  # /dev, un crochet est celui d'une adresse IPv6 ([::1]:/srv) : il reste.
+  case "$src" in /dev/*) source_inutilisable "${src%%\[*}"; return $? ;; esac
+  # Hors de /dev : un partage réseau, ou un appareil branché, n'est pas notre volume —
+  # sauf quand sa source désigne cette machine même (localhost, 127.x, ::1, son nom). Les
   # systèmes FUSE de cette sorte sont nommés un à un, et un FUSE sans nom de type (davfs)
-  # l'est par sa source, une adresse. Un système de fichiers qui empile ou rassemble
-  # d'autres répertoires (overlay, eCryptfs, ZFS, un autre FUSE) ne dit pas où vivent ses
-  # données — peut-être dans la racine chiffrée —, ni un point de montage automatique pas
-  # encore monté (autofs).
+  # l'est par sa source, une adresse http(s). Un système de fichiers qui empile ou
+  # rassemble d'autres répertoires (overlay, eCryptfs, un FUSE local — rclone compris, dont
+  # un « remote » peut chiffrer un dossier de cette machine) ne dit pas où vivent ses
+  # données, ni un point de montage automatique pas encore monté (autofs), ni un pool ZFS
+  # sans qu'on l'interroge.
+  local hote hote_court
+  hote="$(hostname 2>/dev/null)" || hote=""; hote_court="${hote%%.*}"
+  case "$src" in
+    localhost[:/]*|*@localhost[:/]*|*://localhost[:/]*|*://localhost|127.*|*@127.*|*://127.*|\[::1\]*|*@\[::1\]*|*://\[::1\]*)
+      MOTIF="sa source ($src) désigne cette machine même : la copie vivrait sur elle"
+      return 0 ;;
+  esac
+  if [ -n "$hote_court" ]; then
+    case "$src" in
+      "$hote":*|"$hote_court":*|*@"$hote":*|*@"$hote_court":*|*://"$hote"[:/]*|*://"$hote_court"[:/]*)
+        MOTIF="sa source ($src) désigne cette machine même : la copie vivrait sur elle"
+        return 0 ;;
+    esac
+  fi
   case "$fs" in
-    fuse.sshfs|fuse.rclone|fuse.glusterfs|fuse.s3fs|fuse.jmtpfs) return 1 ;;
-    fuse) case "$src" in http://*|https://*) return 1 ;; esac ;;
+    fuse.sshfs|fuse.glusterfs|fuse.s3fs|fuse.jmtpfs|fuse.simple-mtpfs|fuse.go-mtpfs) return 1 ;;
+    fuse) case "$src" in [Hh][Tt][Tt][Pp]://*|[Hh][Tt][Tt][Pp][Ss]://*) return 1 ;; esac ;;
   esac
   case "$fs" in
-    overlay|aufs|ecryptfs|zfs|autofs|fuse|fuse.*)
+    zfs)
+      MOTIF="il vit sur un pool ZFS, qui ne se juge pas sans l'interroger — injugeable, donc refusé : pose la copie sur un autre système de fichiers, ou un partage réseau"
+      return 0 ;;
+    overlay|aufs|ecryptfs|autofs|fuse|fuse.*)
       MOTIF="il vit sur un système de fichiers $fs, qui ne dit pas où sont ses données — injugeable, donc refusé : pose la copie sur un disque à part ou un partage réseau"
       return 0 ;;
   esac
