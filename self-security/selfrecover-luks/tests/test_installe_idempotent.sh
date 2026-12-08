@@ -337,7 +337,7 @@ lancer() {
   [ "${1:-}" = -- ] && { shift; args=("$@"); }
   SORTIE="$(env PATH="$BANC/bin:$PATH" SELFRECOVER_OUTILS="$BANC/bin" SELFRECOVER_RACINE="$r" \
               SELFRECOVER_TMPDIR="$BANC/tmp" FAUX_JOURNAL="$JOURNAL" FAUX_NOYAU="$KR" ROOT_NAME=racine_crypt \
-              "${vars[@]}" timeout 120 bash "$ATELIER/install.sh" "${args[@]}" < <(if [ -n "${REPONSES:-}" ]; then printf '%s\n' $REPONSES; else yes o; fi) 2>&1)"
+              "${vars[@]}" timeout 120 bash "$ATELIER/install.sh" "${args[@]}" < <(if [ -n "${REPONSES:-}" ]; then printf '%s\n' $REPONSES; else yes o; fi 2>/dev/null) 2>&1)"
   CODE=$?
 }
 
@@ -859,7 +859,7 @@ nouvelle_racine "$R" 14141414-banc-0000-0000-000000000014
 : > "$JOURNAL"
 ( env PATH="$BANC/bin:$PATH" SELFRECOVER_OUTILS="$BANC/bin" SELFRECOVER_RACINE="$R" SELFRECOVER_TMPDIR="$BANC/tmp" \
     FAUX_JOURNAL="$JOURNAL" FAUX_NOYAU="$KR" ROOT_NAME=racine_crypt ROOT_DEV="$BANC/verrou.img" DROPBEAR=non \
-    J_ACCEPTE_SANS_SAUVEGARDE=oui FAUX_CS_LENT=8 timeout 120 bash "$ATELIER/install.sh" < <(yes o) > "$BANC/verrou-a.out" 2>&1 ) &
+    J_ACCEPTE_SANS_SAUVEGARDE=oui FAUX_CS_LENT=8 timeout 120 bash "$ATELIER/install.sh" < <(yes o 2>/dev/null) > "$BANC/verrou-a.out" 2>&1 ) &
 PREMIER=$!
 sleep 3
 lancer "$R" ROOT_DEV="$BANC/verrou.img" DROPBEAR=non J_ACCEPTE_SANS_SAUVEGARDE=oui

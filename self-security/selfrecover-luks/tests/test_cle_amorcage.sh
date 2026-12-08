@@ -17,6 +17,10 @@
 # Usage  : bash tests/test_cle_amorcage.sh
 # Sortie : 0 si chaque propriété tient, 1 sinon.
 set -uo pipefail
+# 🔑 Le banc joue sous SIGPIPE ignoré, la condition du runner de CI, dont chaque
+# processus enfant hérite. Sans elle, un écrivain qui écrit dans un tube fermé meurt
+# en silence sur un poste et écrit son erreur sur la CI : vert ici, rouge là-bas.
+trap '' PIPE
 HERE="$(cd "$(dirname "$0")" && pwd)"
 MODULE="$(cd "$HERE/.." && pwd)"
 CLE="${CLE:-$MODULE/cle-amorcage.sh}"
@@ -50,6 +54,11 @@ mkdir -p "$T/sans-keygen"
 for outil in mktemp rm; do ln -s "$(command -v "$outil")" "$T/sans-keygen/$outil"; done
 BASH_BIN="$(command -v bash)"
 sans_keygen() { PATH="$T/sans-keygen" "$BASH_BIN" "$CLE" "$@"; }
+
+echo "▸ la condition de la CI — SIGPIPE ignoré, pour le banc et ce qu'il lance"
+sigign="$(awk '/^SigIgn:/ { print $2 }' /proc/self/status 2>/dev/null)"
+verifier "⭐ SIGPIPE ignoré, hérité par ce que le banc lance" oui \
+  "$([ -n "$sigign" ] && (( 0x$sigign & 0x1000 )) && echo oui || echo non)"
 
 echo "▸ la ligne bien formée — les options, UNE espace, puis la clé"
 printf '%s\n' "$A" > "$T/nue"

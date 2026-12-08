@@ -76,6 +76,10 @@ decoupe() {
   ID="${BASH_REMATCH[1]} ${BASH_REMATCH[2]}"
 }
 # Les options une par ligne : une virgule entre guillemets ne sépare rien.
+# Sa sortie se lit entière (here-string), jamais par `< <(…)` : un lecteur qui rend
+# tôt laisse cette boucle écrire dans un tube fermé, et quand SIGPIPE est ignoré
+# (unité systemd, runner de CI), chaque `printf` en dit l'erreur sur la sortie
+# d'erreur, que l'installateur affiche avec son bilan.
 UNE_OPTION='^(([^,"]|"([^"\\]|\\.)*")*)(,(.*))?$'
 options_une_par_ligne() {  # options_une_par_ligne <options>
   local reste="$1"
@@ -94,7 +98,7 @@ commande_de() {  # commande_de <options>
       o="${o#*=}"; o="${o#\"}"; o="${o%\"}"
       printf '%s\n' "$o"; return 0
     fi
-  done < <(options_une_par_ligne "$1")
+  done <<<"$(options_une_par_ligne "$1")"
   return 1
 }
 a_commande() { commande_de "$OPTS" >/dev/null; }
@@ -111,7 +115,7 @@ sans_no_pty() {  # sans_no_pty : la ligne courante (OPTS, CLE_PART) sans l'optio
   while IFS= read -r o; do
     [[ "${o,,}" == no-pty || "${o,,}" == restrict ]] && continue
     garde="${garde:+$garde,}$o"
-  done < <(options_une_par_ligne "$OPTS")
+  done <<<"$(options_une_par_ligne "$OPTS")"
   if [ -n "$garde" ]; then printf '%s %s\n' "$garde" "$CLE_PART"; else printf '%s\n' "$CLE_PART"; fi
 }
 empreinte() { printf '%s' "$1" | sha256sum | cut -c1-16; }

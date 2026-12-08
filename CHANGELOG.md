@@ -1352,7 +1352,8 @@ sur un travail incomplet. Mettre à jour une machine demandait des gestes recons
   qu'aucun `command=` ne bornait, et le second faisait refuser chaque image. `dropbear-initramfs` se juge à son état
   installé : retiré sans purge, `dpkg -s` le disait encore là, son crochet parti. Quand l'étape 6 crée
   `authorized_keys`, l'installation dit que les clés des `id_*.pub` ne seront plus embarquées.
-  `cle-amorcage.sh` perd son verbe `borner`, qui n'avait plus d'appelant.
+  `cle-amorcage.sh` perd son verbe `borner`, qui n'avait plus d'appelant, et lit ses options entières avant de les
+  parcourir : quand SIGPIPE est ignoré, comme sous une unité systemd, son bilan ne porte plus d'erreur d'écriture.
 - **Une sauvegarde d'en-tête périmée se voit à ses sels.** Chaque slot de la copie est comparé au disque par son
   sel, en LUKS2 comme en LUKS1, et le refus nomme le slot changé, retiré ou ajouté. Mesuré sur `cryptsetup` 2.7.5 :
   le compte des slots ne voit pas un changement de phrase, et le champ `Epoch` signale des changements sans danger
@@ -1394,7 +1395,7 @@ sur un travail incomplet. Mettre à jour une machine demandait des gestes recons
 
 Bancs : `tests/test_installe_idempotent.sh` (neuf, 243 cas, sans root sur une racine factice), `test_verifie_slots.sh`
 (neuf, 22), `test_quorum_rnd.sh` (neuf, 12) ; `test_garde_fou_image_chargee.sh` 74, `test_format_slot.sh` 44,
-`test_cle_amorcage.sh` 70, `test_sauvegardes.sh` 71, `test_secours_sans_shell.sh` 31, `test_label_derivation.sh` 4.
+`test_cle_amorcage.sh` 71, `test_sauvegardes.sh` 71, `test_secours_sans_shell.sh` 31, `test_label_derivation.sh` 4.
 Leurs doublures suivent les paquets de Debian 13 : le crochet de `dropbear-initramfs` embarque toujours
 `authorized_keys` — composé des `id_*.pub` sans ce fichier, vide sans clé — et `dropbear.conf`, `mkinitramfs` copie
 `initramfs.conf`, `conf.d/` et le `conf.d` du paquet que `/etc` ne masque pas, au nom retenu par son filtre (en
