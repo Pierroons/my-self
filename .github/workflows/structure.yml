@@ -197,6 +197,18 @@ jobs:
       - name: Garde-fou — un rejeu des canaris rend l'arbre comme il l'a trouvé
         run: bash scripts/tests/test_check_canaris.sh
 
+      # 🔑 Et le TRI de ce contrôle tient-il encore ? Il range chaque porte en
+      # trois classes — elle dit le total, elle est périmée, ou son banc n'a pas
+      # pu rendre de compte. Confondre les deux dernières lui fait accuser un
+      # littéral juste, sur le contrôle qu'on lance avant d'envoyer : rouge à
+      # tort, il apprend à passer outre son rouge, et il n'y a plus rien pour
+      # voir une porte vraiment périmée.
+      #
+      # ⚠️ Il ne mesure pas le dépôt : il se fabrique un bac de six bancs, un par
+      # cas de la frontière, et y copie le script éprouvé. Une demi-minute.
+      - name: Garde-fou — le tri des portes distingue « périmée » de « pas mesurée »
+        run: bash scripts/tests/test_check_portes.sh
+
       # 🔑 Les portes de comptage disent-elles encore le total de leur banc ? Un
       # banc qui gagne des cas laisse derrière lui le littéral qui le garde, et
       # la porte tombe sur un banc VERT.
