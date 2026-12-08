@@ -68,7 +68,7 @@ cas() {  # cas <libellé> <condition shell...>
 SORTIE=""; CODE=0
 lancer() {  # lancer [arguments d'install.sh]
   SORTIE="$(env ROOT_DEV="$LOOP" ROOT_NAME=banc_crypt DROPBEAR=non J_ACCEPTE_SANS_SAUVEGARDE=oui \
-              timeout 1200 bash "$MODULE/install.sh" "$@" < <(yes o) 2>&1)"
+              timeout 1200 bash "$MODULE/install.sh" "$@" < <(yes o 2>/dev/null) 2>&1)"
   CODE=$?
 }
 dit() { grep -qF -- "$1" <<<"$SORTIE"; }
