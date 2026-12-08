@@ -1289,9 +1289,9 @@ ayant renoncé aux contrôles qui touchent au système.
 
 ---
 
-## [SelfRecover-LUKS v0.7.0] — 3 décembre 2026
+## [SelfRecover-LUKS v0.7.0] — 8 décembre 2026
 
-### SelfRecover-LUKS 0.7.0 — l'installateur finit le travail quand on le relance, et ne dit TERMINÉ que si tout est en place — 3 décembre 2026
+### SelfRecover-LUKS 0.7.0 — l'installateur finit le travail quand on le relance, et ne dit TERMINÉ que si tout est en place — 8 décembre 2026
 
 Version mineure : `install.sh` change de forme, et une machine déjà équipée se met à jour en le relançant.
 

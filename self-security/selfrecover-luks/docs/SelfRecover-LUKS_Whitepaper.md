@@ -4,7 +4,7 @@
 > *Un déverrouillage qui ne dépend d'aucun tiers — pas de cloud, pas de serveur de clés réseau.*
 > *Architecture, sécurité et déploiement*
 
-Écosystème MySelf — pilier Self-Security · Version 0.7.0 · 3 décembre 2026 · AGPL-3.0-or-later
+Écosystème MySelf — pilier Self-Security · Version 0.7.0 · 8 décembre 2026 · AGPL-3.0-or-later
 📥 Aussi disponible en DOCX (impression / diffusion) : [SelfRecover-LUKS_Whitepaper.docx](./SelfRecover-LUKS_Whitepaper.docx)
 
 ---
