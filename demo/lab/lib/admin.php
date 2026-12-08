@@ -115,13 +115,13 @@ final class Admin
         return $stmt->fetchAll();
     }
 
-    /** Votes tombés : plafonds, part des comptes récents, croisements ; `pack_voting` dans les données d'avant la 0.9.0. */
+    /** Votes tombés : plafonds, part des comptes récents, croisements ; `pack_voting` dans les données d'avant la 0.9.0. `voter` est null pour un compte supprimé. */
     public static function blockedVotes(PDO $pdo, int $limit = 20): array
     {
         $stmt = $pdo->prepare(
             'SELECT v.target_type, v.target_id, v.value, v.blocked_reason, v.created_at,
                     a.username AS voter
-               FROM mod_votes v JOIN accounts a ON a.id = v.voter_id
+               FROM mod_votes v LEFT JOIN accounts a ON a.id = v.voter_id
               WHERE v.blocked = 1 ORDER BY v.created_at DESC LIMIT ?'
         );
         $stmt->execute([$limit]);
@@ -133,7 +133,8 @@ final class Admin
      * aucun ne s'inscrit plus. Une ligne par votant et
      * par cible : un même épisode en laisse plusieurs quand le groupe a frappé
      * plusieurs personnes le même jour, et c'est voulu — le rang ne dit pas
-     * l'ampleur, seulement le nombre de fois où l'on a recommencé.
+     * l'ampleur, seulement le nombre de fois où l'on a recommencé. `votant` ou
+     * `cible` est null pour un compte supprimé.
      */
     public static function packEpisodes(PDO $pdo, int $limit = 20): array
     {
@@ -141,8 +142,8 @@ final class Admin
             'SELECT f.rang, f.action, f.detected_at,
                     v.username AS votant, c.username AS cible
                FROM mod_pack_flags f
-               JOIN accounts v ON v.id = f.voter_id
-               JOIN accounts c ON c.id = f.target_author
+          LEFT JOIN accounts v ON v.id = f.voter_id
+          LEFT JOIN accounts c ON c.id = f.target_author
               ORDER BY f.detected_at DESC, f.id DESC LIMIT ?'
         );
         $stmt->execute([$limit]);

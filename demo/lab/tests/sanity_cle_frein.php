@@ -13,10 +13,15 @@
  *
  * ⚠️ Le cas qui a motivé le masque binaire plutôt qu'un motif de texte : une
  * adresse à zéros compressés (`2001:db8::1`) n'a que trois champs avant `::`. Un
- * motif qui en attend quatre la laisse passer entière — c'est l'angle mort que le
- * `map $cle_frein` du vhost porte encore (inscrit à `defauts.md`), et que cette
- * fonction n'a pas. Les deux derniers cas en dessous sont là pour qu'une
- * réécriture « plus simple » par expression régulière se fasse voir.
+ * motif qui en attend quatre la laisse passer entière. Les cas des formes
+ * compressées sont là pour qu'une réécriture « plus simple » par expression
+ * régulière se fasse voir.
+ *
+ * Le vhost, lui, ne dispose que du texte : son `map $cle_frein` porte une règle
+ * par position du `::`. La dernière section lit ces règles dans le gabarit
+ * (`deploy/ctf-s2/nginx-ctf.conf`), les applique aux adresses écrites comme nginx
+ * les écrit, et compare leur préfixe à celui de `client_ip()` : les deux remparts
+ * comptent le même /64, et c'est mesuré.
  *
  * Usage : php tests/sanity_cle_frein.php
  */
@@ -118,6 +123,92 @@ v('⭐ deux valeurs non reconnues ne se confondent PAS',
     cle('zzz') !== cle('yyy'));
 v('une origine absente reste nulle, et n\'est pas rattrapée', cle(null) === null, var_export(cle(null), true));
 v('une origine vide reste nulle', cle('') === null, var_export(cle(''), true));
+
+echo "\n▸ Le vhost compte le même préfixe que l'application\n";
+
+/**
+ * Les règles du `map $cle_frein` du gabarit, dans leur ordre : [motif PCRE ou null pour
+ * `default`, valeur]. nginx compile ces motifs avec PCRE, comme `preg_match`.
+ *
+ * @return array{0: list<array{0: ?string, 1: string}>, 1: int} les règles lues, et le
+ *         nombre de lignes du bloc — une ligne que la lecture saute rend le banc rouge
+ */
+function regles_du_vhost(): array
+{
+    $vhost = file_get_contents(__DIR__ . '/../../../deploy/ctf-s2/nginx-ctf.conf');
+    if ($vhost === false || preg_match('/^map \$remote_addr \$cle_frein \{\n(.*?)\n\}/ms', $vhost, $bloc) !== 1) {
+        return [[], 0];
+    }
+    $lignes = array_values(array_filter(explode("\n", $bloc[1]), static fn (string $l): bool => trim($l) !== ''));
+    $regles = [];
+    foreach ($lignes as $ligne) {
+        if (preg_match('/^\s*(~\*?)(\S+)\s+"([^"]*)";\s*$/', $ligne, $r) === 1) {
+            $regles[] = ['#' . $r[2] . '#' . ($r[1] === '~*' ? 'i' : ''), $r[3]];
+        } elseif (preg_match('/^\s*default\s+(\$remote_addr);\s*$/', $ligne, $r) === 1) {
+            $regles[] = [null, $r[1]];
+        }
+    }
+
+    return [$regles, count($lignes)];
+}
+
+/** La clé que le vhost rend pour une adresse écrite comme nginx l'écrit. */
+function cle_vhost(array $regles, string $adresse): string
+{
+    foreach ($regles as [$motif, $valeur]) {
+        if ($motif !== null && preg_match($motif, $adresse, $m) !== 1) {
+            continue;
+        }
+
+        return (string) preg_replace_callback('/\$([a-z0-9_]+)/', static fn (array $v): string =>
+            $v[1] === 'remote_addr' ? $adresse : (string) ($m[$v[1]] ?? ''), $valeur);
+    }
+
+    return $adresse;
+}
+
+[$regles, $lignesDuBloc] = regles_du_vhost();
+v('le map du vhost se lit en entier, et finit par `default $remote_addr`',
+    $regles !== [] && count($regles) === $lignesDuBloc && end($regles)[0] === null,
+    count($regles) . ' règle(s) lue(s) sur ' . $lignesDuBloc . ' ligne(s)');
+
+// Les adresses telles que nginx les écrit : `$remote_addr` sort de `ngx_inet6_ntop()`,
+// qui compresse comme `inet_ntop()` — la plus longue suite d'au moins deux groupes nuls,
+// la première à égalité, en minuscules et sans zéro de tête. Le premier groupe reste dans
+// 2000::/3, où aucun des deux n'écrit de queue IPv4. Chaque forme de zéros sur les huit
+// groupes (128 avec un premier groupe non nul), huit tirages chacune.
+mt_srand(20261204);
+$ecartVhost = null;
+$ecartAccord = null;
+$nombre = 0;
+for ($forme = 0x80; $forme < 0x100; $forme++) {
+    for ($tirage = 0; $tirage < 8; $tirage++) {
+        $groupes = [];
+        for ($k = 0; $k < 8; $k++) {
+            $groupes[] = (($forme >> (7 - $k)) & 1) === 0 ? 0 : ($k === 0 ? mt_rand(0x2000, 0x3fff) : mt_rand(1, 0xffff));
+        }
+        $texte = (string) inet_ntop(pack('n*', ...$groupes));
+        $attendue = vsprintf('%x:%x:%x:%x::', array_slice($groupes, 0, 4));
+        $rendue = cle_vhost($regles, $texte);
+        $nombre++;
+        if ($ecartVhost === null && $rendue !== $attendue) {
+            $ecartVhost = "$texte → $rendue, attendu $attendue";
+        }
+        $paquet = @inet_pton($rendue);
+        if ($ecartAccord === null && ($paquet === false || inet_ntop($paquet) !== cle($texte))) {
+            $ecartAccord = "$texte → vhost $rendue, application " . cle($texte);
+        }
+    }
+}
+v("⭐ le vhost rend à chaque adresse les quatre groupes de son /64, sur toutes les formes de zéros ($nombre adresses)",
+    $ecartVhost === null, (string) $ecartVhost);
+v('⭐ le vhost et l\'application comptent le même /64', $ecartAccord === null, (string) $ecartAccord);
+v('une IPv4 garde son /24 dans le vhost', cle_vhost($regles, '203.0.113.45') === '203.0.113.0',
+    cle_vhost($regles, '203.0.113.45'));
+v('une forme que le vhost ne reconnaît pas reste entière, jamais une constante',
+    cle_vhost($regles, '::ffff:203.0.113.45') === '::ffff:203.0.113.45'
+        && cle_vhost($regles, 'pas-une-ip') === 'pas-une-ip',
+    cle_vhost($regles, '::ffff:203.0.113.45') . ' · ' . cle_vhost($regles, 'pas-une-ip'));
 
 echo "\n" . ($echecs === 0
     ? "OK — $reussites/$reussites contrôles conformes.\n"

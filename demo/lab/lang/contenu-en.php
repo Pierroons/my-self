@@ -321,6 +321,38 @@ return [
     'Vote suspendu jusqu\'au %s.' => 'Vote suspended until %s.',
     'Aucune suspension du vote en cours sur ce compte.' => 'No vote suspension in progress on this account.',
     'Vote rendu.' => 'Vote given back.',
+    'Ce compte ne figure pas parmi les arbitres que l\'instance déclare.'
+        => 'This account is not among the arbiters the instance declares.',
+    'Le compte a changé depuis l\'affichage : un autre geste est passé. Relis son état avant d\'agir.'
+        => 'The account changed since it was displayed: another action went through. Read its state again before acting.',
+    'Cette peine a été graciée : il n\'y a plus rien à contester.'
+        => 'This penalty was pardoned: there is nothing left to appeal.',
+    'Le délai de recours contre cette peine est passé.' => 'The time to appeal this penalty has passed.',
+    'Une grâce a remis ton compte au départ après cette peine : il n\'y a plus rien à contester.'
+        => 'A pardon reset your account to its starting point after this penalty: there is nothing left to appeal.',
+    'Un recours contre cette peine attend déjà sa réponse.' => 'An appeal against this penalty is already waiting for its answer.',
+    'Un recours a déjà tout accordé pour cette peine.' => 'An appeal has already granted everything for this penalty.',
+    'Les deux recours de cette période ont eu leur réponse : un nouveau s\'ouvrira à la suivante, si la peine court encore.'
+        => 'Both appeals of this period have been answered: a new one will open with the next period, if the penalty is still running.',
+    'Le premier recours a eu sa réponse ; un second arbitre ne se saisit que pour les peines les plus longues.'
+        => 'The first appeal has been answered; a second arbiter is only brought in for the longest penalties.',
+    'Aucune peine à contester.' => 'No penalty to appeal.',
+    'Recours déposé : un arbitre y répond, en principe avant le %s. Ta peine continue pendant ce temps.'
+        => 'Appeal filed: an arbiter answers it, normally before %s. Your penalty continues in the meantime.',
+    'Issue inconnue : 0 (rien), 1 (reste levé), 2 (+ strike rendu) ou 3 (+ réputation rendue).'
+        => 'Unknown outcome: 0 (nothing), 1 (rest lifted), 2 (+ strike given back) or 3 (+ reputation given back).',
+    'Recours introuvable.' => 'Appeal not found.',
+    'Ce recours n\'attend plus de réponse.' => 'This appeal no longer waits for an answer.',
+    'Au second recours, répond un arbitre qui n\'a ni prononcé ni prolongé la peine, ni répondu au premier.'
+        => 'The second appeal is answered by an arbiter who neither imposed nor extended the penalty, nor answered the first.',
+    'Cette peine est finie : il n\'en reste rien à lever. Le strike se rend par l\'issue 2.'
+        => 'This penalty is over: nothing is left to lift. The strike is given back by outcome 2.',
+    'Réponse inscrite : la peine est maintenue.' => 'Answer recorded: the penalty is upheld.',
+    'Réponse inscrite : un recours précédent avait déjà accordé cela.' => 'Answer recorded: an earlier appeal had already granted that.',
+    'Réponse inscrite : il n\'y avait rien à rendre.' => 'Answer recorded: there was nothing to give back.',
+    'Réponse inscrite, et son issue appliquée.' => 'Answer recorded, and its outcome applied.',
+    'Un recours contre cette peine attend sa réponse : réponds-y (l\'issue 1 lève le reste) plutôt que de changer la peine par un autre geste.'
+        => 'An appeal against this penalty is waiting for its answer: answer it (outcome 1 lifts the rest) rather than changing the penalty through another action.',
     'SelfModerate attend sa configuration : l\'hôte appelle Moderate::setConfig() avec Config::prod(Messagerie::DM ou Messagerie::HORS_MOTEUR), ou Config::demo() pour une démonstration, avant tout appel au moteur.'
         => 'SelfModerate is waiting for its configuration: the host calls Moderate::setConfig() with Config::prod(Messagerie::DM or Messagerie::HORS_MOTEUR), or Config::demo() for a demonstration, before any call to the engine.',
     'Un ban sans fin ne se lève qu\'avec un motif écrit.' => 'An endless ban is only lifted with a written reason.',

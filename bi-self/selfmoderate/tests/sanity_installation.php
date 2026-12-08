@@ -56,6 +56,8 @@ function hote(string $chemin = ':memory:', string $classe = PDO::class): PDO
     $p->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
     $p->exec('CREATE TABLE IF NOT EXISTS accounts (id INTEGER PRIMARY KEY, username TEXT NOT NULL, created_at)');
     $p->exec('CREATE TABLE IF NOT EXISTS posts (id INTEGER PRIMARY KEY, account_id INTEGER NOT NULL)');
+    // Ici, tout compte arbitre : le banc éprouve la montée, pas le choix des arbitres.
+    $p->exec('CREATE VIEW IF NOT EXISTS arbitres AS SELECT id AS account_id FROM accounts');
 
     return $p;
 }
@@ -199,6 +201,9 @@ function sansFait(array $rapport): array
 
 const SERVICE_HORS_MOTEUR = Messagerie::HORS_MOTEUR;
 
+/** Les colonnes que la 0.9.0 ajoute à `member_moderation` après `strikes_admin` : la suspension visible, la grâce, la remise des strikes, les gestes. */
+const VOTE_RETIRE = ['vote_retire_par_id', 'vote_retire_par_nom', 'vote_retire_motif', 'vote_retire_le', 'gracie_peine', 'strikes_remis_peine', 'strikes_repris_le', 'gestes'];
+
 /** Une connexion qui répond comme PDO avant PHP 8.4 : elle ne voit que les transactions ouvertes par `beginTransaction()`. */
 final class PdoDAvant extends PDO
 {
@@ -260,9 +265,9 @@ $montee1 = empreinte($nue);
 $relance1 = Moderate::monter($nue);
 $tables1 = count(etapes($fait1, 'table'));
 $index1  = count(etapes($fait1, 'index'));
-$tables1 === 8 && $index1 === 10 && etapes($fait1, 'colonne', 'reprise', 'constat', 'refus', 'prealable') === []
+$tables1 === 10 && $index1 === 14 && etapes($fait1, 'colonne', 'reprise', 'constat', 'refus', 'prealable') === []
     && !in_array(false, array_column($fait1, 'fait'), true) && $relance1 === [] && empreinte($nue) === $montee1
-    ? ok('⭐ une base nue reçoit les huit tables et les dix index du moteur, sans configuration ni reprise ; relancée, monter() ne dit rien et n\'écrit rien')
+    ? ok('⭐ une base nue reçoit les dix tables et les quatorze index du moteur, sans configuration ni reprise ; relancée, monter() ne dit rien et n\'écrit rien')
     : nok('⭐ une base nue n\'est pas montée d\'un coup, ou la relance écrit encore : ' . dit(['tables' => $tables1, 'index' => $index1, 'relance' => $relance1, 'intacte' => empreinte($nue) === $montee1]));
 
 // ── 2. À blanc, elle dit ce qu'elle fera et n'écrit rien ──────────────────────
@@ -298,17 +303,18 @@ in_array('prealable:config', etapes($aBlanc3), true) && str_contains((string) $r
 etapes($aBlanc3, 'reprise') === ['reprise:signaux', 'reprise:bans'] && etapes($aBlanc3, 'reprise') === etapes($fait3, 'reprise')
     ? ok('à blanc, une base de la 0.6 s\'entend annoncer les deux reprises que la passe joue ensuite')
     : nok('l\'à-blanc tait une reprise que la passe joue : ' . dit(['a_blanc' => etapes($aBlanc3, 'reprise'), 'passe' => etapes($fait3, 'reprise')]));
-etapes($fait3, 'colonne') === ['colonne:member_moderation.strikes_admin', 'colonne:member_moderation.chute_soldee_le',
-                                'colonne:member_moderation.chute_soldee_vote', 'colonne:member_moderation.soutien_lu_le', 'colonne:mod_votes.voter_created_at']
-    && etapes($fait3, 'table') === ['table:mod_horloge', 'table:mod_signaux', 'table:mod_peines', 'table:mod_peine_causes']
+etapes($fait3, 'colonne') === ['colonne:member_moderation.strikes_admin', ...array_map(static fn (string $c): string => "colonne:member_moderation.$c", VOTE_RETIRE),
+                                'colonne:member_moderation.chute_soldee_le', 'colonne:member_moderation.chute_soldee_vote',
+                                'colonne:member_moderation.soutien_lu_le', 'colonne:mod_votes.voter_created_at']
+    && etapes($fait3, 'table') === ['table:mod_horloge', 'table:mod_signaux', 'table:mod_peines', 'table:mod_peine_causes', 'table:mod_recours', 'table:mod_peine_decideurs']
     && $reprises3 === ['signaux' => 2, 'bans' => 1] && etapes($fait3, 'constat') === []
     && $relance3 === [] && empreinte($v06) === $montee3 && $bans3 === null && count($lus3 ?? []) === 1
-    ? ok('⭐ une base de la 0.6 reçoit ses cinq colonnes et ses quatre tables, les signaux et les bans sont repris dans la même passe, l\'arbitre lit le ban ; relancée, rien')
+    ? ok('⭐ une base de la 0.6 reçoit ses colonnes et ses six tables, les signaux et les bans sont repris dans la même passe, l\'arbitre lit le ban ; relancée, rien')
     : nok('⭐ une base de la 0.6 n\'est pas montée en une passe : ' . dit(['faites' => etapes($fait3), 'reprises' => $reprises3, 'relance' => $relance3, 'bans' => $bans3]));
 $remplies3 = array_column(array_filter($fait3, static fn (array $e): bool => $e['etape'] === 'colonne' && isset($e['comptes'])), 'comptes', 'objet');
 is_int($dates3[1] ?? null) && is_int($dates3[2] ?? null) && $dates3[1] > 0 && $dates3[2] > 0 && array_key_exists(3, $dates3) && $dates3[3] === null
-    && $remplies3 === ['member_moderation.chute_soldee_vote' => 0, 'mod_votes.voter_created_at' => 2]
-    ? ok('la date de création des votants est reprise des comptes dans la passe qui ajoute la colonne : un entier, des chiffres en texte ; une date en clair ne donne rien')
+    && $remplies3 === ['member_moderation.strikes_repris_le' => 1, 'member_moderation.chute_soldee_vote' => 0, 'mod_votes.voter_created_at' => 2]
+    ? ok('la date de création des votants est reprise des comptes dans la passe qui ajoute la colonne : un entier, des chiffres en texte ; une date en clair ne donne rien ; les strikes repris se datent de la montée')
     : nok('la date des votants n\'est pas reprise, une date en clair passe, ou le rapport ne dit pas combien de lignes sont remplies : ' . dit([$dates3, $remplies3]));
 } catch (Throwable $t) {
     casse('⭐ une base de la 0.6 n\'est pas montée en une passe', $t);
@@ -321,7 +327,7 @@ $signaux4 = (int) $v08->query('SELECT COUNT(*) FROM mod_signaux')->fetchColumn()
 $fait4 = Moderate::monter($v08);
 $reprises4 = array_column(array_filter($fait4, static fn (array $e): bool => $e['etape'] === 'reprise'), 'comptes', 'objet');
 $reprises4 === ['bans' => 1] && (int) $v08->query('SELECT COUNT(*) FROM mod_signaux')->fetchColumn() === $signaux4
-    && etapes($fait4, 'table') === ['table:mod_horloge', 'table:mod_peines', 'table:mod_peine_causes'] && Moderate::monter($v08) === []
+    && etapes($fait4, 'table') === ['table:mod_horloge', 'table:mod_peines', 'table:mod_peine_causes', 'table:mod_recours', 'table:mod_peine_decideurs'] && Moderate::monter($v08) === []
     ? ok('une base de la 0.8.0, qui porte déjà ses signaux, ne les reprend pas : seuls les bans le sont, avec la table que monter() crée')
     : nok('la reprise des signaux est rejouée sur une base qui les porte, ou celle des bans manque : ' . dit(['reprises' => $reprises4, 'faites' => etapes($fait4)]));
 } catch (Throwable $t) {
@@ -353,7 +359,7 @@ foreach (['0.6.0' => $v06, '0.8.0' => $v08] as $version => $base) {
         $ecarts5[] = $version;
     }
 }
-$ecarts5 === [] && count($neuve5) === 8
+$ecarts5 === [] && count($neuve5) === 10
     ? ok('⭐ montées, les bases de la 0.6 et de la 0.8.0 ont les colonnes et les index d\'une base neuve, comparés par nom')
     : nok('⭐ une base montée n\'a pas la forme d\'une base neuve : ' . dit($ecarts5));
 } catch (Throwable $t) {
@@ -549,9 +555,9 @@ $autre9 = Moderate::monter($ouvrir9(true));
 $retirees9 === 4 && str_contains($refus9, '« accounts » ne se lit pas') && $intacte9
     ? ok('avant que l\'hôte ait exposé ses comptes, la passe qui doit reprendre la date des votants est refusée, base intacte')
     : nok('monter() ajoute la colonne des dates sans pouvoir lire les comptes : ' . dit(['clés retirées' => $retirees9, 'refus' => $refus9, 'intacte' => $intacte9]));
-$dansMain9 === 8 && $aLHote9 === ['accounts créée' => 0, 'index sur dm' => 0, 'marque de l\'hôte' => 1, 'clés du moteur' => 0]
+$dansMain9 === 10 && $aLHote9 === ['accounts créée' => 0, 'index sur dm' => 0, 'marque de l\'hôte' => 1, 'clés du moteur' => 0]
     && is_int($date9) && etapes($fait9, 'reprise') === ['reprise:bans'] && $autre9 === []
-    ? ok('⭐ chez un hôte sans clé, aux comptes en vue temporaire d\'une base attachée, monter() pose ses huit tables dans la base principale, lit les comptes par la vue, et ne crée ni table de comptes, ni index sur dm, ni clé ; une autre connexion n\'a plus rien à faire')
+    ? ok('⭐ chez un hôte sans clé, aux comptes en vue temporaire d\'une base attachée, monter() pose ses dix tables dans la base principale, lit les comptes par la vue, et ne crée ni table de comptes, ni index sur dm, ni clé ; une autre connexion n\'a plus rien à faire')
     : nok('⭐ monter() touche à ce qui est à l\'hôte, ou ne monte pas sa base : ' . dit(['tables' => $dansMain9, 'hôte' => $aLHote9, 'date' => $date9, 'faites' => etapes($fait9), 'autre' => $autre9]));
 $hote9 = null;
 } catch (Throwable $t) {
@@ -1108,7 +1114,8 @@ try {
 // ── ⭐ 21. Une lecture que la base refuse n'est pas « aucun désaccord » ─────────
 // Une case ouverte sans signal, que la liste de l'arbitre refuse de taire. Sous un
 // PDO silencieux, pendant qu'une autre connexion tient la base : la liste lève,
-// elle ne rend pas « rien à revoir », et dit la cause que la base a rendue.
+// elle ne rend pas « rien à revoir », et dit la cause que la base a rendue. Le moteur
+// passe la connexion en mode exception le temps de l'appel, et rend à l'hôte son mode.
 try {
     Moderate::setConfig(null);
     $chemin21 = $dossier . '/silencieuse.sqlite';
@@ -1122,11 +1129,11 @@ try {
     $tient21->exec('BEGIN EXCLUSIVE');
     $rendu21 = null;
     $sous21 = (string) leve(static function () use ($arbitre21, &$rendu21): void { $rendu21 = Moderate::flaggedForReview($arbitre21); });
+    $mode21 = $arbitre21->getAttribute(PDO::ATTR_ERRMODE);
     $tient21->exec('ROLLBACK');
-    str_contains($vue21, 'migrerSignaux') && $rendu21 === null && str_contains($sous21, 'a refusé de dire si une reprise manque')
-        && str_contains($sous21, 'locked')
+    str_contains($vue21, 'migrerSignaux') && $rendu21 === null && str_contains($sous21, 'locked') && $mode21 === PDO::ERRMODE_SILENT
         ? ok('⭐ sous un PDO silencieux, une liste de l\'arbitre que la base refuse de lire lève : elle ne rend pas « rien à revoir » sur une reprise oubliée')
-        : nok('⭐ une lecture refusée se lit « aucun désaccord » : ' . dit(['lisible' => $vue21, 'refusée' => $sous21, 'rendu' => $rendu21]));
+        : nok('⭐ une lecture refusée se lit « aucun désaccord » : ' . dit(['lisible' => $vue21, 'refusée' => $sous21, 'rendu' => $rendu21, 'mode rendu' => $mode21]));
 } catch (Throwable $t) {
     casse('⭐ une lecture refusée se lit « aucun désaccord »', $t);
 }
@@ -1309,8 +1316,8 @@ try {
     $lecture25->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_SILENT);
     $lecture25->exec('PRAGMA query_only = 1');
     $seule25 = (string) leve(static fn () => Moderate::ensureRow($lecture25, 9));
-    if (!str_contains($seule25, 'a refusé une écriture dans member_moderation') || !str_contains($seule25, 'readonly')) {
-        $mal25['refus silencieux'] = $seule25;
+    if (!str_contains($seule25, 'readonly') || $lecture25->getAttribute(PDO::ATTR_ERRMODE) !== PDO::ERRMODE_SILENT) {
+        $mal25['refus silencieux'] = [$seule25, $lecture25->getAttribute(PDO::ATTR_ERRMODE)];
     }
     $horloge25 = hote();
     $horloge25->exec('CREATE TABLE mod_horloge (id INTEGER PRIMARY KEY CHECK (id = 1), instant INTEGER NOT NULL CHECK (instant < 0))');
@@ -1368,8 +1375,8 @@ try {
 // Sur une base 0.6.0 ou 0.8.0, les listes de l'arbitre et le balayage lèvent en
 // nommant ce qui manque et monter(), pas l'erreur de la base — table ou colonne
 // absente ; le balayage aussi quand aucun compte n'est dû, dans sa relecture des
-// quorums. Les listes aussi sur une base montée qui a perdu `mod_peines`, que le
-// balayage ne lit pas.
+// quorums, et sur une base montée qui a perdu une colonne. Les listes aussi sur une
+// base montée qui a perdu `mod_peines`.
 try {
     Moderate::setConfig(Config::prod(SERVICE_HORS_MOTEUR));
     $mal27 = [];
@@ -1391,6 +1398,13 @@ try {
     foreach ([
         'migrerSignaux() sur une 0.6.0' => static fn () => Moderate::migrerSignaux(ancienne('0.6.0')),
         'ensureRow() sur une base nue'  => static fn () => Moderate::ensureRow(hote(), 9),
+        // Toutes ses tables, une colonne en moins : la relecture des quorums la rencontre.
+        'balayerBansEchus() sur une base montée qui a perdu une colonne' => static function (): void {
+            $p = hote();
+            Moderate::monter($p);
+            $p->exec('ALTER TABLE member_moderation DROP COLUMN soutien_lu_le');
+            Moderate::balayerBansEchus($p);
+        },
     ] as $cas => $jouer) {
         $leve27 = (string) leve($jouer);
         if (!str_contains($leve27, 'n\'est pas au schéma du moteur') || !str_contains($leve27, 'Moderate::monter')) {
@@ -1705,6 +1719,83 @@ try {
 } catch (Throwable $t) {
     Moderate::setHorloge(null);
     casse('l\'instant inscrit redescend, ou change de type', $t);
+}
+
+// ── ⭐ 34. Une base montée depuis la 0.8.0 remet les strikes de ses comptes sans peine ──
+// La 0.8.0 ne porte pas l'historique des peines : un compte à strikes sans ban en cours n'a
+// aucune fin d'où compter. Ses strikes se comptent depuis la montée : une seconde avant le
+// délai, rien ; au délai, la lecture et le balayage les remettent à zéro, avec leur acte.
+try {
+    Moderate::setConfig(Config::prod(SERVICE_HORS_MOTEUR));
+    $p34 = ancienne('0.8.0');
+    $p34->exec('UPDATE member_moderation SET strikes = 2 WHERE account_id = 5');
+    $journal34 = new class implements Journal {
+        /** @var list<array<string, mixed>> */
+        public array $actes = [];
+
+        public function inscrire(array $acte): void
+        {
+            $this->actes[] = $acte;
+        }
+    };
+    Moderate::setJournal($journal34);
+    $t34 = time();
+    $h34 = $t34;
+    Moderate::setHorloge(static function () use (&$h34): int { return $h34; });
+    Moderate::monter($p34);
+    $remise34 = Moderate::config()->remiseStrikesSecondes;
+    $h34 = $t34 + $remise34 - 1;
+    $avant34 = Moderate::getReputation($p34, 5)['strikes'];
+    Moderate::balayerBansEchus($p34);
+    $base34 = (int) $p34->query('SELECT strikes FROM member_moderation WHERE account_id = 5')->fetchColumn();
+    $h34 = $t34 + $remise34;
+    $lu34 = Moderate::getReputation($p34, 5)['strikes'];
+    Moderate::balayerBansEchus($p34);
+    $apres34 = (int) $p34->query('SELECT strikes FROM member_moderation WHERE account_id = 5')->fetchColumn();
+    $remises34 = array_values(array_filter($journal34->actes, static fn (array $a): bool => $a['acte'] === 'strikes_remis' && $a['compte'] === 5));
+    Moderate::setHorloge(null);
+    Moderate::setJournal(null);
+    $avant34 === 2 && $base34 === 2 && $lu34 === 0 && $apres34 === 0 && count($remises34) === 1 && ($remises34[0]['debut'] ?? null) === $t34
+        ? ok('⭐ une base montée depuis la 0.8.0 compte depuis la montée les strikes d\'un compte sans peine : au délai, la lecture et le balayage les remettent à zéro, avec leur acte')
+        : nok('⭐ une base montée depuis la 0.8.0 ne remet jamais les strikes d\'un compte sans peine : ' . dit([$avant34, $base34, $lu34, $apres34, $remises34]));
+} catch (Throwable $t) {
+    Moderate::setHorloge(null);
+    Moderate::setJournal(null);
+    casse('⭐ une base montée depuis la 0.8.0 ne remet jamais les strikes d\'un compte sans peine', $t);
+}
+
+// ── ⭐ 35. Chaque entrée publique qui reçoit une connexion prend le garde du mode exception ──
+// Lu dans le source : la première instruction de chaque méthode publique de Moderate qui
+// reçoit un PDO passe la connexion en mode exception. Une entrée oubliée lirait `false`
+// sous un PDO silencieux, et les branches qui le traitaient ne sont plus là.
+try {
+    $classe35 = new ReflectionClass(Moderate::class);
+    $source35 = file((string) $classe35->getFileName(), FILE_IGNORE_NEW_LINES);
+    $sans35 = [];
+    $vues35 = 0;
+    foreach ($classe35->getMethods(ReflectionMethod::IS_PUBLIC) as $m35) {
+        $pdo35 = array_values(array_filter($m35->getParameters(), static fn (ReflectionParameter $p): bool => (string) $p->getType() === 'PDO'))[0] ?? null;
+        if (!$m35->isStatic() || $m35->getDeclaringClass()->getName() !== Moderate::class || $pdo35 === null) {
+            continue;
+        }
+        $vues35++;
+        $corps35 = array_slice($source35, $m35->getStartLine() - 1, $m35->getEndLine() - $m35->getStartLine() + 1);
+        $ouverture35 = null;
+        foreach ($corps35 as $n35 => $ligne35) {
+            if (preg_match('/^    (\{|\).*\{)$/', $ligne35) === 1) {
+                $ouverture35 = $n35;
+                break;
+            }
+        }
+        if ($ouverture35 === null || trim($corps35[$ouverture35 + 1] ?? '') !== '$garde = self::enExceptions($' . $pdo35->getName() . ');') {
+            $sans35[] = $m35->getName();
+        }
+    }
+    $sans35 === [] && $vues35 >= 40
+        ? ok('⭐ chaque entrée publique de Moderate qui reçoit une connexion la passe d\'abord en mode exception (' . $vues35 . ' entrées)')
+        : nok('⭐ une entrée publique lit ou écrit sans le garde du mode exception : ' . dit(['sans' => $sans35, 'vues' => $vues35]));
+} catch (Throwable $t) {
+    casse('⭐ une entrée publique lit ou écrit sans le garde du mode exception', $t);
 }
 
 Moderate::setJournal(null);

@@ -94,6 +94,21 @@ case "${1:-}" in
               exit 2 ;;
 esac
 
+# ⚠️ Le `case` ci-dessus ne lit que `$1`, et rien ne refusait les suivants :
+# `--range <plage> --staged` auditait la plage et ignorait l'index EN SILENCE,
+# pendant que l'appelant croyait l'avoir audité. Un seul mode par appel.
+case "${1:-}" in
+  --message|--range) ATTENDUS=2 ;;
+  "")                ATTENDUS=0 ;;
+  *)                 ATTENDUS=1 ;;
+esac
+if [ $# -gt "$ATTENDUS" ]; then
+  printf '\033[31m✗ Argument en trop : %s\033[0m\n' "${*:$((ATTENDUS + 1))}" >&2
+  echo "  Un seul mode par appel. Deux modes à la suite n'en jouaient qu'un," >&2
+  echo "  sans le dire : relance l'audit une fois par mode." >&2
+  exit 2
+fi
+
 # 🔑 Une plage INVALIDE ne vaut pas une plage vide, et rien ne les distinguait.
 #
 # Après une réécriture d'historique, le SHA que porte le distant n'existe plus
@@ -174,6 +189,15 @@ lisible() {
 # un octet NUL dans les huit premiers kilo-octets.
 binaire() {
   local n
+  # ⚠️ Une extension textuelle connue n'est jamais « binaire ». Un seul octet
+  # NUL — collé d'un presse-papiers, laissé par un éditeur — faisait quitter un
+  # `.md` ou un `.json` du contrôle de contenu, et c'est justement le texte
+  # rédigé que les motifs cherchent. Le critère de git reste appliqué au reste.
+  case "${1,,}" in
+    *.md|*.txt|*.json|*.yml|*.yaml|*.sh|*.py|*.php|*.js|*.mjs|*.css|*.html|\
+    *.xml|*.csv|*.toml|*.ini|*.cfg|*.conf|*.sql|*.rb|*.pl|*.lua|*.tsv)
+      return 1 ;;
+  esac
   n=$(contenu "$1" | head -c 8000 | tr -dc '\000' | wc -c)
   [ "${n:-0}" -gt 0 ]
 }
@@ -256,6 +280,30 @@ if [ ! -f "$PATTERNS" ]; then
 fi
 mapfile -t MOTIFS < <(grep -vE '^\s*(#|$)' "$PATTERNS")
 [ ${#MOTIFS[@]} -eq 0 ] && { red "✗ Aucun motif dans $PATTERNS"; exit 2; }
+
+# ⚠️ Un motif qui COMPILE peut ne rien pouvoir matcher, et il était compté parmi
+# les motifs actifs : l'en-tête annonçait une protection qui n'existait pas. Un
+# retour chariot laissé par un éditeur Windows, une marque d'ordre d'octets en
+# tête, ne se rencontrent dans aucun fichier audité.
+#
+# 🔑 Reste NON couverte, et c'est délibéré : la forme décomposée d'un accent
+# (« é » écrit « e » suivi d'un diacritique combinant), qui ne matcherait qu'un
+# corpus lui-même décomposé. La détecter ici demanderait de juger des octets que
+# le grec et le cyrillique partagent avec les diacritiques — un contrôle qui
+# crie à tort coûte plus que le trou qu'il ferme.
+for m in "${MOTIFS[@]}"; do
+  case "$m" in
+    *$'\r'*)
+      red "✗ Motif inerte : « ${m//$'\r'/<CR>} » porte un retour chariot."
+      echo "  Il ne peut matcher aucun fichier audité. Retire les fins de ligne" >&2
+      echo "  Windows de $PATTERNS (dos2unix, ou :set ff=unix sous vim)." >&2
+      exit 2 ;;
+    $'\xef\xbb\xbf'*)
+      red "✗ Motif inerte : une marque d'ordre d'octets précède « ${m#$'\xef\xbb\xbf'} »."
+      echo "  Enregistre $PATTERNS en UTF-8 sans BOM." >&2
+      exit 2 ;;
+  esac
+done
 
 # La validité d'un motif est une propriété du FICHIER DE MOTIFS, pas du fichier
 # audité : elle se mesure une fois, ici, et le refus arrive avant la première
@@ -376,6 +424,21 @@ if [ -f "$ALLOWLIST" ]; then
   while IFS=$'\t' read -r glob _raison; do
     [ -z "${glob:-}" ] && continue
     case "$glob" in \#*) continue ;; esac
+    # 🔑 L'ancrage est EXIGÉ, et c'était un défaut vivant : `exclu()` compare
+    # sans ancre de début, donc une entrée `zxcvbn\.js$` écartait aussi
+    # `vendor/faux-zxcvbn.js` du grep de contenu, où qu'il soit — et les onze
+    # entrées réelles étaient toutes dans ce cas. Ancrer dans la comparaison
+    # aurait cassé leur usage légitime : l'audit relit tout l'historique, et un
+    # même fichier y a porté plusieurs chemins. On exige donc que l'intention
+    # soit écrite.
+    if [[ "$glob" != '^'* || "$glob" != *'$' ]]; then
+      red "✗ $ALLOWLIST : « $glob » n'est pas ancrée aux deux bouts."
+      echo "  Sans ancre, une entrée écarte tout chemin qui finit par elle :" >&2
+      echo "  « zxcvbn\\.js\$ » couvrait aussi « vendor/faux-zxcvbn.js »." >&2
+      echo "  Écris « ^(.*/)?zxcvbn\\.js\$ » pour ce nom de base où qu'il soit," >&2
+      echo "  ou « ^chemin/exact\$ » pour un seul fichier." >&2
+      exit 2
+    fi
     EXCLUDES+=("$glob")
   done < <(grep -vE '^\s*(#|$)' "$ALLOWLIST")
 fi
@@ -486,9 +549,29 @@ suspecte() {
 # endroit qu'AUCUN outil ne scanne — et le seul où l'on écrit spontanément ce
 # qu'on vient de masquer. « retire le nom X de la démo » publie X pour de bon.
 if [ "$MODE" = "message" ]; then
-  [ -f "$MSGFILE" ] || exit 0
-  # Ignorer les lignes de commentaire que git ajoute lui-même.
-  CORPS=$(grep -v '^#' "$MSGFILE" 2>/dev/null || true)
+  # ⚠️ Un fichier absent, illisible, un répertoire ou un argument manquant
+  # rendaient 0 et une sortie VIDE : c'était le seul étage qui ne distinguait
+  # pas « rien trouvé » de « rien lu », sur la seule surface qu'aucun scanner
+  # de secrets ne lit.
+  if [ -z "$MSGFILE" ]; then
+    red "✗ --message attend un fichier."
+    exit 2
+  fi
+  if [ ! -f "$MSGFILE" ] || [ ! -r "$MSGFILE" ]; then
+    red "✗ Message illisible : $MSGFILE"
+    echo "  Le message de commit est la seule surface qu'aucun scanner ne lit :" >&2
+    echo "  l'audit ne conclut pas sans l'avoir lue." >&2
+    exit 2
+  fi
+  # 🔑 Les lignes `#` SE LISENT, et c'est l'inverse de ce que faisait ce script.
+  # Le `cleanup` par défaut de git est `whitespace`, non `strip` : avec `-m` ou
+  # `-F`, git les CONSERVE, et un motif écrit sur une ligne `#` était commité en
+  # rendant 0. Ce qui retenait la correction, c'était la crainte de crier sur le
+  # gabarit que git ajoute quand l'éditeur s'ouvre. Mesuré : ce gabarit ne porte
+  # que des chemins RELATIFS du dépôt, un nom de branche et des phrases fixes —
+  # passé aux 36 motifs avec les 775 chemins suivis et les 21 branches, il rend
+  # zéro déclenchement. Le banc en garde le témoin.
+  CORPS=$(cat "$MSGFILE" 2>/dev/null || true)
   # Un message sans une ligne de contenu ne se greppe pas. Le dire plutôt que
   # rendre un vert, comme partout ailleurs — et ça ferme au passage le seul
   # endroit où la ligne vide que `<<<` ajoute atteindrait un motif : celui qui
@@ -591,12 +674,23 @@ elif [ "$MODE" = "worktree" ]; then
   # script écrit pour la traquer. `detect --no-git` est le seul mode qui
   # regarde un fichier tel qu'il est sur le disque, d'où le passage un par un.
   SEC=0
+  SCANNES=0
   for f in "${CIBLES[@]}"; do
     [ -f "$ROOT/$f" ] || continue
+    SCANNES=$((SCANNES + 1))
     gitleaks detect --no-git --source "$ROOT/$f" -c "$ROOT/.gitleaks.toml" \
       --no-banner --redact >/dev/null 2>&1 || { warn "$f — secret détecté"; SEC=1; }
   done
-  [ "$SEC" = "0" ] && ok "aucun secret dans les ${#CIBLES[@]} fichier(s) en cours"
+  # ⚠️ Le compte annonçait la longueur de la LISTE, pas les fichiers lus : une
+  # cible absente du disque — un `git rm --cached`, un renommage en cours —
+  # tombe dans le `continue` ci-dessus et comptait quand même.
+  if [ "$SEC" = "0" ]; then
+    if [ "$SCANNES" = "${#CIBLES[@]}" ]; then
+      ok "aucun secret dans les $SCANNES fichier(s) en cours"
+    else
+      ok "aucun secret dans les $SCANNES fichier(s) lu(s) sur ${#CIBLES[@]} en cours"
+    fi
+  fi
 else
   # Le périmètre de ce contrôle suit --range, comme les contrôles 2, 4 et 5.
   # Sans --log-opts, `detect` scanne l'historique COMPLET pendant que le reste du
@@ -641,11 +735,21 @@ if [ "$PAR_CIBLES" = "1" ]; then
       C2=1
       continue
     fi
-    # Binaire : le grep n'a pas de sens, le contrôle 3 s'en charge. Le saut se
-    # dit — un fichier qui disparaît du compte sans être nommé ne se distingue
-    # pas d'un fichier lu et propre.
+    # Binaire : le grep n'a pas de sens. Le saut se dit — un fichier qui
+    # disparaît du compte sans être nommé ne se distingue pas d'un fichier lu et
+    # propre.
+    #
+    # ⚠️ Le renvoi vers le contrôle 3 était donné sans condition, et il était
+    # faux pour tout le reste : ce contrôle filtre par extension, et ne
+    # regarderait jamais un `.bin` ou un `.dat`. Le lecteur croyait une surface
+    # couverte alors qu'aucun étage ne la lit.
     if binaire "$f"; then
-      echo "       ↷ $f — binaire, contenu non grepé (voir contrôle 3)"
+      case "${f,,}" in
+        *.png|*.jpg|*.jpeg|*.webp|*.tif|*.tiff|*.pdf|*.docx|*.xlsx|*.odt)
+          echo "       ↷ $f — binaire, contenu non grepé (métadonnées : contrôle 3)" ;;
+        *)
+          echo "       ↷ $f — binaire, contenu non grepé, et aucun autre étage ne le lit" ;;
+      esac
       continue
     fi
     EXAMINES=$((EXAMINES + 1))
@@ -810,7 +914,18 @@ else
   # donc les blobs de l'historique, dédoublonnés, extraits en temporaire.
   TMPMETA=""
   if [ "$PAR_CIBLES" = "0" ]; then
-    TMPMETA=$(mktemp -d)
+    # ⚠️ Un `mktemp -d` dont on ne lit pas le résultat rendait cet étage
+    # SILENCIEUSEMENT vert : `TMPMETA` vide faisait prendre la branche qui lit
+    # les fichiers du sommet, alors que `BINS` porte des « blob<TAB>chemin » —
+    # chaque entrée tombait sur le `continue`, et l'étage annonçait « aucune
+    # métadonnée identifiante » sans avoir ouvert un seul fichier. Mesuré au
+    # banc avec un TMPDIR inexistant : code 0 et la coche verte.
+    if ! TMPMETA=$(mktemp -d 2>/dev/null) || [ ! -d "$TMPMETA" ]; then
+      red "✗ Répertoire temporaire impossible à créer (TMPDIR=${TMPDIR:-/tmp})."
+      echo "  Cet étage extrait les binaires de l'historique : sans temporaire" >&2
+      echo "  il ne lit rien, donc il ne conclut pas." >&2
+      exit 2
+    fi
     trap 'rm -rf "$TMPMETA"' EXIT
     mapfile -t BINS < <(
       git -C "$ROOT" rev-list --objects --all 2>/dev/null \
@@ -828,12 +943,21 @@ else
       git -C "$ROOT" cat-file blob "$blob" > "$cible" 2>/dev/null || continue
       f="$chemin"
     else
+      # L'allowlist vaut dans les DEUX branches. Elle n'était honorée que pour
+      # l'historique : en `--staged`, le mode du `pre-commit`, une exception
+      # qualifiée était ignorée, donc un faux positif déjà jugé bloquait chaque
+      # commit et sauter les crochets devenait la seule issue.
+      exclu "$f" && continue
       [ -f "$ROOT/$f" ] || continue
       cible="$ROOT/$f"
     fi
+    # `Title`, `Description`, `ImageDescription`, `Keywords` et `Make` sont
+    # rendues par l'outil sans aucun filtre, et `Description` est le champ où une
+    # suite bureautique ou un appareil écrivent un commentaire d'auteur.
     brut=$(exiftool -s -S -Artist -Creator -Author -LastModifiedBy -Company \
              -Software -Comment -UserComment -XPAuthor -Copyright \
              -GPSPosition -HostComputer -OwnerName -SerialNumber \
+             -Title -Description -ImageDescription -Keywords -Make \
              "$cible" 2>/dev/null | grep -v '^$' || true)
     while IFS= read -r ligne; do
       [ -z "$ligne" ] && continue
@@ -880,9 +1004,15 @@ if [ "$PAR_CIBLES" = "0" ]; then
   # actif sur le serveur, pendant que gitleaks rendait vert : il lit les
   # patchs, jamais les messages. Personne ne regardait cette surface.
   #
-  # Une chaîne hexadécimale de 32 ou 64 caractères est soit un identifiant
+  # Une chaîne hexadécimale d'au moins 32 caractères est soit un identifiant
   # d'objet git — parfaitement légitime dans un message — soit un secret. Git
   # sait dire lequel : on lui demande.
+  #
+  # ⚠️ Les longueurs étaient 32 et 64 EXACTEMENT : 33, 36, 40, 48, 65 et au-delà
+  # passaient, et 40 est la largeur d'une clé d'API courante autant que celle
+  # d'un SHA-1. L'extension ne coûte rien ici, et c'est mesuré : sur les
+  # messages de tout le dépôt, les 1 492 chaînes distinctes de 40 caractères
+  # sont toutes des objets git, donc déjà écartées par la question ci-dessous.
   while read -r cand; do
     [ -z "$cand" ] && continue
     git -C "$ROOT" cat-file -e "$cand" 2>/dev/null && continue   # objet git connu
@@ -890,7 +1020,7 @@ if [ "$PAR_CIBLES" = "0" ]; then
     echo "       ${cand:0:6}… — si c'est un secret, il est publié : tourne-le."
     echo "       Le message ne se corrige que par réécriture d'historique."
     C4=1
-  done < <(printf '%s' "$MESSAGES" | grep -ioE '\b[0-9a-f]{32}\b|\b[0-9a-f]{64}\b' | sort -u)
+  done < <(printf '%s' "$MESSAGES" | grep -ioE '\b[0-9a-f]{32,}\b' | sort -u)
 
   [ "$C4" = "0" ] && ok_si_lu "aucun motif ni secret dans les messages" \
                               "aucun commit dans le périmètre — aucun message n'a été lu"
@@ -927,6 +1057,10 @@ if [ "$PAR_CIBLES" = "0" ]; then
         | sort -u) || true)
   ORPH_N=$(printf '%s' "$ORPH" | grep -c . || true)
   C5=0
+  # ⚠️ Le compte était pris AVANT l'exclusion et avant le saut des chemins sans
+  # blob : il annonçait un nombre d'orphelins « sans motif » dont une part
+  # n'avait jamais été ouverte.
+  ORPH_LUS=0
   if [ "${ORPH_N:-0}" != "0" ]; then
     while IFS= read -r f; do
       [ -z "$f" ] && continue
@@ -940,6 +1074,7 @@ if [ "$PAR_CIBLES" = "0" ]; then
         | awk -v p="$f" 'index($0, " ") > 0 && substr($0, index($0, " ") + 1) == p { print $1 }' \
         | sort -u)
       [ ${#BLOBS[@]} -eq 0 ] && continue
+      ORPH_LUS=$((ORPH_LUS + 1))
       for blob in "${BLOBS[@]}"; do
         # Sans la redirection, `grep -qI` sort à la première ligne et le
         # `cat-file` prend SIGPIPE : `pipefail` rendait 141, le `|| continue`
@@ -954,7 +1089,12 @@ if [ "$PAR_CIBLES" = "0" ]; then
       done
     done <<< "$ORPH"
   fi
-  [ "$C5" = "0" ] && ok_si_lu "$ORPH_N orphelin(s), aucun ne porte de motif" \
+  if [ "$ORPH_LUS" = "$ORPH_N" ]; then
+    LIBELLE_ORPH="$ORPH_N orphelin(s), aucun ne porte de motif"
+  else
+    LIBELLE_ORPH="$ORPH_LUS orphelin(s) lu(s) sur $ORPH_N, aucun ne porte de motif"
+  fi
+  [ "$C5" = "0" ] && ok_si_lu "$LIBELLE_ORPH" \
                               "aucun commit dans le périmètre — aucune suppression n'a été lue"
 fi
 
@@ -1048,13 +1188,28 @@ else
   if [ "${DOC_N:-0}" = "0" ]; then
     ok "aucun document bureautique dans l'historique"
   else
+    # ⚠️ Le compte était pris AVANT l'exclusion : 120 documents annoncés pour
+    # 74 réellement lus sur ce dépôt, relevé le 28/11/2026. Le lecteur croyait
+    # la surface couverte à un tiers près.
+    DOC_LUS=0
     while IFS=$'\t' read -r blob chemin; do
       [ -z "$blob" ] && continue
       exclu "$chemin" && continue
+      DOC_LUS=$((DOC_LUS + 1))
       motifs_du_texte "$chemin (blob ${blob:0:8})" \
         "$(git -C "$ROOT" cat-file blob "$blob" 2>/dev/null | texte_document)" || C6=1
     done <<< "$DOCS"
-    [ "$C6" = "0" ] && ok "$DOC_N document(s) lu(s), aucun ne porte de motif"
+    # 🔑 Les extensions se disent avec le compte : un `.doc`, un `.rtf`, un
+    # `.odp` ou un `.epub` portant le motif en clair ne sont pas lus, et le vert
+    # ne le laissait pas deviner. Élargir la liste est une refonte de
+    # l'extraction, inscrite au registre ; borner la promesse coûte une ligne.
+    if [ "$C6" = "0" ]; then
+      if [ "$DOC_LUS" = "$DOC_N" ]; then
+        ok "$DOC_N document(s) lu(s) (docx odt pptx xlsx pdf), aucun ne porte de motif"
+      else
+        ok "$DOC_LUS document(s) lu(s) sur $DOC_N (docx odt pptx xlsx pdf), aucun ne porte de motif"
+      fi
+    fi
   fi
 fi
 
@@ -1129,7 +1284,18 @@ if [ "$PAR_CIBLES" = "0" ]; then
           C7=1
         fi
       done
-      [ "$C7" = "0" ] && ok "$(printf '%s' "$LIBRE" | grep -c .) ligne(s) de texte libre, aucun motif"
+      # 🔑 Ce que ce vert NE couvre pas se dit avec lui. Les surfaces lues sont
+      # les releases, la description, la page d'accueil, les sujets et les
+      # titres et corps de ticket. Restent dehors, et aucun autre étage ne les
+      # lit : les commentaires de ticket, de demande de fusion et de revue, le
+      # wiki et les discussions. Mesuré le 04/12/2026 sur ce dépôt — wiki et
+      # discussions activés, 0 commentaire de ticket, 0 commentaire de revue —
+      # donc la surface est ouverte et vide : la fermer coûte moins que de
+      # l'auditer, et c'est une décision de vitrine, inscrite au registre.
+      if [ "$C7" = "0" ]; then
+        ok "$(printf '%s' "$LIBRE" | grep -c .) ligne(s) de texte libre, aucun motif"
+        echo "       ↷ non lus : commentaires (ticket, fusion, revue), wiki, discussions"
+      fi
     fi
   fi
 fi

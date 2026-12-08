@@ -167,27 +167,53 @@ while IFS=$'\t' read -r interprete banc drapeau motif; do
   else
     sortie=$(timeout 300 "$PHP" -d memory_limit="$PLAFOND" "$banc" 2>&1); rc_banc=$?
   fi
-  # 🔑 **Un prérequis absent n'est pas une porte périmée.** Les bancs shell de
-  # `selfrecover-luks` sortent en 1 sur « ❌ … absent » quand `cryptsetup` ou le
-  # dérivateur compilé manquent. Confondre les deux ferait dire au contrôle
-  # « ta porte attend un total que ton banc ne rend plus » là où le banc n'a pas
-  # pu démarrer — il enverrait corriger un littéral juste.
-  if [ "$rc_banc" != 0 ] && printf '%s\n' "$sortie" | grep -qE '(absent|introuvable|command not found|No such file)'; then
-    printf '  • %-50s non contrôlée — %s\n' "$banc" \
-      "$(printf '%s\n' "$sortie" | grep -m1 -E '(absent|introuvable|command not found|No such file)' | cut -c1-60)"
-    ABSENTS=$((ABSENTS + 1))
-    continue
-  fi
   # 🔑 Chaque porte se rejoue avec SON drapeau. `-qx` exige la ligne entière là
   # où `-qE` cherche un motif : tout rejouer en `-qE` rendrait ce contrôle plus
   # permissif que la CI, et son vert ne dirait plus que la CI passe.
   if printf '%s\n' "$sortie" | grep -q"$drapeau" -- "$motif"; then
     printf '  ✓ %-50s -q%-2s %s\n' "$banc" "$drapeau" "$motif"
-  else
-    rendu=$(printf '%s\n' "$sortie" | grep -oE '(OK|ÉCHEC) — [0-9]+/[0-9]+|✅ [0-9]+/[0-9]+|[0-9]+ passés|✅ [0-9]+ contrôle[^,]*' | tail -1)
-    printf '  ✗ %-50s attend -q%s « %s » · rend « %s »\n' "$banc" "$drapeau" "$motif" "${rendu:-rien de comptable}"
-    ROUGES=$((ROUGES + 1))
+    continue
   fi
+  # 🔑 **Un banc qui n'a pas pu rendre son compte n'est pas une porte périmée.**
+  # Deux témoins, et il suffit d'un :
+  #  · un code de sortie de PLANTAGE — `timeout` rend 124, un shell 126 ou 127
+  #    quand l'exécutable manque, PHP 255 sur une erreur fatale ou une exception
+  #    non interceptée ;
+  #  · un mot de la sortie qui nomme le prérequis manquant, pour les bancs qui
+  #    l'attrapent et sortent proprement en 1 — les bancs shell de
+  #    `selfrecover-luks` quand `cryptsetup` ou le dérivateur compilé manquent.
+  #
+  # ⚠️ Ce tri vient APRÈS la recherche du motif, et c'est voulu : un banc qui
+  # annonce son total puis meurt garde une porte JUSTE. Son code de sortie est
+  # un défaut du banc, que la CI verra de toute façon, pas un littéral à
+  # corriger ici — placer le tri avant ferait disparaître cette porte du
+  # périmètre mesuré, et c'est exactement le trou que ce contrôle combat.
+  #
+  # Le premier jet ne lisait que les mots, donc ne couvrait que les bancs SHELL :
+  # un banc PHP mort en exception tombait dans le verdict qui accuse le littéral.
+  # Mesuré par la conv MCP le 05/12/2026 sur deux bancs du laboratoire, depuis un
+  # poste sans leur base. Un faux rouge sur le contrôle qu'on lance avant
+  # d'envoyer apprend à passer outre son rouge, et c'est le seul qui dirait
+  # qu'une porte est vraiment périmée.
+  raison=""
+  case "$rc_banc" in
+    124)     raison="dépassement du délai de 300 s (code 124)" ;;
+    126|127) raison="exécutable absent ou non exécutable (code $rc_banc)" ;;
+    255)     raison="erreur fatale ou exception non interceptée (code 255)" ;;
+  esac
+  if [ -z "$raison" ] && [ "$rc_banc" != 0 ]; then
+    raison=$(printf '%s\n' "$sortie" \
+             | grep -m1 -E '(absent|introuvable|command not found|No such file|Uncaught|Fatal error|Parse error)' \
+             | cut -c1-60) || true
+  fi
+  if [ -n "$raison" ]; then
+    printf '  • %-50s non contrôlée — %s\n' "$banc" "$raison"
+    ABSENTS=$((ABSENTS + 1))
+    continue
+  fi
+  rendu=$(printf '%s\n' "$sortie" | grep -oE '(OK|ÉCHEC) — [0-9]+/[0-9]+|✅ [0-9]+/[0-9]+|[0-9]+ passés|✅ [0-9]+ contrôle[^,]*' | tail -1)
+  printf '  ✗ %-50s attend -q%s « %s » · rend « %s »\n' "$banc" "$drapeau" "$motif" "${rendu:-rien de comptable}"
+  ROUGES=$((ROUGES + 1))
 done <<< "$PAIRES"
 
 # ── Un banc que le workflow ne nomme pas ──────────────────────────────────────
@@ -241,8 +267,9 @@ echo
 # partiel vaut le rouge. Le message dit le prérequis manquant, jamais que le
 # littéral est faux : il n'a pas été mesuré, c'est tout ce qu'on en sait.
 if [ "$ABSENTS" != 0 ]; then
-  echo "✗ $ABSENTS porte(s) NON CONTRÔLÉE(S) : leur banc n'a pas pu démarrer (prérequis absent)."
-  echo "  Leur littéral n'est pas en cause — il n'a pas été mesuré. Poser le prérequis,"
+  echo "✗ $ABSENTS porte(s) NON CONTRÔLÉE(S) : leur banc n'a pas rendu de compte —"
+  echo "  prérequis absent, plantage, ou délai dépassé ; la ligne de chacune le dit."
+  echo "  Leur littéral n'est pas en cause — il n'a pas été mesuré. Lever la cause,"
   echo "  puis relancer : un vert ici couvre les $NB portes, pas $((NB - ABSENTS))."
 fi
 
