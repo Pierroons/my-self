@@ -34,7 +34,7 @@ jobs:
       - name: SelfDataGuard — sanity
         run: |
           declare -A total=(
-            [sanity_archive]=121 [sanity_audit]=70 [sanity_ceremony]=101 [sanity_conformance]=123 [sanity_escrow]=119
+            [sanity_archive]=121 [sanity_audit]=85 [sanity_ceremony]=101 [sanity_conformance]=123 [sanity_escrow]=119
             [sanity_facade]=220 [sanity_fields]=26 [sanity_keeper]=312 [sanity_keys]=30 [sanity_migration]=46 [sanity_primitives]=56
             [sanity_storage]=79 [sanity_vault]=64 [sanity_vecteurs]=9 [sanity_witness]=22 [sanity_pepper]=116 [sanity_upgrade]=82 [sanity_throttle]=46
           )
@@ -188,7 +188,7 @@ jobs:
             $D/tests/sanity_escrow.php 'an admin key was sealed under a passphrase below the floor'
           canari $D/src/Escrow/AuditLog.php 'if ($anchorAt !== null && ($lost = self::anchorLost($entries, $anchorAt)) !== null) {' 'if (false) {' \
             $D/tests/sanity_audit.php 'a truncated log passed its anchor'
-          canari $D/src/Escrow/AuditLog.php '                default                     => self::anchorLost(self::entriesOf($walk), $anchorAt),' '                default                     => null,' \
+          canari $D/src/Escrow/AuditLog.php '            default                     => self::anchorLost(self::entriesOf($walk), $anchorAt),' '            default                     => null,' \
             $D/tests/sanity_audit.php 'an entry was appended to a log that no longer holds the anchor it was given'
           canari $D/src/Escrow/AuditLog.php "\$out   = \$cutOff ? \"\\n\" : '';" "\$out   = '';" \
             $D/tests/sanity_audit.php 'the cut tail was not quarantined on its own line'
@@ -1582,8 +1582,8 @@ jobs:
           C=$D/tests/sanity_ceremony.php
           canari $FL '        if ($this->rotateAfter !== null && $count >= $this->rotateAfter) {' '        if (false) {' \
             $A '❌ the files of a rotating log are not the ones announced'
-          canari $FL '        $lockFile = $rotating ? $this->lockPath() : $this->path;' '        $lockFile = $this->path;' \
-            $A '❌ concurrent appends across rotations broke the chain or lost an act'
+          canari $FL "            \$lock = \$rotating ? \$this->openLockFile(\$this->lockPath(), 'lock') : @fopen(\$this->path, 'a');" "            \$lock = @fopen(\$this->path, 'a');" \
+            $A '❌ a writer of a rotating log wrote while a read was under way'
           canari $FL "            if (\$nextOpening !== null && (\$seg['pending'] !== [] || !self::ends(\$seg, \$nextOpening))) {" '            if (false) {' \
             $A '❌ swapped archives went unseen'
           canari $FL '                    if (!in_array($archive, $walked, true) && $n > $missing) {' '                    if (false) {' \
@@ -1614,6 +1614,52 @@ jobs:
             $C '❌ verify-log did not verify the whole rotated log'
           canari $B "        entierEnv('DATAGUARD_AUDIT_ROTATE_AFTER', 10)," '        null,' \
             $C '❌ DATAGUARD_AUDIT_ROTATE_AFTER=1 was taken'
+
+      # SelfDataGuard 0.11.0 : entriesSince() rend les entrées après une tête, jugée comme
+      # append() la juge, par le même code ; un journal qui tourne porte une porte que
+      # l'écrivain prend avant son verrou et que le lecteur traverse ; une entrée ne rend que
+      # les cinq champs que sa signature couvre ; une ancre n'a qu'une graphie.
+      - name: Canaris — la lecture depuis une ancre et la porte de l'écrivain rougissent quand on les retire
+        run: |
+          # @plante
+          canari() {  # canari <fichier> <avant> <après> <banc> <ligne rouge attendue>
+            F="$1"; cp "$F" /tmp/canari.intact; avant=$(md5sum "$F" | cut -d" " -f1)
+            python3 -c 'import sys; f,a,b=sys.argv[1:4]; s=open(f).read(); n=s.count(a); sys.exit("motif trouvé %d fois" % n) if n != 1 else open(f,"w").write(s.replace(a,b))' "$F" "$2" "$3" \
+              || { echo "::error::canari non planté dans $F"; exit 1; }
+            if sortie=$(php -d memory_limit=256M "$4" 2>&1); then
+              cp /tmp/canari.intact "$F"; echo "$sortie"
+              echo "::error::$4 reste VERT sans la garde"; exit 1
+            fi
+            cp /tmp/canari.intact "$F"
+            echo "$sortie" | grep -qF "$5" || { echo "$sortie"; echo "::error::rouge, mais pas sur « $5 »"; exit 1; }
+            [ "$(md5sum "$F" | cut -d" " -f1)" = "$avant" ] || { echo "::error::$F non restauré"; exit 1; }
+            echo "✓ $(basename "$4") rougit sur « $5 »"
+          }
+          D=self-security/selfdataguard
+          FL=$D/src/Escrow/AuditLog.php
+          A=$D/tests/sanity_audit.php
+          canari $FL "            return array_slice(\$entries, \$anchorAt['seq'] - (int) \$entries[0]['seq'] + 1);" "            return array_slice(\$entries, \$anchorAt['seq'] - (int) \$entries[0]['seq']);" \
+            $A '❌ entriesSince() and verify() disagree on an anchor'
+          canari $FL '            $entries = self::entriesOf((array) $this->holdAnchor($current, $anchorAt, true));' "            \$entries = self::entriesOf(\$this->segments(\$anchorAt['seq'], \$current));" \
+            $A '❌ the edges of the anchor are not judged'
+          canari $FL "            'chain', 'segment-mismatch' => 'rewritten'," "            'never' => 'rewritten'," \
+            $A '❌ an archive that does not hold is listed through'
+          canari $FL "        if (\$current['broken']) {" '        if (false) {' \
+            $A '❌ a current file broken mid-chain is not told as an incident'
+          canari $FL "            \$current = \$this->scan(\$this->readLines(\$this->path)) + ['file' => \$this->path];" "            \$current = \$this->scan(\$this->readLines(\$this->path)) + ['file' => \$this->path]; if (\$current['pending'] !== []) { throw new RuntimeException('tail'); }" \
+            $A '❌ a tail without the shape of an entry is listed or refused'
+          canari $FL "        \$walk  = \$this->segments(\$anchorAt['seq'], \$current);" '        $walk  = $this->segments(null, $current);' \
+            $A '❌ entriesSince() reads past the file that holds its anchor'
+          canari $FL "        \$gate = \$lock !== false && is_file(\$this->gatePath()) ? @fopen(\$this->gatePath(), 'r') : false;" '        $gate = false;' \
+            $A '❌ a reader that arrives while a writer waits went ahead of it'
+          canari $FL "        \$lock = is_file(\$this->lockPath()) ? @fopen(\$this->lockPath(), 'r') : false;" '        $lock = false;' \
+            $A '❌ a reader that arrives while a writer waits went ahead of it'
+          canari $FL '            if ($gate !== null && !flock($gate, LOCK_EX)) {' '            if (false) {' \
+            $A '❌ a reader that arrives while a writer waits went ahead of it'
+          canari $FL "            \$chain[] = ['seq' => \$rec['seq'], 'ts' => \$rec['ts'], 'event' => \$rec['event'], 'prev' => \$rec['prev'], 'hmac' => \$rec['hmac']];" '            $chain[] = $rec;' \
+            $A '❌ a key the signature does not cover comes back with the entry'
+          canari $FL "    private const ANCHOR_FORM = '/\\A(0|[1-9][0-9]*):([0-9a-f]{64})\\z/';" "    private const ANCHOR_FORM = '/^(\\d+):([0-9a-f]{64})\$/';" \
+            $A '❌ an anchor of another spelling is taken'
 
   selfdataguard-10:
     runs-on: ubuntu-24.04
@@ -1992,8 +2038,8 @@ jobs:
           canari $D/src/Escrow/AuditLog.php "            \$next = max(\$next, (int) \$m[1] + 1);
           " "" \
             $BA '❌ a rotation gave again the number of an archive a retention took'
-          canari $D/src/Escrow/AuditLog.php "        if (\$newLock && \$this->mode !== null && !@chmod(\$lockFile, \$this->mode)) {" "        if (false) {" \
-            $BA '❌ the lock the log creates ignores its mode'
+          canari $D/src/Escrow/AuditLog.php "        if (\$new && \$this->mode !== null && !@chmod(\$file, \$this->mode)) {" "        if (false) {" \
+            $BA '❌ the lock or the gate the log creates ignores its mode'
           canari $D/src/Escrow/AuditLog.php "                'witnessed'        => self::witnessedIn(\$current['chain'])," "                'witnessed'        => false," \
             $BA '❌ a retention erased the trace that a witness took a head'
           canari $D/src/Escrow/AuditLog.php "                if (\$k === 0 && \$event[self::RESERVED_KEY] === 'segment' && (\$event['witnessed'] ?? false) === true) {" "                if (false) {" \

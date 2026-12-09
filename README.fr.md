@@ -24,7 +24,7 @@ ce qu'il fait, comment l'installer, et ce qu'il ne protège pas.
 |---|---|---|
 | [SelfRecover](./bi-self/selfrecover/) | Qui es-tu ? | **v0.13.4** — bibliothèque + implémentation déployée |
 | [SelfRecover-LUKS](./self-security/selfrecover-luks/) | Et si on vole le disque ? | **v0.7.0** — documenté, clé en hexadécimal, installateur relançable |
-| [SelfDataGuard](./self-security/selfdataguard/) | Comment protéger les données au repos ? | **v0.10.0** — disponible, trois serrures, dont deux sous un poivre gardé hors de la base, un coffre scellé, un séquestre lu par une cérémonie témoignée — que l'administrateur n'ouvre plus seul quand un gardien en tient la seconde clé |
+| [SelfDataGuard](./self-security/selfdataguard/) | Comment protéger les données au repos ? | **v0.11.0** — disponible, trois serrures, dont deux sous un poivre gardé hors de la base, un coffre scellé, un séquestre lu par une cérémonie témoignée — que l'administrateur n'ouvre plus seul quand un gardien en tient la seconde clé |
 | [SelfJustice](./self-right/selfjustice/) | Que dit le droit ? | **v0.4.5 bêta** — droit français en vigueur (LEGI), textes UE/CEDH, jurisprudence administrative |
 | [SelfAct](./self-right/selfact/) | Comment agir ? | **v0.1.4 bêta** — plus de 1 800 ressources officielles |
 | [SelfModerate](./bi-self/selfmoderate/) | Comment se comporte-t-on ? | **v0.9.0** — recours auprès d'un arbitre, votants liés qui ne pèsent pas plus qu'un seul, convalescence, motif de vote ; en service, la machine signale et un arbitre sanctionne |

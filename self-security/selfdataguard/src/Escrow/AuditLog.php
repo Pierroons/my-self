@@ -41,9 +41,14 @@ use RuntimeException;
  *
  * Writers of a rotating log lock `<path>.lock`, a file of its own, created
  * once and never removed: a writer waiting through a rotation takes the lock
- * on the same file, never on a renamed one. A log without $rotateAfter locks
- * the log file itself, as before 0.10.0: every writer of one log is given the
- * same $rotateAfter, or two of them would not wait on each other.
+ * on the same file, never on a renamed one. Before the lock, a writer takes
+ * `<path>.gate`, created and kept the same way, and holds it until its line
+ * is written; readers take the lock shared and cross the gate on their way,
+ * so readers that take turns on the lock hold a writer back no longer than
+ * the reads already under way. A log without $rotateAfter locks the log file
+ * itself, as before 0.10.0, and its readers take no lock. Every writer of one
+ * log is given the same $rotateAfter: two that are not do not wait on each
+ * other, and the chain they write breaks — nothing is appended after.
  *
  * Deployment hardening (ops, not code): set the file `chattr +a` (append-only):
  * no process rewrites it while the flag is set, but root can lift the flag. A
@@ -71,7 +76,8 @@ final class AuditLog
     /** The smallest file that rotates: its opening entry and one act. */
     public const MIN_ROTATE_AFTER = 2;
 
-    private const ANCHOR_FORM = '/^(\d+):([0-9a-f]{64})$/';
+    /** One spelling per head: no leading zero, no end of line after it. */
+    private const ANCHOR_FORM = '/\A(0|[1-9][0-9]*):([0-9a-f]{64})\z/';
 
     /**
      * @param ?int $rotateAfter entries a file holds before the next append() rotates it; null: never
@@ -149,26 +155,54 @@ final class AuditLog
         // it, two concurrent writers computed the same `seq` and `prev`, and the
         // second entry broke verification for every entry after it.
         $rotating = $this->rotateAfter !== null;
-        $lockFile = $rotating ? $this->lockPath() : $this->path;
-        clearstatcache(true, $lockFile);
-        $newLock = $rotating && !file_exists($lockFile);
-        $lock = @fopen($lockFile, $rotating ? 'c' : 'a');
-        if ($lock === false) {
-            throw new RuntimeException($rotating ? "Cannot open the lock of audit log {$this->path}" : "Cannot open audit log at {$this->path}");
-        }
-        if ($newLock && $this->mode !== null && !@chmod($lockFile, $this->mode)) {
-            fclose($lock);
-            throw new RuntimeException("Cannot set the mode of the lock of audit log {$this->path}: nothing is appended");
-        }
+        // 🔑 The gate is held from before the lock until the line is written: a
+        // reader arriving meanwhile waits at the gate instead of taking the lock
+        // shared again, and the writer gets the lock once the reads under way end.
+        $gate = $rotating ? $this->openLockFile($this->gatePath(), 'gate') : null;
         try {
-            if (!flock($lock, LOCK_EX)) {
-                throw new RuntimeException("Cannot lock audit log at {$this->path}");
+            if ($gate !== null && !flock($gate, LOCK_EX)) {
+                throw new RuntimeException("Cannot take the gate of audit log {$this->path}");
             }
-            return $this->appendLocked($event, $anchorAt);
+            $lock = $rotating ? $this->openLockFile($this->lockPath(), 'lock') : @fopen($this->path, 'a');
+            if ($lock === false) {
+                throw new RuntimeException("Cannot open audit log at {$this->path}");
+            }
+            try {
+                if (!flock($lock, LOCK_EX)) {
+                    throw new RuntimeException("Cannot lock audit log at {$this->path}");
+                }
+                return $this->appendLocked($event, $anchorAt);
+            } finally {
+                flock($lock, LOCK_UN);
+                fclose($lock);
+            }
         } finally {
-            flock($lock, LOCK_UN);
-            fclose($lock);
+            if ($gate !== null) {
+                flock($gate, LOCK_UN);
+                fclose($gate);
+            }
         }
+    }
+
+    /**
+     * A lock file of a rotating log opened, created when absent — under $mode,
+     * when the log has one, from the moment it exists.
+     *
+     * @return resource
+     */
+    private function openLockFile(string $file, string $what)
+    {
+        clearstatcache(true, $file);
+        $new    = !file_exists($file);
+        $handle = @fopen($file, 'c');
+        if ($handle === false) {
+            throw new RuntimeException("Cannot open the {$what} of audit log {$this->path}");
+        }
+        if ($new && $this->mode !== null && !@chmod($file, $this->mode)) {
+            fclose($handle);
+            throw new RuntimeException("Cannot set the mode of the {$what} of audit log {$this->path}: nothing is appended");
+        }
+        return $handle;
     }
 
     /**
@@ -180,30 +214,7 @@ final class AuditLog
     {
         [$lines, $cutOff] = $this->readRaw($this->path);
         $current = $this->scan($lines) + ['file' => $this->path];
-        if ($current['broken']) {
-            throw new AuditLogBrokenException(sprintf(
-                'Audit log %s is broken mid-chain at entry %d: nothing is appended over it — it is an incident to examine',
-                $this->path,
-                $current['brokenAt']
-            ));
-        }
-        if ($anchorAt !== null) {
-            $walk  = $this->segments($anchorAt['seq'], $current);
-            $found = match ($walk['reason']) {
-                'chain', 'segment-mismatch' => 'rewritten',
-                'segment-missing'           => 'truncated',
-                default                     => self::anchorLost(self::entriesOf($walk), $anchorAt),
-            };
-            if ($found !== null) {
-                throw new AuditAnchorException(sprintf(
-                    'Audit log %s no longer holds the anchor %d:%s — %s: nothing is appended',
-                    $this->path,
-                    $anchorAt['seq'],
-                    $anchorAt['hmac'],
-                    $found
-                ), $found);
-            }
-        }
+        $this->holdAnchor($current, $anchorAt, false);
 
         $out   = $cutOff ? "\n" : '';
         $count = count($current['chain']);
@@ -397,6 +408,50 @@ final class AuditLog
     }
 
     /**
+     * The walk from the current file back to the one that holds $anchorAt,
+     * once the log is shown to hold it — the one verdict of the two callers
+     * that take an anchor, append() and entriesSince(). A current file broken
+     * mid-chain is an incident, anchor or not, and is told first: an anchor
+     * the log no longer holds is another thing.
+     *
+     * @param array<string, mixed>               $current the current file, walked
+     * @param array{seq: int, hmac: string}|null $anchorAt
+     * @param bool                               $listing the caller lists entries rather than appends one
+     * @return array{segments: list<array<string, mixed>>, reason: ?string, brokenAt: ?int}|null null without an anchor
+     */
+    private function holdAnchor(array $current, ?array $anchorAt, bool $listing): ?array
+    {
+        if ($current['broken']) {
+            throw new AuditLogBrokenException(sprintf(
+                'Audit log %s is broken mid-chain at entry %d: %s — it is an incident to examine',
+                $this->path,
+                $current['brokenAt'],
+                $listing ? 'its entries cannot be listed as the chain' : 'nothing is appended over it'
+            ));
+        }
+        if ($anchorAt === null) {
+            return null;
+        }
+        $walk  = $this->segments($anchorAt['seq'], $current);
+        $found = match ($walk['reason']) {
+            'chain', 'segment-mismatch' => 'rewritten',
+            'segment-missing'           => 'truncated',
+            default                     => self::anchorLost(self::entriesOf($walk), $anchorAt),
+        };
+        if ($found !== null) {
+            throw new AuditAnchorException(sprintf(
+                'Audit log %s no longer holds the anchor %d:%s — %s: %s',
+                $this->path,
+                $anchorAt['seq'],
+                $anchorAt['hmac'],
+                $found,
+                $listing ? 'nothing is listed' : 'nothing is appended'
+            ), $found);
+        }
+        return $walk;
+    }
+
+    /**
      * The files of the log, newest first, each walked: the current one, then
      * — following the archive each opening entry names, and checking it ends as
      * that entry says — back to the file that holds $downTo, to the first file
@@ -548,7 +603,8 @@ final class AuditLog
             }
             $quarantined += count($pending);
             $pending = [];
-            $chain[] = $rec;
+            // What the signature covers, and nothing a line carries besides.
+            $chain[] = ['seq' => $rec['seq'], 'ts' => $rec['ts'], 'event' => $rec['event'], 'prev' => $rec['prev'], 'hmac' => $rec['hmac']];
             $prev = (string) $rec['hmac'];
             $next = (int) $rec['seq'] + 1;
         }
@@ -625,6 +681,11 @@ final class AuditLog
         return $this->path . '.lock';
     }
 
+    private function gatePath(): string
+    {
+        return $this->path . '.gate';
+    }
+
     /** @return array{0: string, 1: string, 2: string} directory, name before the number, name after it */
     private function nameParts(): array
     {
@@ -699,7 +760,6 @@ final class AuditLog
         return $seg;
     }
 
-    /** The name after the highest archive on disk: a file in the way of the numbering is numbered past, never written over. */
     /**
      * The name the current file takes as an archive: one more than the archive
      * its opening entry names — a number is given once, even when a retention
@@ -792,7 +852,9 @@ final class AuditLog
 
     /**
      * $read run under a shared lock on `<path>.lock`, when the log has one: a
-     * rotation then never happens between the files a reader opens.
+     * rotation then never happens between the files a reader opens. The gate
+     * is crossed on the way, not held: a reader arriving while a writer waits
+     * for the lock waits for that writer.
      *
      * @template T
      * @param callable(): T $read
@@ -801,10 +863,20 @@ final class AuditLog
     private function readLocked(callable $read): mixed
     {
         clearstatcache(true, $this->lockPath());
+        clearstatcache(true, $this->gatePath());
         $lock = is_file($this->lockPath()) ? @fopen($this->lockPath(), 'r') : false;
+        $gate = $lock !== false && is_file($this->gatePath()) ? @fopen($this->gatePath(), 'r') : false;
+        if ($gate !== false && !flock($gate, LOCK_SH)) {
+            fclose($gate);
+            $gate = false;
+        }
         if ($lock !== false && !flock($lock, LOCK_SH)) {
             fclose($lock);
             $lock = false;
+        }
+        if ($gate !== false) {
+            flock($gate, LOCK_UN);
+            fclose($gate);
         }
         try {
             return $read();
@@ -861,7 +933,7 @@ final class AuditLog
      * What it lists is the chain the files of the log hold, oldest first,
      * quarantine and opening entries included: the lines a quarantine sets aside
      * are not entries. Archives the host removed are not read; the entries left
-     * are listed.
+     * are listed. An entry is listed with the five fields its signature covers.
      *
      * @return array<int, array<string, mixed>>
      *
@@ -880,6 +952,41 @@ final class AuditLog
                 ));
             }
             return self::entriesOf($walk);
+        });
+    }
+
+    /**
+     * The entries after $anchor ("seq:hmac", a head taken out of the machine
+     * earlier), oldest first, as readAll() lists them — opening and quarantine
+     * entries included —: what a witness pushes to peers that hold $anchor.
+     * Empty when $anchor is the head. The anchor is judged as append() judges
+     * it, by the same code.
+     *
+     * What it reads: the current file, then the archives back to the one that
+     * holds $anchor, no older one. On a log that rotates, one or two files for
+     * a recent anchor; on a log that does not, the whole log, as readAll() and
+     * every append() do. The memory it takes grows with the entries it walks,
+     * and running out of memory_limit is a fatal error, not an exception.
+     *
+     * A tail of lines without the shape of an entry — a write cut short, or
+     * one under way on a log that does not rotate — is not listed: the next
+     * append() puts it in quarantine, and the quarantine entry is listed then.
+     *
+     * @return list<array<string, mixed>>
+     *
+     * @throws InvalidArgumentException a malformed anchor
+     * @throws AuditLogBrokenException  the current file is broken mid-chain: an incident to examine
+     * @throws AuditAnchorException     the log no longer holds the anchor — $found: truncated, or rewritten
+     * @throws RuntimeException         a file of the log could not be read: nothing is established, try again
+     */
+    public function entriesSince(string $anchor): array
+    {
+        $anchorAt = self::parseAnchor($anchor);
+        return $this->readLocked(function () use ($anchorAt): array {
+            $current = $this->scan($this->readLines($this->path)) + ['file' => $this->path];
+            $entries = self::entriesOf((array) $this->holdAnchor($current, $anchorAt, true));
+            // The walk holds the anchor (holdAnchor), and its seq run without a gap from the first entry walked.
+            return array_slice($entries, $anchorAt['seq'] - (int) $entries[0]['seq'] + 1);
         });
     }
 

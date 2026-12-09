@@ -475,8 +475,8 @@ $acts  = [];
 for ($i = 0; $i < 7; $i++) {
     $acts[] = $rlog->append(['action' => "a{$i}"]);
 }
-namesIn($rdir) === ['journal.1.log', 'journal.2.log', 'journal.log', 'journal.log.lock']
-    ? ok('rotateAfter 3, seven acts: two archives numbered before the extension, the current file at the path given, the lock in a file of its own')
+namesIn($rdir) === ['journal.1.log', 'journal.2.log', 'journal.log', 'journal.log.gate', 'journal.log.lock']
+    ? ok('rotateAfter 3, seven acts: two archives numbered before the extension, the current file at the path given, the lock and the gate in files of their own')
     : ko('the files of a rotating log are not the ones announced', json_encode(namesIn($rdir)));
 array_column($acts, 'seq') === [0, 1, 2, 4, 5, 7, 8]
     ? ok('seq goes on across files: the acts carry 0, 1, 2, 4, 5, 7, 8 — 3 and 6 open the new files')
@@ -779,9 +779,9 @@ try {
     umask($umask);
 }
 clearstatcache();
-(fileperms("{$mDir}/journal.log.lock") & 0o777) === 0o640
-    ? ok('the lock the log creates takes its mode, whatever the umask')
-    : ko('the lock the log creates ignores its mode', decoct(fileperms("{$mDir}/journal.log.lock") & 0o777));
+(fileperms("{$mDir}/journal.log.lock") & 0o777) === 0o640 && (fileperms("{$mDir}/journal.log.gate") & 0o777) === 0o640
+    ? ok('the lock and the gate the log creates take its mode, whatever the umask')
+    : ko('the lock or the gate the log creates ignores its mode', sprintf('%o %o', fileperms("{$mDir}/journal.log.lock") & 0o777, @fileperms("{$mDir}/journal.log.gate") & 0o777));
 
 $wDir  = rotationDir();
 $wPath = "{$wDir}/journal.log";
@@ -822,6 +822,359 @@ copy("{$oDir}/journal.2.log", "{$oDir}/journal.9.log");
 $oLog->verifyAll()['reason'] === 'segment-mismatch'
     ? ok('an archive standing outside the chain is seen even once an older one is missing')
     : ko('past an archive missing, verifyAll() no longer looks for one outside the chain', (string) $oLog->verifyAll()['reason']);
+
+// -----------------------------------------------------------------------------
+
+section('entriesSince() — the entries after a head, judged as append() judges it');
+
+/** @param array<string, mixed> $entry */
+function headOf(array $entry): string
+{
+    return $entry['seq'] . ':' . $entry['hmac'];
+}
+
+/**
+ * What entriesSince() did with $anchor: the seqs it listed, or what it threw.
+ *
+ * @return array{list: list<int>}|array{throw: string}
+ */
+function since(AuditLog $log, string $anchor): array
+{
+    try {
+        return ['list' => array_column($log->entriesSince($anchor), 'seq')];
+    } catch (Pierroons\SelfDataGuard\Escrow\AuditAnchorException $e) {
+        return ['throw' => 'anchor:' . $e->found];
+    } catch (Pierroons\SelfDataGuard\Escrow\AuditLogBrokenException) {
+        return ['throw' => 'broken'];
+    } catch (InvalidArgumentException) {
+        return ['throw' => 'malformed'];
+    } catch (RuntimeException) {
+        return ['throw' => 'unreadable'];
+    }
+}
+
+/**
+ * The entries entriesSince() lists after $anchor, or null when it throws: a
+ * defect that throws reads red on its own line, not as a death of the bench.
+ *
+ * @return list<array<string, mixed>>|null
+ */
+function listed(AuditLog $log, string $anchor): ?array
+{
+    try {
+        return $log->entriesSince($anchor);
+    } catch (RuntimeException) {
+        return null;
+    }
+}
+
+/**
+ * What verify($anchor) — a reader that shares no code with the verdict of
+ * append() — says entriesSince($anchor) owes, on a log whose current file holds
+ * together; $all: the entries the log held before it was tampered with.
+ *
+ * @param list<array<string, mixed>> $all
+ * @return array{list: list<int>}|array{throw: string}
+ */
+function owed(AuditLog $log, string $anchor, array $all): array
+{
+    $r   = $log->verify($anchor);
+    $seq = (int) explode(':', $anchor)[0];
+    return match (true) {
+        $r['ok'], $r['reason'] === 'unsigned-tail' => ['list' => array_values(array_filter(array_column($all, 'seq'), static fn (int $s): bool => $s > $seq))],
+        in_array($r['reason'], ['truncated', 'segment-missing'], true) => ['throw' => 'anchor:truncated'],
+        default => ['throw' => 'anchor:rewritten'],
+    };
+}
+
+/**
+ * The anchors of $all for which entriesSince() and verify() disagree.
+ *
+ * @param list<array<string, mixed>> $all
+ * @return list<string>
+ */
+function disagreements(AuditLog $log, array $all): array
+{
+    $out = [];
+    foreach ($all as $entry) {
+        $got  = since($log, headOf($entry));
+        $owed = owed($log, headOf($entry), $all);
+        if ($got !== $owed) {
+            $out[] = $entry['seq'] . ' → ' . json_encode($got) . ' owed ' . json_encode($owed);
+        }
+    }
+    return $out;
+}
+
+/** Poll $ready every 10 ms for up to 5 s. */
+function waitFor(callable $ready): bool
+{
+    for ($i = 0; $i < 500; $i++) {
+        clearstatcache();
+        if ($ready()) {
+            return true;
+        }
+        usleep(10_000);
+    }
+    return false;
+}
+
+/** The line of $file that holds entry $seq rewritten by $edit, its signature left as it was. */
+function editLine(string $file, int $seq, callable $edit): void
+{
+    $lines = file($file, FILE_IGNORE_NEW_LINES);
+    foreach ($lines as $i => $line) {
+        $rec = json_decode($line, true);
+        if (is_array($rec) && ($rec['seq'] ?? null) === $seq) {
+            $lines[$i] = $edit($line);
+        }
+    }
+    file_put_contents($file, implode("\n", $lines) . "\n");
+}
+
+// A rotating log that holds what segments() knows: a quarantine, a rotation cut
+// short and finished, opening entries — and, once listed, its oldest archive
+// taken away by the host.
+$sDir  = rotationDir();
+$sPath = "{$sDir}/journal.log";
+$sLog  = new AuditLog($sPath, $secret, rotateAfter: 3);
+for ($i = 0; $i < 5; $i++) {
+    $sLog->append(['action' => "s{$i}"]);
+}
+file_put_contents($sPath, '{"seq":99,"ts":"cut', FILE_APPEND);
+$sLog->append(['action' => 'after-cut']);
+for ($i = 5; $i < 8; $i++) {
+    $sLog->append(['action' => "s{$i}"]);
+}
+$sNumbers = array_map(static fn (string $n): int => (int) explode('.', $n)[1], array_filter(namesIn($sDir), static fn (string $n): bool => preg_match('/\Ajournal\.\d+\.log\z/', $n) === 1));
+rename($sPath, "{$sDir}/journal." . (max($sNumbers) + 1) . '.log');
+for ($i = 8; $i < 11; $i++) {
+    $sLog->append(['action' => "s{$i}"]);
+}
+$sAll   = $sLog->readAll();
+$sKinds = array_count_values(array_map(static fn (array $e): string => (string) ($e['event'][AuditLog::RESERVED_KEY] ?? 'act'), $sAll));
+unlink("{$sDir}/journal.1.log");
+$sLeft  = $sLog->readAll();
+($sKinds['quarantine'] ?? 0) === 1 && ($sKinds['segment'] ?? 0) >= 4 && count($sLeft) === count($sAll) - 3
+    ? ok(sprintf('the log under test holds %d entries: a quarantine, %d opening entries one of which finishes a rotation cut short, and an archive removed', count($sAll), $sKinds['segment']))
+    : ko('the log under test does not hold the states it is meant to', json_encode([$sKinds, count($sAll), count($sLeft)]));
+
+$sBad = disagreements($sLog, $sAll);
+$sBad === []
+    ? ok(sprintf('for each of the %d heads, entriesSince() lists what verify() says the log holds after it, or refuses as it does — an anchor in the removed archive, or its head, reads truncated', count($sAll)))
+    : ko('entriesSince() and verify() disagree on an anchor', implode(' · ', $sBad));
+
+$sSlices = [];
+foreach ($sLeft as $k => $entry) {
+    if (listed($sLog, headOf($entry)) !== array_slice($sLeft, $k + 1)) {
+        $sSlices[] = $entry['seq'];
+    }
+}
+$sSlices === []
+    ? ok('for each head still on disk, entriesSince() returns the very entries readAll() lists after it, quarantine and opening entries included')
+    : ko('entriesSince() is not the slice of readAll() after its anchor', json_encode($sSlices));
+
+$sHead = end($sLeft);
+$sPrev = $sLeft[count($sLeft) - 2];
+since($sLog, headOf($sHead)) === ['list' => []]
+    && since($sLog, ($sHead['seq'] + 1) . ':' . $sHead['hmac']) === ['throw' => 'anchor:truncated']
+    && since($sLog, $sHead['seq'] . ':' . $sPrev['hmac']) === ['throw' => 'anchor:rewritten']
+    ? ok('the head lists nothing; a head past it reads truncated; a head with the hmac of another entry reads rewritten')
+    : ko('the edges of the anchor are not judged', json_encode([since($sLog, headOf($sHead)), since($sLog, ($sHead['seq'] + 1) . ':' . $sHead['hmac']), since($sLog, $sHead['seq'] . ':' . $sPrev['hmac'])]));
+
+$sForms = [(string) $sHead['seq'], '0' . headOf($sHead), headOf($sHead) . "\n", strtoupper(headOf($sHead)), ' ' . headOf($sHead)];
+$sRefused = array_filter($sForms, static fn (string $a): bool => since($sLog, $a) === ['throw' => 'malformed']);
+try {
+    $sLog->verify('0' . headOf($sHead));
+    $sVerifyRefuses = false;
+} catch (InvalidArgumentException) {
+    $sVerifyRefuses = true;
+}
+count($sRefused) === count($sForms) && $sVerifyRefuses
+    ? ok('a bare seq, a leading zero, an end of line, an hmac in capitals, a leading space: refused as malformed — and by verify() as well')
+    : ko('an anchor of another spelling is taken', json_encode(array_values(array_diff($sForms, $sRefused))) . ' verify: ' . var_export($sVerifyRefuses, true));
+
+$eDir = rotationDir();
+since(new AuditLog("{$eDir}/journal.log", $secret), '0:' . str_repeat('a', 64)) === ['throw' => 'anchor:truncated']
+    ? ok('a log with no file reads truncated against a head: what was witnessed is no longer there')
+    : ko('an absent log is not refused against a head', json_encode(since(new AuditLog("{$eDir}/journal.log", $secret), '0:' . str_repeat('a', 64))));
+
+// The form the lab writes: no rotation, a quarantine.
+$lDir  = rotationDir();
+$lPath = "{$lDir}/journal.log";
+$lLog  = new AuditLog($lPath, $secret);
+for ($i = 0; $i < 4; $i++) {
+    $lLog->append(['action' => "l{$i}"]);
+}
+file_put_contents($lPath, '{"seq":99,"ts":"cut', FILE_APPEND);
+for ($i = 4; $i < 7; $i++) {
+    $lLog->append(['action' => "l{$i}"]);
+}
+$lAll = $lLog->readAll();
+$lBad = disagreements($lLog, $lAll);
+$lBad === [] && count($lAll) === 8
+    ? ok('a log that does not rotate, with a quarantine: each of its 8 heads lists what verify() says follows it')
+    : ko('on a log that does not rotate, entriesSince() and verify() disagree', json_encode([$lBad, count($lAll)]));
+
+// A tail that does not have the shape of an entry is not listed, and does not refuse.
+$tLeft = [];
+foreach ([[$sLog, $sPath], [$lLog, $lPath]] as [$tLog, $tPath]) {
+    $tHead = headOf(array_slice($tLog->readAll(), -1)[0]);
+    $tMid  = headOf(array_slice($tLog->readAll(), -3)[0]);
+    file_put_contents($tPath, '{"seq":99,"ts":"cut', FILE_APPEND);
+    $tLeft[] = [since($tLog, $tHead), count(since($tLog, $tMid)['list'] ?? [])];
+    $tLog->append(['action' => 'after-tail']);
+    $tLeft[] = array_map(static fn (array $e): string => (string) ($e['event'][AuditLog::RESERVED_KEY] ?? $e['event']['action']), listed($tLog, $tHead) ?? []);
+}
+// The rotating log's current file is full: its quarantine stays in the file it covers, and the act opens the next one.
+$tLeft === [[['list' => []], 2], ['quarantine', 'segment', 'after-tail'], [['list' => []], 2], ['quarantine', 'after-tail']]
+    ? ok('a cut tail, rotating or not: listed up to the head, no exception — and once the next append() quarantines it, the quarantine is listed')
+    : ko('a tail without the shape of an entry is listed or refused', json_encode($tLeft));
+
+// A current file broken mid-chain is an incident, whatever the anchor.
+$bDir  = rotationDir();
+$bPath = "{$bDir}/journal.log";
+$bLog  = new AuditLog($bPath, $secret, rotateAfter: 3);
+for ($i = 0; $i < 7; $i++) {
+    $bLog->append(['action' => "b{$i}"]);
+}
+$bAll = $bLog->readAll();
+editLine($bPath, 7, static fn (string $l): string => str_replace('"b5"', '"bX"', $l));
+try {
+    $bLog->append(['action' => 'over-it'], headOf($bAll[1]));
+    $bAppend = 'appended';
+} catch (RuntimeException $e) {
+    $bAppend = $e instanceof Pierroons\SelfDataGuard\Escrow\AuditLogBrokenException ? 'broken' : get_class($e);
+}
+since($bLog, headOf($bAll[1])) === ['throw' => 'broken'] && since($bLog, headOf(end($bAll))) === ['throw' => 'broken'] && $bAppend === 'broken'
+    ? ok('a current file broken mid-chain: AuditLogBrokenException for an anchor before the break and after it, as append() — never "rewritten"')
+    : ko('a current file broken mid-chain is not told as an incident', json_encode([since($bLog, headOf($bAll[1])), since($bLog, headOf(end($bAll))), $bAppend]));
+
+// An archive falsified, two archives swapped: refused from the first anchor whose walk crosses them, never a list.
+$fDir2 = rotationDir();
+$fPath2 = "{$fDir2}/journal.log";
+$fLog2 = new AuditLog($fPath2, $secret, rotateAfter: 3);
+for ($i = 0; $i < 7; $i++) {
+    $fLog2->append(['action' => "f{$i}"]);
+}
+$fAll2 = $fLog2->readAll();
+editLine("{$fDir2}/journal.2.log", 4, static fn (string $l): string => str_replace('"f3"', '"fX"', $l));
+$fBad2   = disagreements($fLog2, $fAll2);
+$fWalked = since($fLog2, headOf($fAll2[3]));
+$sw      = rotationDir();
+$swLog   = new AuditLog("{$sw}/journal.log", $secret, rotateAfter: 3);
+for ($i = 0; $i < 10; $i++) {
+    $swLog->append(['action' => "w{$i}"]);
+}
+$swAll = $swLog->readAll();
+rename("{$sw}/journal.2.log", "{$sw}/journal.x.log");
+rename("{$sw}/journal.3.log", "{$sw}/journal.2.log");
+rename("{$sw}/journal.x.log", "{$sw}/journal.3.log");
+$swBad = disagreements($swLog, $swAll);
+$fBad2 === [] && $fWalked === ['throw' => 'anchor:rewritten'] && $swBad === [] && since($swLog, headOf($swAll[1])) === ['throw' => 'anchor:rewritten']
+    ? ok('an archive falsified after the anchor, or two archives swapped: rewritten, never a list with a gap — and the anchors past them still list')
+    : ko('an archive that does not hold is listed through', json_encode([$fBad2, $fWalked, $swBad]));
+
+// The gain, without a stopwatch: an archive older than the anchor is not read.
+$gDir2 = rotationDir();
+$gLog2 = new AuditLog("{$gDir2}/journal.log", $secret, rotateAfter: 3);
+for ($i = 0; $i < 7; $i++) {
+    $gLog2->append(['action' => "o{$i}"]);
+}
+$gAll2 = $gLog2->readAll();
+editLine("{$gDir2}/journal.1.log", 1, static fn (string $l): string => str_replace('"o1"', '"oX"', $l));
+try {
+    $gLog2->readAll();
+    $gReadAll = 'listed';
+} catch (Pierroons\SelfDataGuard\Escrow\AuditLogBrokenException) {
+    $gReadAll = 'broken';
+}
+$gReadAll === 'broken' && since($gLog2, headOf($gAll2[5])) === ['list' => [6, 7, 8]]
+    ? ok('an archive older than the anchor falsified: readAll() refuses, entriesSince() answers — it reads from the file that holds the anchor, no older one')
+    : ko('entriesSince() reads past the file that holds its anchor', json_encode([$gReadAll, since($gLog2, headOf($gAll2[5]))]));
+
+// What a line carries outside its signature does not come back.
+$kDir  = rotationDir();
+$kPath = "{$kDir}/journal.log";
+$kLog  = new AuditLog($kPath, $secret);
+foreach (['k0', 'k1', 'k2'] as $k) {
+    $kLog->append(['action' => $k]);
+}
+editLine($kPath, 1, static fn (string $l): string => substr($l, 0, -1) . ',"note":"added after"}');
+$kFields = ['seq', 'ts', 'event', 'prev', 'hmac'];
+$kLog->verifyAll()['ok'] && array_keys($kLog->readAll()[1]) === $kFields && array_keys((listed($kLog, headOf($kLog->readAll()[0])) ?? [[]])[0]) === $kFields
+    ? ok('a key added to a line outside its signature: the chain holds, and neither readAll() nor entriesSince() returns it')
+    : ko('a key the signature does not cover comes back with the entry', json_encode($kLog->readAll()[1]));
+
+// A file that cannot be read establishes nothing.
+if (posix_getuid() === 0) {
+    echo "  ⏭️  fichier illisible : NON ÉPROUVÉ ici (lancé en root, qui outrepasse les droits)\n";
+} else {
+    $uDir  = rotationDir();
+    $uLog  = new AuditLog("{$uDir}/journal.log", $secret, rotateAfter: 3);
+    for ($i = 0; $i < 4; $i++) {
+        $uLog->append(['action' => "u{$i}"]);
+    }
+    $uHead = headOf($uLog->readAll()[0]);
+    chmod("{$uDir}/journal.log", 0o000);
+    $uGot = since($uLog, $uHead);
+    chmod("{$uDir}/journal.log", 0o600);
+    $uGot === ['throw' => 'unreadable']
+        ? ok('a file of the log that cannot be read: RuntimeException — neither an anchor lost nor an incident')
+        : ko('an unreadable file is answered as something established', json_encode($uGot));
+}
+
+// The gate. A read under way holds the lock shared; a writer arrives, takes the
+// gate and waits for the lock; a reader arriving then waits for that writer.
+/** Whether a process holds the gate of $path exclusively. */
+function gateHeld(string $path): bool
+{
+    $g = @fopen("{$path}.gate", 'r');
+    if ($g === false) {
+        return false;
+    }
+    $free = flock($g, LOCK_SH | LOCK_NB);
+    if ($free) {
+        flock($g, LOCK_UN);
+    }
+    fclose($g);
+    return !$free;
+}
+
+$wgDir  = rotationDir();
+$wgPath = "{$wgDir}/journal.log";
+$wgLog  = new AuditLog($wgPath, $secret, rotateAfter: 50);
+for ($i = 0; $i < 3; $i++) {
+    $wgLog->append(['action' => "g{$i}"]);
+}
+$wgHead = headOf(array_slice($wgLog->readAll(), -1)[0]);
+$wgHeld = "{$wgDir}/reader-holds";
+$wgPipe = [1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
+$wgReader = proc_open([PHP_BINARY, '-r', sprintf(
+    '$f = fopen(%s, "r"); flock($f, LOCK_SH); touch(%s); usleep(1_500_000); flock($f, LOCK_UN);',
+    var_export("{$wgPath}.lock", true),
+    var_export($wgHeld, true)
+)], $wgPipe, $wgPipes1);
+$wgReading = waitFor(static fn (): bool => is_file($wgHeld));
+$wgWriter = proc_open([PHP_BINARY, '-r', sprintf(
+    'require %s; (new Pierroons\SelfDataGuard\Escrow\AuditLog(%s, %s, rotateAfter: 50))->append(["action" => "gated"]);',
+    var_export(realpath(__DIR__ . '/../src/autoload.php'), true),
+    var_export($wgPath, true),
+    var_export($secret, true)
+)], $wgPipe, $wgPipes2);
+$wgWritten = static fn (): bool => str_contains((string) @file_get_contents($wgPath), '"gated"');
+$wgArrived = $wgReading && waitFor(static fn (): bool => gateHeld($wgPath) || $wgWritten());
+usleep(200_000);
+$wgWaited  = $wgArrived && !$wgWritten();
+$wgGate    = $wgWaited && gateHeld($wgPath);
+$wgListed  = $wgGate ? array_column(array_column(listed($wgLog, $wgHead) ?? [], 'event'), 'action') : [];
+$wgCodes   = [proc_close($wgReader), proc_close($wgWriter)];
+$wgWaited
+    ? ok('a writer of a rotating log waits for the read under way: its line is not written while a reader holds the lock')
+    : ko('a writer of a rotating log wrote while a read was under way', json_encode(['reading' => $wgReading, 'arrived' => $wgArrived]));
+$wgGate && $wgListed === ['gated'] && $wgCodes === [0, 0]
+    ? ok('a reader that arrives while that writer waits at the gate waits for it in turn, and lists its entry')
+    : ko('a reader that arrives while a writer waits went ahead of it', json_encode(['gate held' => $wgGate, 'listed' => $wgListed, 'codes' => $wgCodes]));
 
 // -----------------------------------------------------------------------------
 

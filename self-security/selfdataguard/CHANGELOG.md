@@ -3,6 +3,72 @@
 All notable changes to SelfDataGuard are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.11.0] — 2026-12-09
+
+A minor release. The audit log lists the entries after a head (`entriesSince()`), for a witness that pushes what its
+peers do not hold yet. A rotating log puts its writers ahead of its readers. An entry is listed with the fields its
+signature covers, and an anchor has one spelling. No integration code has to change.
+
+### Added
+
+- **`AuditLog::entriesSince(string $anchor)`**: the entries after a head `seq:hmac`, oldest first, opening and
+  quarantine entries included, as `readAll()` lists them; empty when the anchor is the head. The anchor is judged by the
+  code that judges the anchor of `append()`: `AuditAnchorException` when the log no longer holds it (`found`:
+  `truncated` — cut before it, or its archive removed — or `rewritten`); `AuditLogBrokenException` when the current file
+  is broken mid-chain, an incident, told before any anchor; `RuntimeException` when a file cannot be read, and nothing is
+  established. A bare `seq` is refused: it would not see a rewrite. A tail of lines without the shape of an entry is not
+  listed; the next `append()` quarantines it, and the quarantine entry is listed then.
+  - **What it reads**: the current file, then the archives back to the one that holds the anchor, no older one. Measured
+    on 9 December 2026 by two independent reviews (Intel i7-11700, PHP 8.4 on the command line, lines of 341 and 354
+    bytes, the anchor 10 entries behind the head): with `rotateAfter` 1 000, 2.7 to 3.1 ms and 2 MB, at 10 000 entries as
+    at 50 000; without rotation, as much as `readAll()` — 156 to 192 ms and 100 MB at 50 000 —, which every `append()`
+    already pays. A reader behind pays for its lag: about 3 ms and 1.7 MB per thousand entries.
+- **A gate for the writers of a rotating log**: `<path>.gate`, next to `<path>.lock`, created once, under the log's
+  `mode`. A writer takes it before the lock and keeps it until its line is written; a reader crosses it on its way to the
+  shared lock. Measured without it, four readers taking turns on the lock held an `append()` back for the whole window
+  of 9.5 s, and `max_execution_time` does not end that wait, as it counts processor time; with it, 30 writes out of 30
+  went through behind 16 readers.
+
+### Changed
+
+- **An entry is listed with the five fields its signature covers** (`seq`, `ts`, `event`, `prev`, `hmac`), by `readAll()`
+  as by `entriesSince()`: a key added to a line outside its signature no longer comes back with the entry.
+- **An anchor has one spelling**: no leading zero, no end of line after it. `verify()`, `append()` and `entriesSince()`
+  refuse `0007:<hmac>` and `7:<hmac>\n`, which 0.10.0 took. The log and its witness never write a head so.
+
+### Upgrading from 0.10.x
+
+- No code changes. A rotating log gains `<path>.gate`: keep it where its `.lock` is, outside any directory a web server
+  serves. An anchor stored with a leading zero or an end of line is refused: store it as the log prints it.
+
+### Limits, declared
+
+- `entriesSince()` bounds what it reads only on a log that rotates. On one that does not, reading and writing cost the
+  whole file, and running out of `memory_limit` is a fatal error that `catch (\Throwable)` does not catch.
+- Every writer of one log is given the same `rotateAfter`. Measured, a writer with it and a writer without break the
+  chain, and nothing is appended after: switching a log to rotation stops every writer first.
+- A writer of 0.10.0 does not take the gate.
+- A reader that cannot open the `.lock` reads without it, and a rotation under way can make it answer "unreadable": give
+  the log the `mode` its readers need.
+- A crash at the instant of a rotation can take the first entry of the new file with it (a limit of 0.10.0); a witness
+  that holds a head in that entry now reads `rewritten`.
+- With several peers, keep every archive from the one that holds the lowest head: a head that was the last entry of a
+  removed archive reads `truncated`.
+
+### Tests
+
+- `sanity_audit.php`, 70 → 85 cases:
+  - `entriesSince()` against `verify()`, which shares no code with the verdict of `append()`, for every head of a
+    rotating log with a quarantine, a rotation cut short and an archive removed, and for every head of a log that does
+    not rotate;
+  - the edges of an anchor, and its spellings;
+  - a cut tail, and a current file broken mid-chain;
+  - an archive falsified, two archives swapped, and an older archive left unread;
+  - a key outside the signature, and an unreadable file;
+  - the gate, played by three processes.
+- Eleven canaries, each seen red on its own line (`structure-selfdataguard.yml`, « la lecture depuis une ancre et la
+  porte de l'écrivain »). Three canaries of 0.10.0 follow the lines they plant into.
+
 ## [v0.10.0] — 2026-11-30
 
 A minor release. The password and memorized-word locks go under a pepper kept outside the database, and the façade
