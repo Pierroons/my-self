@@ -34,7 +34,7 @@ jobs:
       - name: SelfDataGuard — sanity
         run: |
           declare -A total=(
-            [sanity_archive]=121 [sanity_audit]=85 [sanity_ceremony]=101 [sanity_conformance]=123 [sanity_escrow]=119
+            [sanity_archive]=121 [sanity_audit]=87 [sanity_ceremony]=101 [sanity_conformance]=123 [sanity_escrow]=119
             [sanity_facade]=220 [sanity_fields]=26 [sanity_keeper]=312 [sanity_keys]=30 [sanity_migration]=46 [sanity_primitives]=56
             [sanity_storage]=79 [sanity_vault]=64 [sanity_vecteurs]=9 [sanity_witness]=22 [sanity_pepper]=116 [sanity_upgrade]=82 [sanity_throttle]=46
           )
@@ -1660,6 +1660,12 @@ jobs:
             $A '❌ a key the signature does not cover comes back with the entry'
           canari $FL "    private const ANCHOR_FORM = '/\\A(0|[1-9][0-9]*):([0-9a-f]{64})\\z/';" "    private const ANCHOR_FORM = '/^(\\d+):([0-9a-f]{64})\$/';" \
             $A '❌ an anchor of another spelling is taken'
+          canari $FL '        if ($gate !== false) {' '        if (false) {' \
+            $A '❌ a reader holds the gate while it reads'
+          canari $FL "        \$gate = \$rotating ? \$this->openLockFile(\$this->gatePath(), 'gate') : null;" "        \$gate = \$rotating ? (@fopen(\$this->gatePath(), 'c') ?: null) : null;" \
+            $A '❌ a writer that cannot open the gate wrote anyway'
+          canari $FL '        if ($gate !== false && !flock($gate, LOCK_SH)) {' '        if ($gate !== false && (!flock($lock, LOCK_SH) || !flock($gate, LOCK_SH))) {' \
+            $A '❌ a reader that arrives while a writer waits went ahead of it'
 
   selfdataguard-10:
     runs-on: ubuntu-24.04

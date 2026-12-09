@@ -46,9 +46,10 @@ use RuntimeException;
  * is written; readers take the lock shared and cross the gate on their way,
  * so readers that take turns on the lock hold a writer back no longer than
  * the reads already under way. A log without $rotateAfter locks the log file
- * itself, as before 0.10.0, and its readers take no lock. Every writer of one
- * log is given the same $rotateAfter: two that are not do not wait on each
- * other, and the chain they write breaks — nothing is appended after.
+ * itself, as before 0.10.0, and its readers take no lock. A writer given
+ * $rotateAfter and one given none lock different files and do not wait on
+ * each other: the chain they write breaks, and nothing is appended after.
+ * Every writer of one log rotates, or none does.
  *
  * Deployment hardening (ops, not code): set the file `chattr +a` (append-only):
  * no process rewrites it while the flag is set, but root can lift the flag. A
@@ -971,6 +972,12 @@ final class AuditLog
      * A tail of lines without the shape of an entry — a write cut short, or
      * one under way on a log that does not rotate — is not listed: the next
      * append() puts it in quarantine, and the quarantine entry is listed then.
+     *
+     * A head that was the last entry of an archive a retention removed reads
+     * truncated, though the next file names it: with several peers, keep every
+     * archive from the one that holds the lowest head. A head in the first entry
+     * of a file that a crash at a rotation took with it (see append()) reads
+     * truncated, then rewritten once the next append() writes that seq again.
      *
      * @return list<array<string, mixed>>
      *

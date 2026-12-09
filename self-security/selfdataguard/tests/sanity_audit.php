@@ -1150,13 +1150,13 @@ for ($i = 0; $i < 3; $i++) {
 $wgHead = headOf(array_slice($wgLog->readAll(), -1)[0]);
 $wgHeld = "{$wgDir}/reader-holds";
 $wgPipe = [1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
-$wgReader = proc_open([PHP_BINARY, '-r', sprintf(
+$wgReader = proc_open(['timeout', '20', PHP_BINARY, '-r', sprintf(
     '$f = fopen(%s, "r"); flock($f, LOCK_SH); touch(%s); usleep(1_500_000); flock($f, LOCK_UN);',
     var_export("{$wgPath}.lock", true),
     var_export($wgHeld, true)
 )], $wgPipe, $wgPipes1);
 $wgReading = waitFor(static fn (): bool => is_file($wgHeld));
-$wgWriter = proc_open([PHP_BINARY, '-r', sprintf(
+$wgWriter = proc_open(['timeout', '20', PHP_BINARY, '-r', sprintf(
     'require %s; (new Pierroons\SelfDataGuard\Escrow\AuditLog(%s, %s, rotateAfter: 50))->append(["action" => "gated"]);',
     var_export(realpath(__DIR__ . '/../src/autoload.php'), true),
     var_export($wgPath, true),
@@ -1167,7 +1167,20 @@ $wgArrived = $wgReading && waitFor(static fn (): bool => gateHeld($wgPath) || $w
 usleep(200_000);
 $wgWaited  = $wgArrived && !$wgWritten();
 $wgGate    = $wgWaited && gateHeld($wgPath);
-$wgListed  = $wgGate ? array_column(array_column(listed($wgLog, $wgHead) ?? [], 'event'), 'action') : [];
+$wgListed  = [];
+if ($wgGate) {
+    // In a child under a time limit: readers and writers that lock in opposite orders hang there, and read red here.
+    $wgArriving = proc_open(['timeout', '10', PHP_BINARY, '-r', sprintf(
+        'require %s; echo json_encode(array_column(array_column((new Pierroons\SelfDataGuard\Escrow\AuditLog(%s, %s, rotateAfter: 50))->entriesSince(%s), "event"), "action"));',
+        var_export(realpath(__DIR__ . '/../src/autoload.php'), true),
+        var_export($wgPath, true),
+        var_export($secret, true),
+        var_export($wgHead, true)
+    )], $wgPipe, $wgPipes3);
+    $wgOut     = (string) stream_get_contents($wgPipes3[1]);
+    $wgArrived = proc_close($wgArriving);
+    $wgListed  = $wgArrived === 0 ? json_decode($wgOut, true) : ['exit' => $wgArrived];
+}
 $wgCodes   = [proc_close($wgReader), proc_close($wgWriter)];
 $wgWaited
     ? ok('a writer of a rotating log waits for the read under way: its line is not written while a reader holds the lock')
@@ -1175,6 +1188,77 @@ $wgWaited
 $wgGate && $wgListed === ['gated'] && $wgCodes === [0, 0]
     ? ok('a reader that arrives while that writer waits at the gate waits for it in turn, and lists its entry')
     : ko('a reader that arrives while a writer waits went ahead of it', json_encode(['gate held' => $wgGate, 'listed' => $wgListed, 'codes' => $wgCodes]));
+
+// The gate is crossed, not held: while a reader reads, the gate is free for the next writer.
+$xgDir  = rotationDir();
+$xgPath = "{$xgDir}/journal.log";
+$xgLog  = new AuditLog($xgPath, $secret, rotateAfter: 100_000);
+$xgRecord = new ReflectionMethod(AuditLog::class, 'record');
+$xgLine   = new ReflectionMethod(AuditLog::class, 'line');
+$xgOut  = '';
+$xgPrev = '';
+for ($i = 0; $i < 40_000; $i++) {
+    $rec    = $xgRecord->invoke($xgLog, $i, ['action' => "x{$i}"], $xgPrev);
+    $xgPrev = (string) $rec['hmac'];
+    $xgOut .= $xgLine->invoke($xgLog, $rec);
+}
+file_put_contents($xgPath, $xgOut);
+unset($xgOut);
+$xgHead = headOf($xgLog->append(['action' => 'x-last']));
+/** Whether a process holds $file locked, as the mode $how would conflict with. */
+function lockedAgainst(string $file, int $how): bool
+{
+    $h = @fopen($file, 'r');
+    if ($h === false) {
+        return false;
+    }
+    $free = flock($h, $how | LOCK_NB);
+    if ($free) {
+        flock($h, LOCK_UN);
+    }
+    fclose($h);
+    return !$free;
+}
+$xgReader = proc_open(['timeout', '20', PHP_BINARY, '-d', 'memory_limit=512M', '-r', sprintf(
+    'require %s; (new Pierroons\SelfDataGuard\Escrow\AuditLog(%s, %s, rotateAfter: 100_000))->entriesSince(%s);',
+    var_export(realpath(__DIR__ . '/../src/autoload.php'), true),
+    var_export($xgPath, true),
+    var_export($secret, true),
+    var_export($xgHead, true)
+)], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $xgPipes);
+$xgReading = false;
+for ($i = 0; $i < 5000 && !$xgReading; $i++) {
+    $xgReading = lockedAgainst("{$xgPath}.lock", LOCK_EX);
+    $xgReading || usleep(1_000);
+}
+usleep(10_000);
+$xgGateHeld  = lockedAgainst("{$xgPath}.gate", LOCK_EX);
+$xgStill     = lockedAgainst("{$xgPath}.lock", LOCK_EX);
+$xgCode      = proc_close($xgReader);
+$xgReading && $xgStill && !$xgGateHeld && $xgCode === 0
+    ? ok('a reader crosses the gate: once it holds the lock and reads, the gate is free for the next writer')
+    : ko('a reader holds the gate while it reads', json_encode(['reading' => $xgReading, 'still reading' => $xgStill, 'gate held' => $xgGateHeld, 'code' => $xgCode]));
+
+// A writer that cannot open the gate appends nothing — it does not write without it.
+$ngDir  = rotationDir();
+$ngPath = "{$ngDir}/journal.log";
+$ngLog  = new AuditLog($ngPath, $secret, rotateAfter: 50);
+$ngLog->append(['action' => 'before']);
+unlink("{$ngPath}.gate");
+mkdir("{$ngPath}.gate");
+$ngBefore = md5_file($ngPath);
+try {
+    $ngLog->append(['action' => 'without-gate']);
+    $ngGot = 'appended';
+} catch (RuntimeException $e) {
+    $ngGot = str_contains($e->getMessage(), 'Cannot open the gate') ? 'refused' : $e->getMessage();
+}
+$ngUnchanged = md5_file($ngPath) === $ngBefore;
+rmdir("{$ngPath}.gate");
+$ngLog->append(['action' => 'after']);
+$ngGot === 'refused' && $ngUnchanged && array_column(array_column($ngLog->readAll(), 'event'), 'action') === ['before', 'after']
+    ? ok('a writer that cannot open the gate is refused and writes nothing; the gate back, the next append goes through')
+    : ko('a writer that cannot open the gate wrote anyway', json_encode([$ngGot, $ngUnchanged]));
 
 // -----------------------------------------------------------------------------
 

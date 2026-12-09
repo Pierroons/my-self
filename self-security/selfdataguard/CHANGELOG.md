@@ -7,7 +7,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 A minor release. The audit log lists the entries after a head (`entriesSince()`), for a witness that pushes what its
 peers do not hold yet. A rotating log puts its writers ahead of its readers. An entry is listed with the fields its
-signature covers, and an anchor has one spelling. No integration code has to change.
+signature covers, and an anchor has one spelling. An integration whose witness passes its conformance suite changes no
+code.
 
 ### Added
 
@@ -19,10 +20,11 @@ signature covers, and an anchor has one spelling. No integration code has to cha
   established. A bare `seq` is refused: it would not see a rewrite. A tail of lines without the shape of an entry is not
   listed; the next `append()` quarantines it, and the quarantine entry is listed then.
   - **What it reads**: the current file, then the archives back to the one that holds the anchor, no older one. Measured
-    on 9 December 2026 by two independent reviews (Intel i7-11700, PHP 8.4 on the command line, lines of 341 and 354
+    on 9 December 2026 by two independent reviews, on prototypes of this form (Intel i7-11700, PHP 8.4 on the command line, lines of 341 and 354
     bytes, the anchor 10 entries behind the head): with `rotateAfter` 1 000, 2.7 to 3.1 ms and 2 MB, at 10 000 entries as
     at 50 000; without rotation, as much as `readAll()` — 156 to 192 ms and 100 MB at 50 000 —, which every `append()`
-    already pays. A reader behind pays for its lag: about 3 ms and 1.7 MB per thousand entries.
+    already pays. A reader behind pays for its lag: about 3 ms and 1.7 MB per thousand entries. Measured again on the code
+    shipped, on a slower machine: 3.2 ms and 1.8 MB with rotation, 175 to 188 ms and 91 MB without.
 - **A gate for the writers of a rotating log**: `<path>.gate`, next to `<path>.lock`, created once, under the log's
   `mode`. A writer takes it before the lock and keeps it until its line is written; a reader crosses it on its way to the
   shared lock. Measured without it, four readers taking turns on the lock held an `append()` back for the whole window
@@ -34,12 +36,21 @@ signature covers, and an anchor has one spelling. No integration code has to cha
 - **An entry is listed with the five fields its signature covers** (`seq`, `ts`, `event`, `prev`, `hmac`), by `readAll()`
   as by `entriesSince()`: a key added to a line outside its signature no longer comes back with the entry.
 - **An anchor has one spelling**: no leading zero, no end of line after it. `verify()`, `append()` and `entriesSince()`
-  refuse `0007:<hmac>` and `7:<hmac>\n`, which 0.10.0 took. The log and its witness never write a head so.
+  refuse `0007:<hmac>` and `7:<hmac>\n`, which 0.10.0 took. The log never writes a head so, and a witness that passes
+  `bin/witness-conformance.php` gives it back as the log wrote it.
 
 ### Upgrading from 0.10.x
 
-- No code changes. A rotating log gains `<path>.gate`: keep it where its `.lock` is, outside any directory a web server
-  serves. An anchor stored with a leading zero or an end of line is refused: store it as the log prints it.
+- No code changes for an integration whose witness passes `bin/witness-conformance.php`, which already requires the head
+  exactly as the log gave it. A witness whose `lastHead()` returns the head with an end of line now has every ceremony
+  refused as `witness-failed`.
+- A rotating log gains `<path>.gate`, created by its first writer after the upgrade, under that writer's account and the
+  log's `mode`: keep it where its `.lock` is, outside any directory a web server serves. An anchor
+  stored with a leading zero or an end of line is refused: store it as the log prints it.
+- A writer that cannot create or open the `.gate` appends nothing until it can: the act is written nowhere. A log
+  directory the writer cannot write to is refused at once, where 0.10.0 still wrote until the next rotation.
+- Upgrade every process that reads or writes a rotating log together: readers of 0.10.0 take no gate, and keep a writer
+  of 0.11.0 waiting as before — and, behind it, the readers of 0.11.0.
 
 ### Limits, declared
 
@@ -48,16 +59,22 @@ signature covers, and an anchor has one spelling. No integration code has to cha
 - Every writer of one log is given the same `rotateAfter`. Measured, a writer with it and a writer without break the
   chain, and nothing is appended after: switching a log to rotation stops every writer first.
 - A writer of 0.10.0 does not take the gate.
-- A reader that cannot open the `.lock` reads without it, and a rotation under way can make it answer "unreadable": give
-  the log the `mode` its readers need.
-- A crash at the instant of a rotation can take the first entry of the new file with it (a limit of 0.10.0); a witness
-  that holds a head in that entry now reads `rewritten`.
+- A reader that cannot open the `.lock` reads without it, and a rotation under way can make it answer "unreadable"; one
+  that cannot open the `.gate` crosses no gate, and readers that take turns on the lock that way keep a writer waiting
+  again. A writer that cannot open the `.gate`, as one that cannot open the `.lock`, appends nothing. Give the log the
+  `mode` its readers and writers need.
+- Whoever can open the `.gate` can hold it, and holding it exclusively stops every write and every read of the log, for
+  as long as it is held — the power that opening the `.lock` already gave in 0.10.0. A remote caller that only triggers
+  reads cannot hold it.
+- A reader that arrives while a writer waits for the reads under way waits for the longest of them, then for the write.
+- A crash at the instant of a rotation can take the first entry of the new file with it (a limit of 0.10.0). A witness
+  that holds a head in that entry reads `truncated`, then `rewritten` once the next `append()` writes that `seq` again.
 - With several peers, keep every archive from the one that holds the lowest head: a head that was the last entry of a
   removed archive reads `truncated`.
 
 ### Tests
 
-- `sanity_audit.php`, 70 → 85 cases:
+- `sanity_audit.php`, 70 → 87 cases:
   - `entriesSince()` against `verify()`, which shares no code with the verdict of `append()`, for every head of a
     rotating log with a quarantine, a rotation cut short and an archive removed, and for every head of a log that does
     not rotate;
@@ -65,8 +82,10 @@ signature covers, and an anchor has one spelling. No integration code has to cha
   - a cut tail, and a current file broken mid-chain;
   - an archive falsified, two archives swapped, and an older archive left unread;
   - a key outside the signature, and an unreadable file;
-  - the gate, played by three processes.
-- Eleven canaries, each seen red on its own line (`structure-selfdataguard.yml`, « la lecture depuis une ancre et la
+  - the gate, played by processes under a time limit: a writer waits for the read under way, a reader that arrives
+    waits for that writer, a reader crosses the gate rather than holding it, and a writer that cannot open it writes
+    nothing.
+- Fourteen canaries, each seen red on its own line (`structure-selfdataguard.yml`, « la lecture depuis une ancre et la
   porte de l'écrivain »). Three canaries of 0.10.0 follow the lines they plant into.
 
 ## [v0.10.0] — 2026-11-30
